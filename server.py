@@ -1,0 +1,449 @@
+"""Reat's Video Studio - local web UI for LTX-2.3 on ComfyUI.
+
+Run with the ComfyUI venv python:  venv\\Scripts\\python.exe video_studio\\server.py   ->  http://127.0.0.1:8190
+Tabs: Create (prompt ComfyUI with every LTX option, library) and Limit Tester (sweep until VRAM/RAM limits).
+"""
+import atexit, json, mimetypes, os, re, threading, time, traceback, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import advisor
+import common as C
+import create
+import drafts
+import image_gen
+import img_library
+import tester
+
+UI_PORT = 8190
+STARTING = {"on": False, "error": "", "error_key": "", "error_params": {}}
+
+
+def status():
+    s = C.SAMPLES[-1] if C.SAMPLES else None
+    with C.LK:
+        return {
+            "server": {"alive": C.server_alive(), "online": C.server_online() if C.server_alive() else False, "starting": STARTING["on"],
+                       "error": STARTING["error"], "error_key": STARTING["error_key"], "error_params": STARTING["error_params"], "port": C.SRV["port"], "args": C.SRV["args"], "startup_s": C.SRV["startup_s"],
+                       "since": C.SRV["since"], "ws": C.WS["connected"]},
+            "busy": C.BUSY["owner"], "now": time.time(), "vram_total": C.MON["vram_total"], "ram_total": C.MON["ram_total"],
+            "gpu_ok": C.MON["gpu_ok"], "gpu_error": C.MON["gpu_error"],
+            "sample": ({k: round(v, 2) for k, v in s.items()} if s else None),
+            "tester": tester.T["status"], "lib_rev": create.LIB["rev"], "img_lib_rev": img_library.STATE["rev"],
+            "errors_count": len(C.ERRORS),
+        }
+
+
+def samples(n=600):
+    with C.LK:
+        return [[round(s["t"], 2), round(s["vram"], 2), round(s["ram"], 2), round(s["util"]), round(s["rss"], 2), round(s["swap"], 2), round(s["avail"], 2)]
+                for s in list(C.SAMPLES)[-n:]]
+
+
+def server_start(port, args):
+    def go():
+        STARTING.update(on=True, error="", error_key="", error_params={})
+        try:
+            if C.acquire("server"):
+                try:
+                    C.ensure_server(port, args)
+                finally:
+                    C.release("server")
+            else:
+                STARTING.update(error="ComfyUI is busy (%s)" % C.BUSY["owner"], error_key="err.comfy_busy", error_params={"owner": C.BUSY["owner"]})
+        except Exception as e:
+            STARTING.update(error=str(e), error_key=getattr(e, "key", ""), error_params=getattr(e, "params", {}))
+            C.log("server start failed: %s" % e)
+        finally:
+            STARTING["on"] = False
+    threading.Thread(target=go, daemon=True).start()
+
+
+def server_stop():
+    if C.BUSY["owner"] in ("tester", "create", "image"):
+        raise C.Msg("err.comfy_busy_cancel", "GPU is busy ({owner}) - cancel first", owner=C.BUSY["owner"])
+    C.stop_server()
+    C.log("ComfyUI stopped")
+
+
+def err_payload(e):
+    info = C.classify_error(e, context="http")
+    d = {"error": info["text"], "key": info["key"], "params": info["params"]}
+    if info.get("hint_key"):
+        d["hint_key"] = info["hint_key"]
+        d["hint_params"] = info.get("hint_params") or {}
+    if info.get("detail"):
+        d["detail"] = info["detail"]
+    return d
+
+
+def safe_join(base, rel):
+    f = os.path.realpath(os.path.join(base, urllib.parse.unquote(rel)))
+    return f if (f == base or f.startswith(base + os.sep)) and os.path.isfile(f) else None
+
+
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, code, body, ctype="application/json", extra=None):
+        if isinstance(body, (dict, list)):
+            body = json.dumps(body).encode()
+        elif isinstance(body, str):
+            body = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    def send_file(self, f, immutable=False, head_only=False):
+        """Static/media file with Range support (needed for seeking in <video>)."""
+        size = os.path.getsize(f)
+        ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
+        if f.endswith(".js"):
+            ctype = "text/javascript; charset=utf-8"
+        elif f.endswith(".html") or f.endswith(".css"):
+            ctype += "; charset=utf-8"
+        start, end, code = 0, max(0, size - 1), 200
+        m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range") or "")
+        if m and (m.group(1) or m.group(2)) and size > 0:
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else size - 1
+            else:
+                start = max(0, size - int(m.group(2)))
+            if start >= size or start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", "bytes */%d" % size)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            end = min(end, size - 1)
+            code = 206
+        n = 0 if size == 0 else max(0, end - start + 1)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(n))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "public, max-age=3600" if immutable else "no-store")
+        if code == 206:
+            self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+        self.end_headers()
+        if head_only or n == 0:
+            return
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(start)
+                left = n
+                while left > 0:
+                    chunk = fh.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+        except Exception:
+            pass
+
+    def do_HEAD(self):
+        p = urllib.parse.urlparse(self.path).path
+        try:
+            if p == "/":
+                self.send_file(os.path.join(C.STATIC, "index.html"), head_only=True)
+            elif p.startswith("/static/"):
+                f = safe_join(os.path.realpath(C.STATIC), p[8:])
+                self.send_file(f, head_only=True) if f else self.send(404, b"")
+            elif p.startswith("/out/"):
+                f = safe_join(C.OUT, p[5:])
+                self.send_file(f, head_only=True) if f else self.send(404, b"")
+            elif p.startswith("/imglib/"):
+                f = img_library.safe_file_path(urllib.parse.unquote(p[8:]))
+                self.send_file(f, immutable=True, head_only=True)
+            elif p.startswith("/imgthumb/"):
+                f = img_library.safe_thumb_path(urllib.parse.unquote(p[10:]))
+                self.send_file(f, immutable=True, head_only=True)
+            elif p.startswith("/thumb/"):
+                f = safe_join(os.path.realpath(create.THUMBS), p[7:])
+                self.send_file(f, immutable=True, head_only=True) if f else self.send(404, b"")
+            else:
+                self.send(404, b"")
+        except Exception:
+            self.send(404, b"")
+
+    def body(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n > 0 else b"{}"
+        try:
+            obj = json.loads(raw or b"{}")
+        except ValueError as e:
+            raise C.Msg("err.bad_json", "Invalid JSON request body", detail=str(e))
+        if not isinstance(obj, dict):
+            raise C.Msg("err.bad_json", "Request body must be a JSON object")
+        return obj
+
+    def do_GET(self):
+        p = urllib.parse.urlparse(self.path).path
+        try:
+            if p == "/":
+                self.send_file(os.path.join(C.STATIC, "index.html"))
+            elif p == "/favicon.ico":
+                self.send(204, b"", "image/x-icon")
+            elif p.startswith("/static/"):
+                f = safe_join(os.path.realpath(C.STATIC), p[8:])
+                self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p == "/api/status":
+                self.send(200, status())
+            elif p == "/api/options":
+                self.send(200, {"options": create.options(), "defaults": create.DEF})
+            elif p == "/api/advisor":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                self.send(200, advisor.recommend((q.get("aspect") or ["16:9"])[0], int((q.get("fps") or [24])[0])))
+            elif p == "/api/images/options":
+                self.send(200, image_gen.options())
+            elif p == "/api/images/state":
+                self.send(200, image_gen.state())
+            elif p == "/api/images/library":
+                self.send(200, img_library.list_all())
+            elif p == "/api/faceswap/status":
+                self.send(200, image_gen._faceswap_status())
+            elif p == "/api/errors":
+                with C.LK:
+                    self.send(200, {"errors": list(reversed(C.ERRORS))})
+            elif p == "/api/create/state":
+                self.send(200, {**create.state(), "samples": samples(300), "log": list(C.LOG)[-60:]})
+            elif p == "/api/create/source":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                self.send(200, create.source_info((q.get("id") or [""])[0]))
+            elif p == "/api/library":
+                self.send(200, create.library())
+            elif p == "/api/library/probe":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                self.send(200, {"ffprobe": create.probe_item((q.get("id") or [""])[0])})
+            elif p == "/api/tester/state":
+                self.send(200, {**tester.state(), "samples": samples(600), "log": list(C.LOG)[-120:], "vram_total": C.MON["vram_total"],
+                                "ram_total": C.MON["ram_total"], "now": time.time()})
+            elif p == "/api/tester/runs":
+                self.send(200, {"runs": tester.list_runs()})
+            elif p == "/api/tester/export.csv":
+                self.send(200, tester.csv_export(), "text/csv; charset=utf-8", {"Content-Disposition": "attachment; filename=ltx_limits.csv"})
+            elif p == "/api/tester/export.json":
+                self.send(200, tester.state(), "application/json", {"Content-Disposition": "attachment; filename=ltx_limits.json"})
+            elif p.startswith("/out/"):
+                f = safe_join(C.OUT, p[5:])
+                self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p == "/api/prefs":
+                self.send(200, drafts.prefs_get())
+            elif p == "/api/draft":
+                self.send(200, drafts.get())
+            elif p == "/api/draft/history":
+                self.send(200, {"items": drafts.history()})
+            elif p == "/api/draft/named":
+                self.send(200, {"items": drafts.named_list()})
+            elif p.startswith("/img/"):
+                f = drafts.img_path(urllib.parse.unquote(p[5:]))
+                self.send_file(f, immutable=True)
+            elif p.startswith("/aud/"):
+                f = drafts.audio_path(urllib.parse.unquote(p[5:]))
+                self.send_file(f, immutable=True)
+            elif p.startswith("/imglib/"):
+                f = img_library.safe_file_path(urllib.parse.unquote(p[8:]))
+                self.send_file(f, immutable=True)
+            elif p.startswith("/imgthumb/"):
+                f = img_library.safe_thumb_path(urllib.parse.unquote(p[10:]))
+                self.send_file(f, immutable=True)
+            elif p.startswith("/libimg/"):
+                f = safe_join(os.path.realpath(drafts.LIBIMG), p[8:])
+                self.send_file(f, immutable=True) if f else self.send(404, {"error": "not found"})
+            elif p.startswith("/input/"):
+                f = safe_join(C.INP, p[7:])
+                self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p.startswith("/thumb/"):
+                f = safe_join(os.path.realpath(create.THUMBS), p[7:])
+                self.send_file(f, immutable=True) if f else self.send(404, {"error": "not found"})
+            else:
+                self.send(404, {"error": "not found"})
+        except C.Msg as e:
+            self.send(404 if e.key in ("err.not_found", "err.image_missing", "err.audio_missing") else 400, err_payload(e))
+        except Exception as e:
+            C.log("GET %s error: %s\n%s" % (p, e, traceback.format_exc()[-600:]))
+            C.record_error("http", C.classify_error(e, "http"))
+            self.send(500, err_payload(e))
+
+    def do_POST(self):
+        p = urllib.parse.urlparse(self.path).path
+        try:
+            b = self.body()
+            if p == "/api/advisor":
+                self.send(200, advisor.recommend(b.get("aspect", "16:9"), int(b.get("fps", 24)), current=b.get("current")))
+            elif p == "/api/images/submit":
+                self.send(200, image_gen.submit(b))
+            elif p == "/api/images/cancel":
+                image_gen.cancel(b.get("id", "all"))
+                self.send(200, {"ok": True})
+            elif p == "/api/images/upload":
+                self.send(200, {"item": img_library.add_upload(b.get("name"), b.get("data"), category=b.get("category", "characters"), tags=b.get("tags"), source=b.get("source", "upload"))})
+            elif p == "/api/images/update":
+                self.send(200, {"item": img_library.update_item(b["id"], name=b.get("name"), category=b.get("category"), tags=b.get("tags"), rating=b.get("rating"))})
+            elif p == "/api/images/bulk":
+                if b.get("action") == "delete":
+                    n = img_library.remove_many(b.get("ids") or [])
+                else:
+                    n = img_library.bulk_update(b.get("ids") or [], category=b.get("category"), add_tags=b.get("add_tags"), rating=b.get("rating"))
+                self.send(200, {"ok": True, "count": n})
+            elif p == "/api/images/delete":
+                if "ids" in b:
+                    img_library.remove_many(b["ids"])
+                else:
+                    img_library.remove(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/images/categories/create":
+                self.send(200, {"category": img_library.category_create(b.get("name"), b.get("color", "#8e877b"))})
+            elif p == "/api/images/categories/rename":
+                self.send(200, {"category": img_library.category_rename(b["id"], name=b.get("name"), color=b.get("color"))})
+            elif p == "/api/images/categories/delete":
+                img_library.category_delete(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/faceswap/detect":
+                self.send(200, image_gen.faceswap_detect(b["id"], face_order=b.get("face_order", "largest")))
+            elif p == "/api/faceswap/run":
+                self.send(200, image_gen.faceswap_run(
+                    b["target_id"], b.get("source_ids") or [],
+                    faces_index=b.get("faces_index"),
+                    face_order=b.get("face_order", "largest"),
+                    model_name=b.get("model_name"),
+                    face_restorer=b.get("face_restorer", "GFPGAN"),
+                    restore_visibility=b.get("restore_visibility", 0.7),
+                    codeformer_weight=b.get("codeformer_weight", 0.5),
+                    upscaler=b.get("upscaler", "None"),
+                    upscale_scale=b.get("upscale_scale", 1.0),
+                    upscale_visibility=b.get("upscale_visibility", 0.5),
+                    blend_visibility=b.get("blend_visibility", 1.0),
+                    color_match=b.get("color_match", True),
+                ))
+            elif p == "/api/errors/clear":
+                with C.LK:
+                    C.ERRORS.clear()
+                self.send(200, {"ok": True})
+            elif p == "/api/server/free":
+                if C.BUSY["owner"] in ("tester", "create", "image"):
+                    raise C.Msg("err.comfy_busy_cancel", "GPU is busy ({owner}) - cancel first", owner=C.BUSY["owner"])
+                ok = C.free_comfy_vram(unload_models=True, free_memory=True)
+                self.send(200, {"ok": ok, "resources": C.current_resources()})
+            elif p == "/api/tester/plan":
+                ax = tester.make_axes(b)
+                self.send(200, {"axes": ax, "runs": len(ax["outer"]) * len(ax["inner"])})
+            elif p == "/api/tester/start":
+                tester.start(b)
+                self.send(200, {"ok": True})
+            elif p == "/api/tester/stop":
+                tester.stop()
+                self.send(200, {"ok": True})
+            elif p == "/api/tester/load":
+                tester.load_run(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/tester/clear":
+                tester.clear()
+                self.send(200, {"ok": True})
+            elif p == "/api/create/submit":
+                self.send(200, create.submit(b))
+            elif p == "/api/create/cancel":
+                create.cancel(b.get("id", "all"))
+                self.send(200, {"ok": True})
+            elif p == "/api/create/move":
+                create.move(b["id"], b.get("to", "up"))
+                self.send(200, {"ok": True})
+            elif p == "/api/create/check":
+                prm, notes = create.normalize(b)
+                self.send(200, {"frames": prm["frames"], "width": prm["width"], "height": prm["height"], "notes": notes,
+                                "nodes": len(create.build_graph({**prm, "seed": 0})[0]),
+                                "cont": {"new_frames": prm["new_frames"], "src_frames": prm["src_frames"], "overlap": prm["cont_overlap"], "fps": prm["fps"]} if prm["mode"] == "cont" else None})
+            elif p == "/api/create/preview":
+                self.send(200, create.submit_preview(b))
+            elif p == "/api/create/upscale":
+                self.send(200, create.submit_upscale(b))
+            elif p == "/api/prefs":
+                self.send(200, drafts.prefs_set(b))
+            elif p == "/api/draft":
+                self.send(200, drafts.put(b.get("data"), b.get("base_rev"), bool(b.get("force"))))
+            elif p == "/api/draft/history/load":
+                self.send(200, {"data": drafts.history_get(b["id"])})
+            elif p == "/api/draft/history/delete":
+                drafts.history_delete(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/draft/snapshot":
+                self.send(200, {"id": drafts.snapshot(b.get("data") or {}, b.get("label") or "manual")})
+            elif p == "/api/draft/named/save":
+                self.send(200, {"id": drafts.named_save(b.get("name"), b.get("data") or {}, b.get("id"))})
+            elif p == "/api/draft/named/load":
+                self.send(200, {"data": drafts.named_get(b["id"])})
+            elif p == "/api/draft/named/delete":
+                drafts.named_delete(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/draft/named/rename":
+                drafts.named_rename(b["id"], b.get("name"))
+                self.send(200, {"ok": True})
+            elif p == "/api/image/info":
+                self.send(200, drafts.image_info(b["file"]))
+            elif p == "/api/upload":
+                self.send(200, drafts.save_upload(b.get("name"), b.get("data")))
+            elif p == "/api/audio/info":
+                self.send(200, drafts.audio_info(b["file"]))
+            elif p == "/api/upload_audio":
+                self.send(200, drafts.save_audio_upload(b.get("name"), b.get("data")))
+            elif p == "/api/library/delete":
+                if "ids" in b:
+                    create.lib_remove_many(b["ids"])
+                else:
+                    create.lib_remove(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/library/rate":
+                create.lib_rate(b["id"], b.get("rating", 0))
+                self.send(200, {"ok": True})
+            elif p == "/api/library/rename":
+                self.send(200, {"title": create.lib_rename(b["id"], b.get("title"))})
+            elif p == "/api/library/update":
+                self.send(200, create.lib_update(b["id"], b.get("title"), b.get("category"), b.get("tags")))
+            elif p == "/api/library/bulk":
+                self.send(200, create.lib_bulk(b.get("ids") or [], b.get("action"), b.get("category"), b.get("tags"), b.get("rating")))
+            elif p == "/api/server/start":
+                server_start(int(b.get("port", 8189)), b.get("args", ""))
+                self.send(200, {"ok": True})
+            elif p == "/api/server/stop":
+                server_stop()
+                self.send(200, {"ok": True})
+            else:
+                self.send(404, {"error": "not found"})
+        except KeyError as e:
+            self.send(400, err_payload(C.Msg("err.bad_request", "Missing field: {k}", k=str(e))))
+        except C.Msg as e:
+            self.send(400, err_payload(e))
+        except Exception as e:
+            C.log("POST %s error: %s\n%s" % (p, e, traceback.format_exc()[-600:]))
+            C.record_error("http", C.classify_error(e, "http"))
+            self.send(500, err_payload(e))
+
+
+class Server(ThreadingHTTPServer):
+    # HTTPServer sets SO_REUSEADDR, which on Windows lets a second studio bind the same port: both then answer requests,
+    # and the stale one overwrites library.json with its old list on the next write. Without it the second start fails.
+    allow_reuse_address = False
+
+
+if __name__ == "__main__":
+    srv = Server(("127.0.0.1", UI_PORT), H)            # bind first: a second instance stops here, before its workers run
+    atexit.register(C.stop_server)
+    tester.restore_latest()
+    threading.Thread(target=drafts.gc, daemon=True).start()
+    threading.Thread(target=C.sampler, daemon=True).start()
+    threading.Thread(target=create.worker, daemon=True).start()
+    threading.Thread(target=image_gen.worker, daemon=True).start()
+    threading.Thread(target=create.idle_watch, daemon=True).start()
+    print("Reat's Video Studio: http://127.0.0.1:%d" % UI_PORT, flush=True)
+    srv.serve_forever()

@@ -1,0 +1,389 @@
+/* Unified Media Library: browse, filter, tag, categorize, and bulk-manage both Videos and Images. */
+const MediaLib = (() => {
+  const { $, get, post, toast, esc, fmt, MODE } = App;
+
+  let typeFilter = "all";   // all | video | image
+  let catFilter = "all";
+  let srcFilter = "all";
+  let tagFilter = "";
+  let query = "";
+  let bulkMode = false;
+  const bulkKeys = new Set(); // "v:<id>" or "i:<id>"
+
+  const cats = () => (typeof Images !== "undefined" && Images.getCats ? Images.getCats() : []);
+  const catName = c => (typeof Images !== "undefined" && Images.catName ? Images.catName(c) : (c && c.name) || "");
+  const imgLib = () => (typeof Images !== "undefined" && Images.getLib ? Images.getLib() : []);
+  const vidLib = () => App.getLib() || [];
+
+  function allTags() {
+    const counts = new Map();
+    for (const v of vidLib()) for (const tg of (v.tags || [])) counts.set(tg, (counts.get(tg) || 0) + 1);
+    for (const im of imgLib()) for (const tg of (im.tags || [])) counts.set(tg, (counts.get(tg) || 0) + 1);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }
+
+  function renderCategories() {
+    const box = $("ml_cat_chips");
+    if (!box) return;
+    const cs = cats();
+    const pills = [
+      `<span class="chip${catFilter === "all" ? " on" : ""}" data-c="all">${esc(t("ml.all"))}</span>`,
+      ...cs.map(c => `<span class="chip${catFilter === c.id ? " on" : ""}" data-c="${esc(c.id)}" style="--cc:${c.color || "#5b9cf5"}"><i class="cdot" style="background:${c.color || "#5b9cf5"}"></i>${esc(catName(c))}</span>`),
+      `<button type="button" class="chip add" id="ml_cat_add" title="${esc(t("img.cat_add_tip"))}">＋ ${esc(t("img.cat_add"))}</button>`,
+    ];
+    box.innerHTML = pills.join("");
+    box.querySelectorAll(".chip[data-c]").forEach(el => {
+      el.onclick = () => { catFilter = el.dataset.c; renderCategories(); renderGallery(); };
+    });
+    const addBtn = $("ml_cat_add");
+    if (addBtn) {
+      addBtn.onclick = async () => {
+        const name = (prompt(t("img.cat_new_prompt")) || "").trim();
+        if (!name) return;
+        try {
+          await post("/api/images/categories/create", { name });
+          if (typeof Images !== "undefined") await Images.reloadLib();
+          renderCategories();
+        } catch (e) { toast(e.message, true); }
+      };
+    }
+    const sel = $("ml_bulk_cat");
+    if (sel) sel.innerHTML = `<option value="">${esc(t("ml.cat_none"))}</option>` + cs.map(c => `<option value="${esc(c.id)}">${esc(catName(c))}</option>`).join("");
+  }
+
+  function renderTagChips() {
+    const box = $("ml_tag_chips"), row = $("ml_tag_row");
+    if (!box) return;
+    const tags = allTags();
+    if (!tags.length) {
+      if (row) row.hidden = true;
+      box.innerHTML = "";
+      if (tagFilter) tagFilter = "";
+      return;
+    }
+    if (row) row.hidden = false;
+    box.innerHTML = tags.slice(0, 30).map(([tg, n]) =>
+      `<span class="chip${tagFilter === tg ? " on" : ""}" data-tag="${esc(tg)}">#${esc(tg)} <small>${n}</small></span>`
+    ).join("");
+    box.querySelectorAll(".chip[data-tag]").forEach(el => {
+      el.onclick = () => {
+        const tg = el.dataset.tag;
+        tagFilter = tagFilter === tg ? "" : tg;
+        renderTagChips();
+        renderGallery();
+      };
+    });
+  }
+
+  function filteredItems() {
+    const q = query.trim().toLowerCase();
+    const out = [];
+
+    if (typeFilter === "all" || typeFilter === "video") {
+      for (const v of vidLib()) {
+        if (catFilter !== "all" && (v.category || "") !== catFilter) continue;
+        if (srcFilter === "fav" && v.rating !== 1) continue;
+        if (srcFilter !== "all" && srcFilter !== "fav" && srcFilter !== "generated") continue;
+        if (tagFilter && !(v.tags || []).includes(tagFilter)) continue;
+        if (q) {
+          const hay = [v.title, (v.params && v.params.prompt) || "", v.final_prompt || "", MODE[v.mode] || "", ...(v.tags || [])].join(" ").toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        out.push({ kind: "video", ts: v.created || 0, item: v });
+      }
+    }
+
+    if (typeFilter === "all" || typeFilter === "image") {
+      for (const im of imgLib()) {
+        if (catFilter !== "all" && im.category !== catFilter) continue;
+        if (srcFilter === "fav" && im.rating !== 1) continue;
+        if (srcFilter !== "all" && srcFilter !== "fav" && im.source !== srcFilter) continue;
+        if (tagFilter && !(im.tags || []).includes(tagFilter)) continue;
+        if (q) {
+          const hay = [im.name, (im.meta && im.meta.prompt) || "", ...(im.tags || [])].join(" ").toLowerCase();
+          if (!hay.includes(q)) continue;
+        }
+        out.push({ kind: "image", ts: im.created || 0, item: im });
+      }
+    }
+
+    out.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    return out;
+  }
+
+  function renderBulkBar() {
+    const bar = $("ml_bulkbar");
+    if (!bar) return;
+    bar.hidden = !bulkMode;
+    $("ml_bulk_count").textContent = t("img.bulk_selected", { n: bulkKeys.size });
+    $("ml_bulk_toggle").classList.toggle("on", bulkMode);
+  }
+
+  function renderGallery() {
+    const gal = $("ml_gallery");
+    if (!gal) return;
+    const list = filteredItems();
+    const total = vidLib().length + imgLib().length;
+    $("ml_count").textContent = list.length + (list.length !== total ? " / " + total : "");
+    if (!list.length) {
+      gal.innerHTML = `<div class="empty">${esc(total ? t("lib.nothing_found") : t("ml.empty"))}</div>`;
+      return;
+    }
+
+    const catMap = new Map(cats().map(c => [c.id, c]));
+    gal.innerHTML = `<div class="imggrid">${list.map(({ kind, item: it }) => {
+      const key = `${kind === "video" ? "v" : "i"}:${it.id}`;
+      const sel = bulkKeys.has(key);
+      const fav = it.rating === 1;
+      const c = catMap.get(it.category);
+      const catDot = c ? `<i class="imgcatdot" style="background:${esc(c.color || "#5b9cf5")}"></i>${esc(catName(c))} · ` : "";
+      const tagsHtml = (it.tags && it.tags.length)
+        ? `<div class="ml-tag-row">${it.tags.slice(0, 4).map(tg => `<span class="ml-tag">#${esc(tg)}</span>`).join("")}</div>`
+        : "";
+
+      if (kind === "video") {
+        const thumb = it.thumb ? `/thumb/${it.id}.jpg` : "";
+        const inCmp = typeof Compare !== "undefined" && Compare.has(it.id);
+        return `<div class="imgcard${sel ? " selected" : ""}" data-key="${esc(key)}" data-kind="video" data-id="${esc(it.id)}">
+          ${bulkMode ? `<input type="checkbox" class="imgchk" ${sel ? "checked" : ""}>` : ""}
+          <div class="imgthumb">
+            ${thumb ? `<img src="${thumb}" loading="lazy">` : `<div style="padding:30px;text-align:center;color:var(--dim)">▶</div>`}
+            <span class="ml-vid-badge">▶ ${fmt(it.sec, 1)}s · ${esc(MODE[it.mode] || it.mode)}</span>
+          </div>
+          <div class="imgmeta">
+            <div class="imgp" title="${esc(it.title || "")}">${esc(it.title || t("lib.untitled"))}</div>
+            <div class="kv">${catDot}${it.w}×${it.h} · ${it.fps} fps · #${esc(it.seed)}</div>
+            ${tagsHtml}
+            <div class="imgacts">
+              <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("detail.keep"))}">${fav ? "★" : "☆"}</button>
+              <button class="btn sm${inCmp ? " rk on" : ""} ml_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓" : "+"} Cmp</button>
+              <button class="btn sm ml_open" title="${esc(t("ml.open_studio"))}">${esc(t("ml.studio_short"))}</button>
+            </div>
+          </div>
+        </div>`;
+      }
+
+      const thumb = Images.libThumbUrl(it);
+      return `<div class="imgcard${sel ? " selected" : ""}" data-key="${esc(key)}" data-kind="image" data-id="${esc(it.id)}">
+        ${bulkMode ? `<input type="checkbox" class="imgchk" ${sel ? "checked" : ""}>` : ""}
+        <div class="imgthumb">
+          <img src="${thumb}" loading="lazy">
+        </div>
+        <div class="imgmeta">
+          <div class="imgp" title="${esc(it.name || "")}">${esc(it.name || it.file)}</div>
+          <div class="kv">${catDot}${it.w}×${it.h}</div>
+          ${tagsHtml}
+          <div class="imgacts">
+            <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("img.fav_tip"))}">${fav ? "★" : "☆"}</button>
+            <button class="btn sm ml_start">${esc(t("img.to_start"))}</button>
+          </div>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+
+    gal.querySelectorAll(".imgcard").forEach(card => {
+      const kind = card.dataset.kind, id = card.dataset.id, key = card.dataset.key;
+      card.onclick = e => {
+        if (e.target.closest("button")) return;
+        if (bulkMode) {
+          if (bulkKeys.has(key)) bulkKeys.delete(key); else bulkKeys.add(key);
+          renderBulkBar();
+          renderGallery();
+          return;
+        }
+        if (kind === "video") openVideoDetail(id);
+        else Images.openDetail(id);
+      };
+
+      const favBtn = card.querySelector(".ml_fav");
+      if (favBtn) favBtn.onclick = async e => {
+        e.stopPropagation();
+        if (kind === "video") {
+          const v = vidLib().find(x => x.id === id);
+          if (v) await App.rate(id, v.rating === 1 ? 0 : 1);
+        } else {
+          const im = imgLib().find(x => x.id === id);
+          if (im) {
+            await post("/api/images/update", { id, rating: im.rating === 1 ? 0 : 1 });
+            await Images.reloadLib();
+          }
+        }
+      };
+
+      if (kind === "video") {
+        const cmpBtn = card.querySelector(".ml_cmp");
+        if (cmpBtn) cmpBtn.onclick = e => { e.stopPropagation(); Compare.toggle(id); renderGallery(); };
+        const openBtn = card.querySelector(".ml_open");
+        if (openBtn) openBtn.onclick = e => { e.stopPropagation(); App.select(id, true); App.setTab("create"); };
+      } else {
+        const startBtn = card.querySelector(".ml_start");
+        if (startBtn) startBtn.onclick = async e => {
+          e.stopPropagation();
+          const im = imgLib().find(x => x.id === id);
+          if (im && typeof Create !== "undefined") {
+            await Create.useGeneratedImage("start", im.file, im.w, im.h, (im.meta && im.meta.prompt) || "");
+            App.setTab("create");
+          }
+        };
+      }
+    });
+  }
+
+  function openVideoDetail(id) {
+    const it = vidLib().find(x => x.id === id);
+    if (!it) return;
+    const m = $("m_vid_detail"), body = $("vmd_body");
+    $("vmd_title").textContent = it.title || t("lib.untitled");
+    const p = it.params || {};
+    const url = App.videoUrl(it);
+    const cs = cats();
+    const catOpts = `<option value="">${esc(t("ml.cat_none"))}</option>`
+      + cs.map(c => `<option value="${esc(c.id)}" ${it.category === c.id ? "selected" : ""}>${esc(catName(c))}</option>`).join("");
+    const inCmp = typeof Compare !== "undefined" && Compare.has(it.id);
+
+    body.innerHTML = `<div class="imddetails">
+      <div style="background:#000;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;max-height:66vh">
+        <video controls preload="metadata" src="${url}" style="max-width:100%;max-height:66vh;outline:none"></video>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <label class="f">${esc(t("img.name_lbl"))}</label>
+        <input type="text" id="vmd_name" value="${esc(it.title || "")}">
+        <div class="r2">
+          <div><label class="f">${esc(t("img.category_lbl"))}</label><select id="vmd_cat">${catOpts}</select></div>
+          <div><label class="f">${esc(t("img.tags_lbl"))}</label><input type="text" id="vmd_tags" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm pri" id="vmd_save">${esc(t("img.save_meta"))}</button>
+          <button class="btn sm rk${it.rating === 1 ? " on" : ""}" id="vmd_keep">★ ${esc(t("detail.keep"))}</button>
+          <button class="btn sm rr${it.rating === -1 ? " on" : ""}" id="vmd_rej">✕ ${esc(t("detail.reject"))}</button>
+          <button class="btn sm${inCmp ? " rk on" : ""}" id="vmd_cmp">${inCmp ? "✓ " + esc(t("cmp.added")) : "＋ " + esc(t("cmp.add"))}</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" id="vmd_open">${esc(t("ml.open_studio"))}</button>
+          <a class="btn sm" href="${url}" download>${esc(t("detail.download"))}</a>
+          <button class="btn sm ghost danger" id="vmd_del" style="color:var(--err)">${esc(t("detail.remove"))}</button>
+        </div>
+        <dl class="props" style="margin-top:4px">
+          <dt>${esc(t("detail.resolution"))}</dt><dd>${it.w}×${it.h} · ${it.fps} fps · ${fmt(it.sec, 2)} s</dd>
+          <dt>${esc(t("detail.model"))}</dt><dd>${esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : (p.checkpoint || MODE[it.mode]))} · #${esc(it.seed)}</dd>
+          ${p.prompt ? `<dt>${esc(t("detail.prompt"))}</dt><dd>${esc(p.prompt)}</dd>` : ""}
+        </dl>
+      </div>
+    </div>`;
+    m.hidden = false;
+
+    $("vmd_save").onclick = async () => {
+      try {
+        await post("/api/library/update", {
+          id: it.id,
+          title: $("vmd_name").value.trim(),
+          category: $("vmd_cat").value,
+          tags: $("vmd_tags").value,
+        });
+        await App.reloadLib();
+        toast(t("img.saved"));
+        m.hidden = true;
+      } catch (e) { toast(e.message, true); }
+    };
+    $("vmd_keep").onclick = async () => { await App.rate(it.id, it.rating === 1 ? 0 : 1); openVideoDetail(it.id); };
+    $("vmd_rej").onclick = async () => { await App.rate(it.id, it.rating === -1 ? 0 : -1); openVideoDetail(it.id); };
+    $("vmd_cmp").onclick = () => { Compare.toggle(it.id); openVideoDetail(it.id); renderGallery(); };
+    $("vmd_open").onclick = () => { m.hidden = true; App.select(it.id, true); App.setTab("create"); };
+    $("vmd_del").onclick = async () => {
+      if (!confirm(t("detail.confirm_remove"))) return;
+      await App.removeMany([it.id]);
+      m.hidden = true;
+    };
+  }
+
+  function render() {
+    renderCategories();
+    renderTagChips();
+    renderBulkBar();
+    renderGallery();
+  }
+
+  function init() {
+    if (!$("tab-media")) return;
+    $("ml_q").oninput = e => { query = e.target.value; renderGallery(); };
+    $("ml_upload_btn").onclick = () => $("ml_upload_file").click();
+    $("ml_upload_file").onchange = e => {
+      if (e.target.files.length && typeof Images !== "undefined") Images.uploadFiles(e.target.files);
+      e.target.value = "";
+    };
+    $("ml_type_chips").querySelectorAll(".chip").forEach(c => c.onclick = () => {
+      typeFilter = c.dataset.t;
+      $("ml_type_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c));
+      renderGallery();
+    });
+    $("ml_src_chips").querySelectorAll(".chip").forEach(c => c.onclick = () => {
+      srcFilter = c.dataset.s;
+      $("ml_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c));
+      renderGallery();
+    });
+    $("ml_bulk_toggle").onclick = () => { bulkMode = !bulkMode; bulkKeys.clear(); renderBulkBar(); renderGallery(); };
+    $("ml_bulk_cancel").onclick = () => { bulkMode = false; bulkKeys.clear(); renderBulkBar(); renderGallery(); };
+
+    const splitKeys = () => {
+      const vids = [], imgs = [];
+      for (const k of bulkKeys) {
+        if (k.startsWith("v:")) vids.push(k.slice(2));
+        else if (k.startsWith("i:")) imgs.push(k.slice(2));
+      }
+      return { vids, imgs };
+    };
+
+    $("ml_bulk_move").onclick = async () => {
+      if (!bulkKeys.size) return;
+      const { vids, imgs } = splitKeys();
+      const cat = $("ml_bulk_cat").value;
+      if (vids.length) await post("/api/library/bulk", { action: "category", ids: vids, category: cat });
+      if (imgs.length && cat) await post("/api/images/bulk", { ids: imgs, category: cat });
+      bulkMode = false; bulkKeys.clear();
+      if (vids.length) await App.reloadLib();
+      if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
+      render();
+    };
+
+    $("ml_bulk_tag_btn").onclick = async () => {
+      const tags = ($("ml_bulk_tag_inp").value || "").trim();
+      if (!bulkKeys.size || !tags) return;
+      const { vids, imgs } = splitKeys();
+      if (vids.length) await post("/api/library/bulk", { action: "tag", ids: vids, tags });
+      if (imgs.length) await post("/api/images/bulk", { ids: imgs, add_tags: tags });
+      $("ml_bulk_tag_inp").value = "";
+      bulkMode = false; bulkKeys.clear();
+      if (vids.length) await App.reloadLib();
+      if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
+      render();
+    };
+
+    $("ml_bulk_del").onclick = async () => {
+      if (!bulkKeys.size || !confirm(t("img.confirm_bulk_delete", { n: bulkKeys.size }))) return;
+      const { vids, imgs } = splitKeys();
+      if (vids.length) await post("/api/library/bulk", { action: "delete", ids: vids });
+      if (imgs.length) await post("/api/images/bulk", { action: "delete", ids: imgs });
+      bulkMode = false; bulkKeys.clear();
+      if (vids.length) await App.reloadLib();
+      if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
+      render();
+    };
+
+    // Pause video inside modal when closed
+    new MutationObserver(() => {
+      if ($("m_vid_detail") && $("m_vid_detail").hidden) {
+        const v = $("m_vid_detail").querySelector("video");
+        if (v) { v.pause(); v.removeAttribute("src"); v.load(); }
+      }
+    }).observe($("m_vid_detail"), { attributes: true, attributeFilter: ["hidden"] });
+
+    render();
+  }
+
+  return {
+    init,
+    activate: () => { if (typeof Images !== "undefined") Images.reloadLib(); render(); },
+    render,
+    openVideoDetail,
+  };
+})();

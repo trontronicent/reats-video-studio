@@ -1,0 +1,954 @@
+/* Image Studio tab: unified categorized Image Library, multi-reference [1]..[4] FLUX.2 Klein
+   prompting, standalone & inline Roop-equivalent Face Swap, and 1-click Create Tab integration. */
+const Images = (() => {
+  const { $, get, post, toast, esc, fmt, ago } = App;
+
+  const LS = "vs_images_v1";
+  let opts = null, st = null, lib = [], cats = [], libRev = -1, timer = null, advData = null, prevStatus = {};
+  let activeCat = "all", activeSrc = "all", query = "", bulkMode = false;
+  const bulkIds = new Set();
+  let refIds = [];       // ordered library item IDs -> [1], [2], [3], [4]
+  let fsSourceIds = [];  // ordered library item IDs for inline Face Swap source
+
+  const libImgUrl = it => "/imglib/" + encodeURIComponent(it.file);
+  const libThumbUrl = it => it.thumb ? "/imgthumb/" + encodeURIComponent(it.thumb) : libImgUrl(it);
+  const byId = id => lib.find(x => x.id === id);
+
+  function saveDraft() {
+    try {
+      localStorage.setItem(LS, JSON.stringify({
+        prompt: $("img_prompt")?.value || "",
+        model: $("img_model")?.value || "klein-4b",
+        aspect: $("img_aspect")?.value || "16:9",
+        width: +($("img_width")?.value || 960),
+        height: +($("img_height")?.value || 544),
+        count: +($("img_count")?.value || 2),
+        steps: +($("img_steps")?.value || 4),
+        guidance: parseFloat($("img_guidance")?.value || 3.5),
+        seed: +($("img_seed")?.value || 42),
+        seed_random: !!$("img_seed_random")?.checked,
+        sigmas: $("img_sigmas")?.value || "",
+        max_sequence_length: +($("img_max_seq")?.value || 512),
+        text_encoder_out_layers: $("img_te_layers")?.value || "9, 18, 27",
+        lora1: $("img_lora1")?.value || "",
+        lora1_strength: parseFloat($("img_lora1_str")?.value || 1),
+        lora2: $("img_lora2")?.value || "",
+        lora2_strength: parseFloat($("img_lora2_str")?.value || 1),
+        refIds, fsSourceIds,
+        fs_on: !!$("img_fs_on")?.checked,
+        fs_idx: $("img_fs_idx")?.value || "0",
+        fs_order: $("img_fs_order")?.value || "largest",
+        fs_rest: +($("img_fs_rest")?.value ?? 70),
+        fs_cfw: parseFloat($("img_fs_cfw")?.value ?? 0.5),
+        fs_ups: parseFloat($("img_fs_ups")?.value ?? 1),
+        fs_upv: +($("img_fs_upv")?.value ?? 50),
+        fs_color: $("img_fs_color")?.checked !== false,
+        fs_keep_orig: $("img_fs_keep_orig")?.checked !== false,
+        fs_swap_src: !!$("img_fs_swap_src")?.checked,
+        fs_swap_gen: $("img_fs_swap_gen")?.checked !== false,
+      }));
+    } catch (e) { }
+  }
+  function loadDraft() {
+    try { return JSON.parse(localStorage.getItem(LS) || "null") || {}; } catch (e) { return {}; }
+  }
+
+  function renderModels() {
+    if (!opts) return;
+    const sel = $("img_model"), cur = sel.value || "klein-4b";
+    sel.innerHTML = opts.models.map(m =>
+      `<option value="${esc(m.key)}" ${!m.cached ? "disabled" : ""}>${esc(m.label)}${m.cached ? "" : " (" + t("img.not_cached") + ")"}</option>`
+    ).join("");
+    if ([...sel.options].some(o => o.value === cur && !o.disabled)) sel.value = cur;
+    else { const ok = [...sel.options].find(o => !o.disabled); if (ok) sel.value = ok.value; }
+    updateModelHint();
+    renderLoras();
+    renderFsStatus();
+  }
+
+  function renderLoras() {
+    const loras = (opts && opts.loras) || [];
+    const html = `<option value="">${t("common.none")}</option>` + loras.map(l => `<option value="${esc(l)}">${esc(l)}</option>`).join("");
+    for (const id of ["img_lora1", "img_lora2"]) {
+      const el = $(id); if (!el) continue;
+      const cur = el.value || "";
+      el.innerHTML = html;
+      if (loras.includes(cur)) el.value = cur;
+    }
+    const hint = $("img_lorahint");
+    if (hint) hint.hidden = loras.length > 0;
+  }
+
+  function updateModelHint() {
+    if (!opts) return;
+    const el = $("img_model_hint");
+    if (!opts.available) {
+      el.className = "hint err"; el.textContent = t("err.flux_venv_missing"); $("img_go").disabled = true; return;
+    }
+    const m = opts.models.find(x => x.key === $("img_model").value);
+    if (!m || !m.cached) {
+      el.className = "hint err"; el.textContent = t("err.flux_model_missing", { model: m ? m.label : "Klein-4B" }); $("img_go").disabled = true; return;
+    }
+    $("img_go").disabled = false;
+    if (m.low_ram) { el.className = "hint warn"; el.textContent = t("img.low_ram_warn", { req: m.min_ram_gb }); }
+    else { el.className = "hint"; el.textContent = t("img.cache_reused"); }
+  }
+
+  function renderFsStatus() {
+    const el = $("img_fs_status"); if (!el) return;
+    const fs = opts && opts.faceswap;
+    if (!fs || !fs.available) {
+      el.className = "hint warn"; el.textContent = t("fs.models_missing");
+    } else if (!fs.gfpgan_available && !fs.codeformer_available) {
+      el.className = "hint"; el.textContent = t("fs.ready_no_gfpgan");
+    } else {
+      el.className = "hint"; el.textContent = t("fs.ready");
+    }
+    const restorers = (fs && fs.restorers) || ["GFPGAN", "None"];
+    const upscalers = (fs && fs.upscalers) || ["None"];
+    const swappers = (fs && fs.swappers) || ["inswapper_128.onnx"];
+    if ($("img_fs_restorer")) {
+      $("img_fs_restorer").innerHTML = restorers.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+      if (restorers.includes("GFPGAN")) $("img_fs_restorer").value = "GFPGAN";
+    }
+    if ($("img_fs_upscaler")) $("img_fs_upscaler").innerHTML = upscalers.map(u => `<option value="${esc(u)}">${esc(u)}</option>`).join("");
+    if ($("img_fs_model")) $("img_fs_model").innerHTML = swappers.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+    if ($("img_fs_cf_wrap") && $("img_fs_restorer")) {
+      $("img_fs_cf_wrap").hidden = $("img_fs_restorer").value !== "CodeFormer";
+    }
+  }
+
+  async function refreshAdvisor() {
+    try {
+      const asp = $("img_aspect").value || "16:9";
+      advData = await get("/api/advisor?aspect=" + encodeURIComponent(asp) + "&fps=24");
+      renderAdvChips();
+    } catch (e) { }
+  }
+
+  function renderAdvChips() {
+    const box = $("img_adv_chips"); if (!box || !advData) return;
+    const cw = +$("img_width").value, ch = +$("img_height").value;
+    box.innerHTML = advData.presets.map(p => {
+      const on = cw === p.width && ch === p.height;
+      return `<button type="button" class="advchip ${p.status}${on ? " on" : ""}${p.recommended ? " rec" : ""}" data-w="${p.width}" data-h="${p.height}" title="${esc(t("adv.tier_" + p.id))}">
+        <b>${p.width}×${p.height}</b><small>${t("adv.tier_" + p.id)}${p.recommended ? " ★" : ""}</small></button>`;
+    }).join("");
+    box.querySelectorAll(".advchip").forEach(b => b.onclick = () => {
+      $("img_width").value = b.dataset.w; $("img_height").value = b.dataset.h; syncInfo(); renderAdvChips(); saveDraft();
+    });
+  }
+
+  function syncInfo() {
+    const w = +$("img_width").value || 960, h = +$("img_height").value || 544;
+    $("img_mp").textContent = fmt(w * h / 1e6, 2) + " MP · " + t("orient." + App.orient(w, h));
+    const n = Math.max(1, +$("img_count").value || 1);
+    $("img_go").textContent = n > 1 ? t("img.generate_n", { n }) : t("img.generate");
+    $("img_pcount").textContent = t("c.chars", { n: $("img_prompt").value.length });
+    validatePromptRefs();
+  }
+
+  /* ------------------------------------------------ Reference Tray [1]..[4] */
+  function toggleRef(id) {
+    const idx = refIds.indexOf(id);
+    if (idx >= 0) refIds.splice(idx, 1);
+    else {
+      if (refIds.length >= 4) { toast(t("img.ref_max"), true); return; }
+      refIds.push(id);
+    }
+    renderRefs();
+    renderGallery();
+    saveDraft();
+  }
+
+  function moveRef(idx, dir) {
+    const nx = idx + dir;
+    if (nx < 0 || nx >= refIds.length) return;
+    const tmp = refIds[idx]; refIds[idx] = refIds[nx]; refIds[nx] = tmp;
+    renderRefs();
+    renderGallery();
+    saveDraft();
+  }
+
+  function insertAtCursor(ta, text) {
+    const start = ta.selectionStart ?? ta.value.length;
+    const end = ta.selectionEnd ?? ta.value.length;
+    const before = ta.value.slice(0, start);
+    const after = ta.value.slice(end);
+    const padL = before && !/\s$/.test(before) ? " " : "";
+    const padR = after && !/^\s/.test(after) ? " " : "";
+    ta.value = before + padL + text + padR + after;
+    const pos = (before + padL + text).length;
+    ta.focus();
+    ta.setSelectionRange(pos, pos);
+    syncInfo();
+  }
+
+  function validatePromptRefs() {
+    const el = $("img_ref_status"); if (!el) return;
+    const txt = $("img_prompt").value || "";
+    const mentioned = new Set([...txt.matchAll(/\[(?:image\s*)?(\d+)\]/gi)].map(m => parseInt(m[1], 10)));
+    if (!refIds.length && !mentioned.size) { el.textContent = ""; el.className = "hint"; return; }
+    const bad = [...mentioned].filter(n => n < 1 || n > refIds.length);
+    if (bad.length) {
+      el.className = "hint warn";
+      el.textContent = t("img.ref_invalid", { idx: bad.map(n => `[${n}]`).join(", ") });
+      return;
+    }
+    if (refIds.length) {
+      const parts = refIds.map((_, i) => `[${i + 1}] ${mentioned.has(i + 1) ? "✓" : "○"}`);
+      el.className = "hint";
+      el.textContent = t("img.ref_active_list", { list: parts.join("  ") });
+    } else {
+      el.textContent = "";
+    }
+  }
+
+  function renderRefs() {
+    refIds = refIds.filter(id => !!byId(id));
+    $("img_ref_count").textContent = refIds.length ? `${refIds.length} / 4` : "";
+    $("img_ref_clear_all").hidden = !refIds.length;
+    const slots = $("img_ref_slots");
+    if (!refIds.length) {
+      slots.innerHTML = `<div class="kv" style="padding:4px 0">${t("img.ref_empty")}</div>`;
+    } else {
+      slots.innerHTML = refIds.map((id, i) => {
+        const it = byId(id); if (!it) return "";
+        return `<div class="refslot" data-i="${i}">
+          <span class="refbadge">[${i + 1}]</span>
+          <img src="${libThumbUrl(it)}" alt="${esc(it.name)}">
+          <div class="refslot-bar">
+            <button class="btn sm ghost" data-a="l" ${i === 0 ? "disabled" : ""}>←</button>
+            <button class="btn sm ghost" data-a="r" ${i === refIds.length - 1 ? "disabled" : ""}>→</button>
+            <button class="btn sm ghost" data-a="x">✕</button>
+          </div>
+        </div>`;
+      }).join("");
+      slots.querySelectorAll(".refslot").forEach(s => {
+        const i = +s.dataset.i;
+        s.querySelector('[data-a="l"]').onclick = () => moveRef(i, -1);
+        s.querySelector('[data-a="r"]').onclick = () => moveRef(i, 1);
+        s.querySelector('[data-a="x"]').onclick = () => { refIds.splice(i, 1); renderRefs(); renderGallery(); };
+      });
+    }
+    const chips = $("img_prompt_chips");
+    chips.innerHTML = refIds.map((id, i) => {
+      const it = byId(id); if (!it) return "";
+      return `<button type="button" class="refchip" data-idx="${i + 1}" title="${esc(it.name)}"><img src="${libThumbUrl(it)}">[${i + 1}]</button>`;
+    }).join("");
+    chips.querySelectorAll(".refchip").forEach(b => b.onclick = () => insertAtCursor($("img_prompt"), `[${b.dataset.idx}]`));
+    validatePromptRefs();
+  }
+
+  /* ------------------------------------------------ Inline Face Swap Sources */
+  function renderFsSources() {
+    fsSourceIds = fsSourceIds.filter(id => !!byId(id));
+    const box = $("img_fs_sources"); if (!box) return;
+    if (!fsSourceIds.length) {
+      box.innerHTML = `<span class="kv">${t("fs.no_source_picked")}</span>`;
+      return;
+    }
+    box.innerHTML = fsSourceIds.map((id, i) => {
+      const it = byId(id); if (!it) return "";
+      return `<div class="fspreview-item" title="${esc(it.name)}"><img src="${libThumbUrl(it)}"><button type="button" data-i="${i}">✕</button></div>`;
+    }).join("");
+    box.querySelectorAll("button").forEach(b => b.onclick = () => { fsSourceIds.splice(+b.dataset.i, 1); renderFsSources(); });
+  }
+
+  /* ------------------------------------------------ Categories & Filtering */
+  function catName(c) {
+    if (!c) return "";
+    return c.builtin ? t("img.cat_" + c.id) : c.name;
+  }
+
+  function renderCategories() {
+    const box = $("img_cat_chips"); if (!box) return;
+    const counts = { all: lib.length };
+    for (const it of lib) counts[it.category] = (counts[it.category] || 0) + 1;
+    let html = `<span class="chip${activeCat === "all" ? " on" : ""}" data-c="all">${t("lib.f_all")} (${counts.all || 0})</span>`;
+    for (const c of cats) {
+      const n = counts[c.id] || 0;
+      const del = c.builtin ? "" : `<button type="button" class="chip-del" data-del="${esc(c.id)}" title="${esc(t("img.cat_del_tip"))}">×</button>`;
+      html += `<span class="chip${activeCat === c.id ? " on" : ""}" data-c="${esc(c.id)}"><i class="imgcatdot" style="background:${esc(c.color)}"></i>${esc(catName(c))} (${n})${del}</span>`;
+    }
+    html += `<button class="btn sm ghost" id="img_cat_add" title="${esc(t("img.cat_add_tip"))}">+ ${t("img.cat_add")}</button>`;
+    box.innerHTML = html;
+    box.querySelectorAll(".chip[data-c]").forEach(ch => ch.onclick = e => {
+      if (e.target.closest(".chip-del")) return;
+      activeCat = ch.dataset.c; renderCategories(); renderGallery();
+    });
+    box.querySelectorAll(".chip-del").forEach(btn => btn.onclick = async e => {
+      e.stopPropagation();
+      const cid = btn.dataset.del, cat = cats.find(x => x.id === cid);
+      if (!confirm(t("img.cat_del_confirm", { name: cat ? cat.name : cid }))) return;
+      try {
+        await post("/api/images/categories/delete", { id: cid });
+        if (activeCat === cid) activeCat = "all";
+        await loadLib();
+      } catch (err) { toast(err.message, true); }
+    });
+    const addBtn = $("img_cat_add");
+    if (addBtn) addBtn.onclick = async () => {
+      const name = prompt(t("img.cat_new_prompt"));
+      if (!name || !name.trim()) return;
+      try {
+        await post("/api/images/categories/create", { name: name.trim() });
+        await loadLib();
+      } catch (e) { toast(e.message, true); }
+    };
+    const bsel = $("img_bulk_cat");
+    if (bsel) bsel.innerHTML = cats.map(c => `<option value="${esc(c.id)}">${esc(catName(c))}</option>`).join("");
+  }
+
+  function filteredItems() {
+    const q = query.trim().toLowerCase();
+    return lib.filter(it => {
+      if (activeCat !== "all" && it.category !== activeCat) return false;
+      if (activeSrc === "fav" && it.rating !== 1) return false;
+      else if (activeSrc !== "all" && activeSrc !== "fav" && it.source !== activeSrc) return false;
+      if (q) {
+        const hay = [it.name, (it.meta && it.meta.prompt) || "", ...(it.tags || [])].join(" ").toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  /* ------------------------------------------------ Gallery & Bulk */
+  function renderBulkBar() {
+    const bar = $("img_bulkbar"); if (!bar) return;
+    bar.hidden = !bulkMode;
+    $("img_bulk_toggle").classList.toggle("pri", bulkMode);
+    $("img_bulk_count").textContent = t("img.bulk_selected", { n: bulkIds.size });
+  }
+
+  function renderGallery() {
+    const box = $("img_gallery"); if (!box) return;
+    const shown = filteredItems();
+    $("img_gal_count").textContent = shown.length === lib.length ? String(lib.length) : `${shown.length} / ${lib.length}`;
+    if (!lib.length) {
+      box.innerHTML = `<div class="card"><div class="lbl">${t("img.welcome_title")}</div><p style="margin:0 0 8px">${t("img.welcome_1")}</p><p class="hint" style="margin:0">${t("img.welcome_2")}</p></div>`;
+      return;
+    }
+    if (!shown.length) {
+      box.innerHTML = `<div class="card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><p class="hint" style="margin:0">${t("img.no_matches")}</p><button class="btn sm ghost" id="img_reset_f">${t("lib.reset_filters")}</button></div>`;
+      if ($("img_reset_f")) $("img_reset_f").onclick = () => {
+        activeCat = "all"; activeSrc = "all"; query = ""; $("img_q").value = "";
+        $("img_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.s === "all"));
+        renderCategories(); renderGallery();
+      };
+      return;
+    }
+    const catMap = Object.fromEntries(cats.map(c => [c.id, c]));
+    box.innerHTML = `<div class="imggrid">${shown.map(it => {
+      const refIdx = refIds.indexOf(it.id);
+      const cat = catMap[it.category];
+      const chk = bulkIds.has(it.id);
+      return `<div class="imgcard${refIdx >= 0 || chk ? " selected" : ""}" data-id="${it.id}">
+        ${bulkMode ? `<input type="checkbox" class="imgchk" ${chk ? "checked" : ""}>` : ""}
+        <div class="imgthumb" data-a="detail">
+          <img src="${libThumbUrl(it)}" loading="lazy" alt="${esc(it.name)}">
+          ${refIdx >= 0 ? `<span class="refbadge">[${refIdx + 1}]</span>` : ""}
+        </div>
+        <div class="imgmeta">
+          <div class="imgp" title="${esc(it.name)}">${esc(it.name || it.file)}</div>
+          <div class="kv">${cat ? `<i class="imgcatdot" style="background:${esc(cat.color)}"></i>${esc(catName(cat))} · ` : ""}${it.w}×${it.h} · ${ago(it.created)}</div>
+          <div class="imgacts">
+            <button class="btn sm${refIdx >= 0 ? " pri" : ""}" data-a="ref" title="${esc(t("img.ref_btn_tip"))}">${refIdx >= 0 ? `[${refIdx + 1}] ✓` : "+ Ref"}</button>
+            <button class="btn sm" data-a="fs" title="${esc(t("fs.btn_tip"))}">${t("fs.btn")}</button>
+            <button class="btn sm" data-a="start" title="${esc(t("img.to_start_tip"))}">${t("img.to_start")}</button>
+            <button class="btn sm ghost" data-a="fav" title="${esc(t("detail.keep"))}">${it.rating === 1 ? "★" : "☆"}</button>
+            <button class="btn sm ghost" data-a="del" title="${esc(t("detail.remove"))}">✕</button>
+          </div>
+        </div>
+      </div>`;
+    }).join("")}</div>`;
+
+    box.querySelectorAll(".imgcard").forEach(card => {
+      const it = byId(card.dataset.id); if (!it) return;
+      const chkEl = card.querySelector(".imgchk");
+      if (chkEl) chkEl.onchange = () => {
+        if (chkEl.checked) bulkIds.add(it.id); else bulkIds.delete(it.id);
+        card.classList.toggle("selected", chkEl.checked);
+        renderBulkBar();
+      };
+      card.querySelector(".imgthumb").onclick = () => {
+        if (bulkMode && chkEl) { chkEl.checked = !chkEl.checked; chkEl.onchange(); return; }
+        openDetail(it.id);
+      };
+      card.querySelectorAll("button").forEach(b => b.onclick = async () => {
+        const a = b.dataset.a;
+        if (a === "ref") toggleRef(it.id);
+        else if (a === "fs") openFaceSwapModal(it.id);
+        else if (a === "start") {
+          await Create.useGeneratedImage("start", it.file, it.w, it.h, (it.meta && it.meta.prompt) || "");
+          App.setTab("create");
+          toast(t("img.sent_to_create", { where: t("c.start_image") }));
+        } else if (a === "fav") {
+          try { await post("/api/images/update", { id: it.id, rating: it.rating === 1 ? 0 : 1 }); loadLib(); } catch (e) { toast(e.message, true); }
+        } else if (a === "del") {
+          if (confirm(t("img.confirm_delete"))) {
+            try { await post("/api/images/delete", { id: it.id }); loadLib(); } catch (e) { toast(e.message, true); }
+          }
+        }
+      });
+    });
+  }
+
+  /* ------------------------------------------------ Upload / Paste */
+  async function uploadFiles(files, categoryOverride) {
+    const arr = Array.from(files || []).filter(f => /^image\/(png|jpeg|webp)$/i.test(f.type));
+    if (!arr.length) return;
+    const targetCat = categoryOverride || (activeCat !== "all" ? activeCat : "characters");
+    for (const f of arr) {
+      const data = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(f); });
+      try {
+        await post("/api/images/upload", { name: f.name, data, category: targetCat });
+      } catch (e) { toast(t("c.upload_failed", { m: e.message }), true); }
+    }
+    await loadLib();
+    toast(t("img.uploaded_n", { n: arr.length }));
+  }
+
+  /* ------------------------------------------------ Lightbox Detail Modal */
+  function openDetail(id) {
+    const it = byId(id); if (!it) return;
+    const m = $("m_img_detail"), body = $("imd_body");
+    $("imd_title").textContent = it.name || it.file;
+    const meta = it.meta || {};
+    const catOpts = cats.map(c => `<option value="${esc(c.id)}" ${it.category === c.id ? "selected" : ""}>${esc(catName(c))}</option>`).join("");
+    body.innerHTML = `<div class="imddetails">
+      <div style="background:#000;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;max-height:66vh">
+        <img src="${libImgUrl(it)}" style="max-width:100%;max-height:66vh;object-fit:contain">
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <label class="f">${t("img.name_lbl")}</label>
+        <input type="text" id="imd_name" value="${esc(it.name || "")}">
+        <div class="r2">
+          <div><label class="f">${t("img.category_lbl")}</label><select id="imd_cat">${catOpts}</select></div>
+          <div><label class="f">${t("img.tags_lbl")}</label><input type="text" id="imd_tags" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm pri" id="imd_save">${t("img.save_meta")}</button>
+          <button class="btn sm" id="imd_ref">${refIds.includes(it.id) ? t("img.ref_remove") : "+ Ref"}</button>
+          <button class="btn sm" id="imd_fs">${t("fs.btn")}</button>
+          <button class="btn sm" id="imd_fssrc">${t("fs.use_as_source")}</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" id="imd_start">${t("img.to_start")}</button>
+          <button class="btn sm" id="imd_end">${t("img.to_end")}</button>
+          <button class="btn sm" id="imd_kf">${t("img.to_kf")}</button>
+          <a class="btn sm" href="${libImgUrl(it)}" download="${esc(it.file)}">${t("detail.download")}</a>
+          ${meta.prompt ? `<button class="btn sm ghost" id="imd_cp_prompt">${t("common.copy")}</button>` : ""}
+          ${meta.prompt ? `<button class="btn sm ghost" id="imd_reuse">↺ ${t("img.reuse_tip")}</button>` : ""}
+        </div>
+        <dl class="props" style="margin-top:4px">
+          <dt>${t("img.size_lbl")}</dt><dd>${it.w}×${it.h} · ${esc(it.source)}</dd>
+          ${meta.model ? `<dt>${t("img.model")}</dt><dd>${esc(meta.model)}${meta.seed != null ? " · #" + meta.seed : ""}</dd>` : ""}
+          ${meta.prompt ? `<dt>${t("img.prompt")}</dt><dd style="word-break:break-word">${esc(meta.prompt)}</dd>` : ""}
+          ${meta.refs && meta.refs.length ? `<dt>${t("img.refs_used")}</dt><dd><div class="imd-refs">${meta.refs.map(r => {
+            const refIt = byId(r.id);
+            const thumb = refIt ? libThumbUrl(refIt) : "/imglib/" + encodeURIComponent(r.file);
+            const full = refIt ? libImgUrl(refIt) : "/imglib/" + encodeURIComponent(r.file);
+            const lbl = `[${r.index}] ${r.name || r.file}`;
+            return `<button type="button" class="imd-ref" data-full="${esc(full)}" data-lbl="${esc(lbl)}" title="${esc(lbl)}"><img src="${thumb}" loading="lazy"><span class="imd-ref-idx">[${r.index}]</span></button>`;
+          }).join("")}</div></dd>` : ""}
+        </dl>
+      </div>
+    </div>`;
+    m.hidden = false;
+
+    body.querySelectorAll(".imd-ref").forEach(btn => btn.onclick = () => {
+      const ov = document.createElement("div");
+      ov.className = "imd-zoom";
+      ov.innerHTML = `<img src="${btn.dataset.full}"><div class="kv">${esc(btn.dataset.lbl)}</div>`;
+      const closeZoom = () => { ov.remove(); document.removeEventListener("keydown", onEsc, true); };
+      const onEsc = e => { if (e.key === "Escape") { e.stopImmediatePropagation(); closeZoom(); } };
+      ov.onclick = closeZoom;
+      document.addEventListener("keydown", onEsc, true);
+      document.body.appendChild(ov);
+    });
+
+    $("imd_save").onclick = async () => {
+      try {
+        await post("/api/images/update", { id: it.id, name: $("imd_name").value, category: $("imd_cat").value, tags: $("imd_tags").value });
+        await loadLib();
+        toast(t("img.saved"));
+      } catch (e) { toast(e.message, true); }
+    };
+    $("imd_ref").onclick = () => { toggleRef(it.id); m.hidden = true; };
+    $("imd_fs").onclick = () => { m.hidden = true; openFaceSwapModal(it.id); };
+    $("imd_fssrc").onclick = () => {
+      if (!fsSourceIds.includes(it.id)) fsSourceIds.push(it.id);
+      renderFsSources();
+      $("img_fs_on").checked = true;
+      $("img_fs_acc").open = true;
+      m.hidden = true;
+      toast(t("fs.source_added"));
+    };
+    for (const [btnId, where, lblKey] of [["imd_start", "start", "c.start_image"], ["imd_end", "end", "c.end_image"], ["imd_kf", "kf", "kf.title"]]) {
+      $(btnId).onclick = async () => {
+        await Create.useGeneratedImage(where, it.file, it.w, it.h, meta.prompt || "");
+        m.hidden = true; App.setTab("create");
+        toast(t("img.sent_to_create", { where: t(lblKey) }));
+      };
+    }
+    if ($("imd_cp_prompt")) $("imd_cp_prompt").onclick = () => {
+      navigator.clipboard.writeText(meta.prompt || "").then(() => toast(t("common.copied")), () => toast(t("common.copy_failed"), true));
+    };
+    if ($("imd_reuse")) $("imd_reuse").onclick = () => {
+      $("img_prompt").value = meta.prompt || "";
+      $("img_width").value = it.w; $("img_height").value = it.h;
+      if (meta.seed != null) { $("img_seed").value = meta.seed; $("img_seed_random").checked = false; }
+      if (meta.model && [...$("img_model").options].some(o => o.value === meta.model && !o.disabled)) $("img_model").value = meta.model;
+      syncInfo(); renderAdvChips(); saveDraft(); m.hidden = true; toast(t("detail.loaded"));
+    };
+  }
+
+  /* ------------------------------------------------ Standalone Face Swap Modal */
+  async function openFaceSwapModal(targetId) {
+    const tgt = byId(targetId); if (!tgt) return;
+    const m = $("m_faceswap"), body = $("mfs_body");
+    let selectedFaces = new Set([0]);
+    let srcIds = [...fsSourceIds];
+    let resultItem = null;
+    let showBefore = false;
+
+    const fsOpts = (opts && opts.faceswap) || {};
+    const restorers = fsOpts.restorers || ["GFPGAN", "None"];
+    const upscalers = fsOpts.upscalers || ["None"];
+    const swappers = fsOpts.swappers || ["inswapper_128.onnx"];
+
+    body.innerHTML = `<div class="imddetails">
+      <div>
+        <div class="fsstage" id="mfs_stage"><img id="mfs_img" src="${libImgUrl(tgt)}"></div>
+        <div class="hint" id="mfs_detect_hint" style="margin-top:6px">${t("fs.detecting")}</div>
+        <div id="mfs_cmp_bar" hidden style="margin-top:8px;display:flex;gap:8px">
+          <button class="btn sm" id="mfs_toggle_cmp">${t("fs.show_before")}</button>
+          <button class="btn sm pri" id="mfs_open_res">${t("fs.open_result")}</button>
+        </div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px">
+        <div>
+          <div class="lbl">${t("fs.source_face")} <button class="btn sm" id="mfs_pick_src">${t("fs.pick_source")}</button></div>
+          <div class="fspreview" id="mfs_src_list"></div>
+        </div>
+        <div class="r2">
+          <div><label class="f">${t("fs.face_order")}</label><select id="mfs_order"><option value="largest">${t("fs.order_largest")}</option><option value="left_to_right">${t("fs.order_ltr")}</option></select></div>
+          <div><label class="f">${t("fs.model")}</label><select id="mfs_model">${swappers.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+        </div>
+        <div class="r2">
+          <div><label class="f">${t("fs.restorer")}</label><select id="mfs_restorer">${restorers.map(r => `<option value="${esc(r)}" ${r === "GFPGAN" ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></div>
+          <div><label class="f"><span>${t("fs.restore")}</span> (<span id="mfs_rest_v">70</span>%)</label><input type="range" id="mfs_rest" min="0" max="100" step="5" value="70"></div>
+        </div>
+        <div id="mfs_cf_wrap" hidden>
+          <label class="f"><span>${t("fs.cf_weight")}</span> (<span id="mfs_cfw_v">0.5</span>)</label>
+          <input type="range" id="mfs_cfw" min="0" max="1" step="0.05" value="0.5">
+        </div>
+        <div><label class="f">${t("fs.upscaler")}</label><select id="mfs_upscaler">${upscalers.map(u => `<option value="${esc(u)}">${esc(u)}</option>`).join("")}</select></div>
+        <div class="r2">
+          <div><label class="f"><span>${t("fs.up_scale")}</span> (<span id="mfs_ups_v">1</span>×)</label><input type="range" id="mfs_ups" min="1" max="4" step="0.5" value="1"></div>
+          <div><label class="f"><span>${t("fs.up_vis")}</span> (<span id="mfs_upv_v">50</span>%)</label><input type="range" id="mfs_upv" min="0" max="100" step="5" value="50"></div>
+        </div>
+        <label class="f"><span>${t("fs.blend")}</span> (<span id="mfs_blend_v">100</span>%)</label>
+        <input type="range" id="mfs_blend" min="10" max="100" step="5" value="100">
+        <label class="tg"><input type="checkbox" id="mfs_color" checked><span class="sw"></span><span class="t">${t("fs.color_match")}</span></label>
+        <button class="btn pri big" id="mfs_run">${t("fs.run_btn")}</button>
+        <div class="hint" id="mfs_status"></div>
+      </div>
+    </div>`;
+    m.hidden = false;
+
+    const renderSrc = () => {
+      const box = $("mfs_src_list");
+      box.innerHTML = srcIds.length ? srcIds.map((id, i) => {
+        const it = byId(id); if (!it) return "";
+        return `<div class="fspreview-item"><img src="${libThumbUrl(it)}"><button type="button" data-i="${i}">✕</button></div>`;
+      }).join("") : `<span class="kv">${t("fs.no_source_picked")}</span>`;
+      box.querySelectorAll("button").forEach(b => b.onclick = () => { srcIds.splice(+b.dataset.i, 1); renderSrc(); });
+    };
+    renderSrc();
+
+    $("mfs_rest").oninput = e => $("mfs_rest_v").textContent = e.target.value;
+    $("mfs_cfw").oninput = e => $("mfs_cfw_v").textContent = e.target.value;
+    $("mfs_ups").oninput = e => $("mfs_ups_v").textContent = e.target.value;
+    $("mfs_upv").oninput = e => $("mfs_upv_v").textContent = e.target.value;
+    $("mfs_blend").oninput = e => $("mfs_blend_v").textContent = e.target.value;
+    $("mfs_restorer").onchange = () => { $("mfs_cf_wrap").hidden = $("mfs_restorer").value !== "CodeFormer"; };
+    $("mfs_pick_src").onclick = () => openPicker({
+      title: t("fs.pick_source"),
+      multi: true,
+      max: 4,
+      defaultCategory: "characters",
+      selected: srcIds,
+      onPick: ids => { srcIds = ids; renderSrc(); },
+    });
+
+    const runDetect = async () => {
+      try {
+        const det = await post("/api/faceswap/detect", { id: tgt.id, face_order: $("mfs_order").value });
+        const faces = det.faces || [];
+        const stage = $("mfs_stage");
+        stage.querySelectorAll(".fsbox").forEach(x => x.remove());
+        if (!faces.length) {
+          $("mfs_detect_hint").textContent = t("fs.no_faces_detected");
+        } else {
+          selectedFaces = new Set([0]);
+          $("mfs_detect_hint").textContent = t("fs.faces_detected_n", { n: faces.length });
+          const iw = det.w || tgt.w, ih = det.h || tgt.h;
+          for (const f of faces) {
+            const [x1, y1, x2, y2] = f.bbox;
+            const el = document.createElement("div");
+            el.className = "fsbox" + (selectedFaces.has(f.index) ? " on" : "");
+            el.style.left = (x1 / iw * 100) + "%";
+            el.style.top = (y1 / ih * 100) + "%";
+            el.style.width = ((x2 - x1) / iw * 100) + "%";
+            el.style.height = ((y2 - y1) / ih * 100) + "%";
+            el.innerHTML = `<span>#${f.index}</span>`;
+            el.onclick = () => {
+              if (selectedFaces.has(f.index)) selectedFaces.delete(f.index); else selectedFaces.add(f.index);
+              el.classList.toggle("on", selectedFaces.has(f.index));
+            };
+            stage.appendChild(el);
+          }
+        }
+      } catch (e) { $("mfs_detect_hint").textContent = e.message; }
+    };
+    $("mfs_order").onchange = runDetect;
+    await runDetect();
+
+    $("mfs_run").onclick = async () => {
+      if (!srcIds.length) { toast(t("err.faceswap_no_source"), true); return; }
+      const btn = $("mfs_run"); btn.disabled = true; $("mfs_status").textContent = t("fs.running");
+      try {
+        const res = await post("/api/faceswap/run", {
+          target_id: tgt.id,
+          source_ids: srcIds,
+          faces_index: selectedFaces.size ? [...selectedFaces] : [0],
+          face_order: $("mfs_order").value,
+          model_name: $("mfs_model").value,
+          face_restorer: $("mfs_restorer").value,
+          restore_visibility: +$("mfs_rest").value / 100,
+          codeformer_weight: parseFloat($("mfs_cfw").value),
+          upscaler: $("mfs_upscaler").value,
+          upscale_scale: parseFloat($("mfs_ups").value),
+          upscale_visibility: +$("mfs_upv").value / 100,
+          blend_visibility: +$("mfs_blend").value / 100,
+          color_match: $("mfs_color").checked,
+        });
+        resultItem = res.item;
+        showBefore = false;
+        $("mfs_img").src = libImgUrl(resultItem);
+        $("mfs_stage").querySelectorAll(".fsbox").forEach(x => x.hidden = true);
+        $("mfs_cmp_bar").hidden = false;
+        $("mfs_status").textContent = t("fs.done");
+        await loadLib();
+      } catch (e) {
+        $("mfs_status").textContent = e.message;
+        toast(e.message, true);
+      } finally { btn.disabled = false; }
+    };
+    $("mfs_toggle_cmp").onclick = () => {
+      if (!resultItem) return;
+      showBefore = !showBefore;
+      $("mfs_img").src = showBefore ? libImgUrl(tgt) : libImgUrl(resultItem);
+      $("mfs_toggle_cmp").textContent = showBefore ? t("fs.show_after") : t("fs.show_before");
+    };
+    $("mfs_open_res").onclick = () => { if (resultItem) { m.hidden = true; openDetail(resultItem.id); } };
+  }
+
+  /* ------------------------------------------------ Shared Library Picker Modal */
+  async function openPicker(cfg) {
+    await loadLib();
+    const m = $("m_img_pick"), body = $("imp_body");
+    $("imp_title").textContent = cfg.title || t("img.picker_title");
+    let pCat = cfg.defaultCategory || "all", pQuery = "";
+    if (pCat !== "all" && !lib.some(it => it.category === pCat)) pCat = "all";
+    const picked = new Set(cfg.selected || []);
+
+    body.innerHTML = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+      <input id="imp_q" type="search" value="" placeholder="${esc(t("img.search_ph"))}" style="max-width:220px;padding:5px 10px;font-size:12px">
+      <div class="chips" id="imp_cats" style="padding:0">
+        <span class="chip${pCat === "all" ? " on" : ""}" data-c="all">${t("lib.f_all")}</span>
+        ${cats.map(c => `<span class="chip${pCat === c.id ? " on" : ""}" data-c="${esc(c.id)}">${esc(catName(c))}</span>`).join("")}
+      </div>
+      ${cfg.multi ? `<button class="btn sm pri" id="imp_ok" style="margin-left:auto">${t("img.pick_done", { n: picked.size })}</button>` : ""}
+    </div>
+    <div class="imggrid" id="imp_grid" style="max-height:55vh;overflow:auto"></div>`;
+
+    const drawGrid = () => {
+      const items = lib.filter(it => (pCat === "all" || it.category === pCat) &&
+        (!pQuery || (it.name + " " + (it.tags || []).join(" ")).toLowerCase().includes(pQuery)));
+      body.querySelectorAll("#imp_cats .chip[data-c]").forEach(ch => ch.classList.toggle("on", ch.dataset.c === pCat));
+      if ($("imp_ok")) $("imp_ok").textContent = t("img.pick_done", { n: picked.size });
+      const grid = $("imp_grid");
+      grid.innerHTML = items.map(it => {
+        const on = picked.has(it.id);
+        return `<div class="imgcard${on ? " selected" : ""}" data-id="${it.id}" style="cursor:pointer">
+          <div class="imgthumb"><img src="${libThumbUrl(it)}" loading="lazy"></div>
+          <div class="imgmeta"><div class="imgp">${esc(it.name || it.file)}</div><div class="kv">${it.w}×${it.h}</div></div>
+        </div>`;
+      }).join("") || `<div class="kv">${t("img.no_matches")}</div>`;
+      grid.querySelectorAll(".imgcard").forEach(c => c.onclick = () => {
+        const it = byId(c.dataset.id); if (!it) return;
+        if (cfg.multi) {
+          if (picked.has(it.id)) picked.delete(it.id);
+          else if (!cfg.max || picked.size < cfg.max) picked.add(it.id);
+          drawGrid();
+        } else {
+          m.hidden = true;
+          cfg.onPick && cfg.onPick(it);
+        }
+      });
+    };
+    body.querySelector("#imp_q").oninput = e => { pQuery = e.target.value.toLowerCase(); drawGrid(); };
+    body.querySelectorAll("#imp_cats .chip[data-c]").forEach(ch => ch.onclick = () => { pCat = ch.dataset.c; drawGrid(); });
+    if ($("imp_ok")) $("imp_ok").onclick = () => { m.hidden = true; cfg.onPick && cfg.onPick([...picked]); };
+    m.hidden = false;
+    drawGrid();
+    body.querySelector("#imp_q").focus();
+  }
+
+  /* ------------------------------------------------ Jobs & Library Sync */
+  function jobErrHtml(j) {
+    const msg = I18N.msg({ key: j.error_key, params: j.error_params, error: j.error });
+    const hint = j.hint_key ? `<div class="errhint">${esc(I18N.msg({ key: j.hint_key, params: {}, error: "" }))}</div>` : "";
+    const det = j.detail ? `<details class="errdet"><summary>${t("err.details")}</summary><pre>${esc(j.detail)}</pre></details>` : "";
+    return `<div class="errbox"><span style="color:var(--err)">${esc(msg)}</span>${hint}${det}</div>`;
+  }
+
+  function renderJobBox() {
+    const box = $("img_jobbox"); if (!box || !st) return;
+    const run = st.jobs.find(j => j.status === "running");
+    const queued = st.jobs.filter(j => j.status === "queued");
+    const recentErr = st.jobs.find(j => j.status === "error" && j.t1 && Date.now() / 1000 - j.t1 < 600);
+    if (!run && !queued.length && !recentErr) { box.innerHTML = ""; return; }
+    if (run) {
+      const el = Math.max(0, Date.now() / 1000 - (run.t0 || Date.now() / 1000));
+      const sub = run.img_idx ? ` · ${t("img.progress_sub", { i: run.img_idx, n: run.count, s: run.step, st: run.steps })}` : "";
+      box.innerHTML = `<div class="job"><div class="row1"><div><b>${esc(t(run.label || "img.phase_loading"))}</b> <span class="tag running">${t("job.s_running")}</span></div>
+        <button class="btn sm" id="img_cancel">${t("job.cancel")}</button></div>
+        <div class="prog${run.pct < 8 ? " ind" : ""}"><i style="width:${Math.min(100, run.pct || 0)}%"></i></div>
+        <div class="kv"><b>${esc(run.model)}</b> · ${run.w}×${run.h}${sub}${queued.length ? " · " + t("job.n_waiting", { n: queued.length }) : ""} · ${t("job.elapsed")} <b>${fmt(el, 0)} s</b> · ${t("job.peak")} VRAM <b>${fmt(run.vram_peak)}</b> / RAM <b>${fmt(run.ram_peak)}</b> GiB</div></div>`;
+      $("img_cancel").onclick = () => post("/api/images/cancel", { id: run.id }).catch(e => toast(e.message, true));
+    } else if (queued.length) {
+      box.innerHTML = `<div class="job"><div class="row1"><div><b>${t("img.queued_title", { n: queued.length })}</b> <span class="tag queued">${t("job.s_queued")}</span></div>
+        <button class="btn sm ghost" id="img_cancel_all">${t("job.clear_queue")}</button></div>
+        <div class="kv">${t("img.waiting_gpu")}</div></div>`;
+      $("img_cancel_all").onclick = () => post("/api/images/cancel", { id: "queued" }).catch(e => toast(e.message, true));
+    } else if (recentErr) {
+      box.innerHTML = `<div class="job"><div class="row1"><div><b>${esc(recentErr.prompt.slice(0, 60))}</b> <span class="tag error">${t("job.s_error")}</span></div>
+        <span class="kv">${recentErr.w}×${recentErr.h} · ${fmt(recentErr.wall_s, 0)} s</span></div>${jobErrHtml(recentErr)}</div>`;
+    }
+  }
+
+  async function loadLib() {
+    try {
+      const j = await get("/api/images/library");
+      cats = j.categories || [];
+      lib = j.items || [];
+      libRev = j.rev;
+      renderCategories();
+      renderRefs();
+      renderFsSources();
+      renderGallery();
+      renderBulkBar();
+      if (typeof MediaLib !== "undefined") MediaLib.render();
+    } catch (e) { }
+  }
+
+  async function poll() {
+    try {
+      st = await get("/api/images/state");
+      for (const j of st.jobs) {
+        const was = prevStatus[j.id];
+        if (was && was !== "ok" && j.status === "ok") toast(t("img.batch_done", { n: (j.items || []).length }));
+        else if (was && was !== "error" && j.status === "error") {
+          const msg = I18N.msg({ key: j.error_key, params: j.error_params, error: j.error });
+          toast(msg, true, j.hint_key ? I18N.msg({ key: j.hint_key, params: {}, error: "" }) : "");
+        }
+        prevStatus[j.id] = j.status;
+      }
+      if (st.lib_rev !== libRev) loadLib();
+      renderJobBox();
+    } catch (e) { }
+    clearTimeout(timer);
+    timer = setTimeout(poll, st && (st.running || st.queued) ? 700 : 3000);
+  }
+
+  async function go() {
+    const prompt = $("img_prompt").value.trim();
+    if (!prompt) { toast(t("c.need_prompt"), true); return; }
+    const fsOn = $("img_fs_on").checked;
+    if (fsOn && !fsSourceIds.length) { toast(t("err.faceswap_no_source"), true); return; }
+    const payload = {
+      prompt,
+      model: $("img_model").value || "klein-4b",
+      width: +$("img_width").value || 960,
+      height: +$("img_height").value || 544,
+      count: +$("img_count").value || 2,
+      steps: +$("img_steps").value || 4,
+      guidance: parseFloat($("img_guidance").value) || 3.5,
+      seed: +$("img_seed").value || 42,
+      seed_random: $("img_seed_random").checked,
+      sigmas: ($("img_sigmas") ? $("img_sigmas").value.trim() : ""),
+      max_sequence_length: +($("img_max_seq") ? $("img_max_seq").value : 512) || 512,
+      text_encoder_out_layers: ($("img_te_layers") ? $("img_te_layers").value.trim() : "9, 18, 27"),
+      lora1: ($("img_lora1") ? $("img_lora1").value : ""),
+      lora1_strength: parseFloat($("img_lora1_str") ? $("img_lora1_str").value : 1.0) || 1.0,
+      lora2: ($("img_lora2") ? $("img_lora2").value : ""),
+      lora2_strength: parseFloat($("img_lora2_str") ? $("img_lora2_str").value : 1.0) || 1.0,
+      ref_ids: [...refIds],
+      faceswap: {
+        enabled: fsOn,
+        source_ids: [...fsSourceIds],
+        faces_index: $("img_fs_idx").value || "0",
+        face_order: $("img_fs_order") ? $("img_fs_order").value : "largest",
+        model_name: $("img_fs_model") ? $("img_fs_model").value : "inswapper_128.onnx",
+        face_restorer: $("img_fs_restorer") ? $("img_fs_restorer").value : "GFPGAN",
+        restore_visibility: +$("img_fs_rest").value / 100,
+        codeformer_weight: $("img_fs_cfw") ? parseFloat($("img_fs_cfw").value) : 0.5,
+        upscaler: $("img_fs_upscaler") ? $("img_fs_upscaler").value : "None",
+        upscale_scale: $("img_fs_ups") ? parseFloat($("img_fs_ups").value) : 1.0,
+        upscale_visibility: $("img_fs_upv") ? (+$("img_fs_upv").value / 100) : 0.5,
+        color_match: $("img_fs_color").checked,
+        keep_original: $("img_fs_keep_orig").checked,
+        swap_in_source: $("img_fs_swap_src") ? $("img_fs_swap_src").checked : false,
+        swap_in_generated: $("img_fs_swap_gen") ? $("img_fs_swap_gen").checked : true,
+      },
+    };
+    try {
+      await post("/api/images/submit", payload);
+      clearTimeout(timer);
+      poll();
+    } catch (e) {
+      toast(e.message, true, e.hint || "");
+    }
+  }
+
+  async function init() {
+    try { opts = await get("/api/images/options"); } catch (e) { opts = { available: false, models: [], defaults: {}, faceswap: {} }; }
+    const d = { ...(opts.defaults || {}), ...loadDraft() };
+    if (d.prompt) $("img_prompt").value = d.prompt;
+    if (d.aspect && [...$("img_aspect").options].some(o => o.value === d.aspect)) $("img_aspect").value = d.aspect;
+    $("img_width").value = d.width || 960; $("img_height").value = d.height || 544;
+    $("img_count").value = d.count || 2; $("img_steps").value = d.steps || 4;
+    $("img_guidance").value = d.guidance ?? 3.5; $("img_seed").value = d.seed || 42;
+    $("img_seed_random").checked = d.seed_random !== false;
+    if ($("img_sigmas") && d.sigmas) $("img_sigmas").value = d.sigmas;
+    if ($("img_max_seq")) $("img_max_seq").value = d.max_sequence_length || 512;
+    if ($("img_te_layers")) $("img_te_layers").value = d.text_encoder_out_layers || "9, 18, 27";
+    if (Array.isArray(d.refIds)) refIds = d.refIds;
+    if (Array.isArray(d.fsSourceIds)) fsSourceIds = d.fsSourceIds;
+    renderModels();
+    if (d.model && [...$("img_model").options].some(o => o.value === d.model && !o.disabled)) { $("img_model").value = d.model; updateModelHint(); }
+    if (d.lora1 && $("img_lora1") && [...$("img_lora1").options].some(o => o.value === d.lora1)) $("img_lora1").value = d.lora1;
+    if (d.lora2 && $("img_lora2") && [...$("img_lora2").options].some(o => o.value === d.lora2)) $("img_lora2").value = d.lora2;
+    if (d.lora1_strength != null && $("img_lora1_str")) $("img_lora1_str").value = d.lora1_strength;
+    if (d.lora2_strength != null && $("img_lora2_str")) $("img_lora2_str").value = d.lora2_strength;
+    if (d.fs_on != null && $("img_fs_on")) $("img_fs_on").checked = !!d.fs_on;
+    if (d.fs_idx != null && $("img_fs_idx")) $("img_fs_idx").value = d.fs_idx;
+    if (d.fs_order && $("img_fs_order")) $("img_fs_order").value = d.fs_order;
+    if (d.fs_rest != null && $("img_fs_rest")) { $("img_fs_rest").value = d.fs_rest; $("img_fs_rest_v").textContent = d.fs_rest; }
+    if (d.fs_cfw != null && $("img_fs_cfw")) { $("img_fs_cfw").value = d.fs_cfw; $("img_fs_cfw_v").textContent = d.fs_cfw; }
+    if (d.fs_ups != null && $("img_fs_ups")) { $("img_fs_ups").value = d.fs_ups; $("img_fs_ups_v").textContent = d.fs_ups; }
+    if (d.fs_upv != null && $("img_fs_upv")) { $("img_fs_upv").value = d.fs_upv; $("img_fs_upv_v").textContent = d.fs_upv; }
+    if (d.fs_color != null && $("img_fs_color")) $("img_fs_color").checked = !!d.fs_color;
+    if (d.fs_keep_orig != null && $("img_fs_keep_orig")) $("img_fs_keep_orig").checked = !!d.fs_keep_orig;
+    if (d.fs_swap_src != null && $("img_fs_swap_src")) $("img_fs_swap_src").checked = !!d.fs_swap_src;
+    if (d.fs_swap_gen != null && $("img_fs_swap_gen")) $("img_fs_swap_gen").checked = !!d.fs_swap_gen;
+    if ($("img_pcopy")) $("img_pcopy").onclick = () => { const v = $("img_prompt").value; if (v) navigator.clipboard.writeText(v).then(() => toast(t("common.copied")), () => toast(t("common.copy_failed"), true)); };
+    if ($("img_pclr")) $("img_pclr").onclick = () => { if ($("img_prompt").value) { $("img_prompt").value = ""; syncInfo(); saveDraft(); $("img_prompt").focus(); } };
+    document.querySelectorAll("#tab-images .cpanel input, #tab-images .cpanel select, #tab-images .cpanel textarea").forEach(el => {
+      el.addEventListener("input", saveDraft);
+      el.addEventListener("change", saveDraft);
+    });
+    $("img_model").onchange = updateModelHint;
+    $("img_aspect").onchange = () => refreshAdvisor().then(() => {
+      if (advData && advData.recommended) {
+        $("img_width").value = advData.recommended.width; $("img_height").value = advData.recommended.height;
+        syncInfo(); renderAdvChips();
+      }
+    });
+    $("img_swap").onclick = () => {
+      const w = $("img_width").value; $("img_width").value = $("img_height").value; $("img_height").value = w;
+      const [a, b] = $("img_aspect").value.split(":"), inv = b + ":" + a;
+      if ([...$("img_aspect").options].some(o => o.value === inv)) $("img_aspect").value = inv;
+      syncInfo(); refreshAdvisor();
+    };
+    $("img_dice").onclick = () => { $("img_seed").value = Math.floor(Math.random() * 4294967296); $("img_seed_random").checked = false; };
+    for (const id of ["img_prompt", "img_width", "img_height", "img_count"]) {
+      $(id).addEventListener("input", () => { syncInfo(); renderAdvChips(); });
+    }
+    $("img_ref_clear_all").onclick = () => { refIds = []; renderRefs(); renderGallery(); };
+    $("img_q").oninput = e => { query = e.target.value; renderGallery(); };
+    $("img_src_chips").querySelectorAll(".chip").forEach(ch => ch.onclick = () => {
+      activeSrc = ch.dataset.s;
+      $("img_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === ch));
+      renderGallery();
+    });
+    $("img_upload_btn").onclick = () => $("img_upload_file").click();
+    $("img_upload_file").onchange = e => { uploadFiles(e.target.files); e.target.value = ""; };
+    const center = $("img_center");
+    center.ondragenter = e => { e.preventDefault(); center.classList.add("dragover"); };
+    center.ondragover = e => { e.preventDefault(); center.classList.add("dragover"); };
+    center.ondragleave = e => { if (!center.contains(e.relatedTarget)) center.classList.remove("dragover"); };
+    center.ondrop = e => { e.preventDefault(); center.classList.remove("dragover"); uploadFiles(e.dataTransfer.files); };
+    document.addEventListener("keydown", e => {
+      if ($("tab-images").hidden || [...document.querySelectorAll(".modal")].some(m => !m.hidden)) return;
+      if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); }
+    });
+    document.addEventListener("paste", e => {
+      if ($("tab-images").hidden) return;
+      const files = [...(e.clipboardData?.items || [])].filter(it => it.kind === "file" && it.type.startsWith("image/")).map(it => it.getAsFile()).filter(Boolean);
+      if (files.length) { e.preventDefault(); uploadFiles(files); }
+    });
+    $("img_bulk_toggle").onclick = () => { bulkMode = !bulkMode; bulkIds.clear(); renderBulkBar(); renderGallery(); };
+    $("img_bulk_cancel").onclick = () => { bulkMode = false; bulkIds.clear(); renderBulkBar(); renderGallery(); };
+    $("img_bulk_move").onclick = async () => {
+      if (!bulkIds.size) return;
+      await post("/api/images/bulk", { ids: [...bulkIds], category: $("img_bulk_cat").value });
+      bulkMode = false; bulkIds.clear(); await loadLib();
+    };
+    $("img_bulk_del").onclick = async () => {
+      if (!bulkIds.size || !confirm(t("img.confirm_bulk_delete", { n: bulkIds.size }))) return;
+      await post("/api/images/bulk", { action: "delete", ids: [...bulkIds] });
+      bulkMode = false; bulkIds.clear(); await loadLib();
+    };
+    $("img_fs_rest").oninput = e => $("img_fs_rest_v").textContent = e.target.value;
+    if ($("img_fs_cfw")) $("img_fs_cfw").oninput = e => $("img_fs_cfw_v").textContent = e.target.value;
+    if ($("img_fs_ups")) $("img_fs_ups").oninput = e => $("img_fs_ups_v").textContent = e.target.value;
+    if ($("img_fs_upv")) $("img_fs_upv").oninput = e => $("img_fs_upv_v").textContent = e.target.value;
+    if ($("img_fs_restorer")) $("img_fs_restorer").onchange = () => {
+      if ($("img_fs_cf_wrap")) $("img_fs_cf_wrap").hidden = $("img_fs_restorer").value !== "CodeFormer";
+    };
+    $("img_fs_pick").onclick = () => openPicker({
+      title: t("fs.pick_source"),
+      multi: true,
+      max: 4,
+      defaultCategory: "characters",
+      selected: fsSourceIds,
+      onPick: ids => { fsSourceIds = ids; renderFsSources(); },
+    });
+    $("img_go").onclick = go;
+    syncInfo();
+    loadLib();
+    refreshAdvisor();
+    poll();
+  }
+
+  return {
+    init,
+    activate: () => { refreshAdvisor(); loadLib(); poll(); },
+    checkRev: r => { if (r != null && r !== libRev) loadLib(); },
+    openPicker,
+    reloadLib: loadLib,
+    getLib: () => lib,
+    getCats: () => cats,
+    catName,
+    openDetail,
+    libThumbUrl,
+    libImgUrl,
+    uploadFiles,
+  };
+})();

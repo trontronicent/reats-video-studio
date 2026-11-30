@@ -1,0 +1,430 @@
+/* Reat's Video Studio - app shell: tabs, status bar, server control, library sidebar, preferences, shared helpers. */
+const App = (() => {
+  const $ = id => document.getElementById(id);
+  const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const fmt = (v, d = 1) => I18N.num(v, d);
+  let status = null, lib = [], libRev = -1, libFilter = "all", libOrient = "all", libRate = "all", libQuery = "", selId = null, tab = "create", prefs = { lang: "en", loop: false };
+  let libStack = true; const libOpen = new Set();        // stack takes of the same prompt (per browser); keys of expanded stacks
+  try { libStack = localStorage.getItem("vs_lib_stack") !== "0"; } catch (e) { }
+
+  // Server errors carry {error, key, params, hint_key, hint_params, detail}; messages are translated when keys are known.
+  async function call(u, opt) {
+    let r;
+    try { r = await fetch(u, opt); } catch (netErr) {
+      const e = new Error(t("err.studio_unreachable")); e.network = true; throw e;
+    }
+    let j = {}; try { j = await r.json(); } catch (e) { }
+    if (!r.ok) {
+      const e = new Error(I18N.msg({ key: j.key, params: j.params, error: j.error || ("HTTP " + r.status) }));
+      e.data = j;
+      e.hint = j.hint_key ? I18N.msg({ key: j.hint_key, params: j.hint_params || {}, error: "" }) : "";
+      e.detail = j.detail || "";
+      throw e;
+    }
+    return j;
+  }
+  const get = u => call(u);
+  const post = (u, b) => call(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) });
+  function toast(msg, err, hint) {
+    let stack = $("toast_stack");
+    if (!stack) { stack = document.createElement("div"); stack.id = "toast_stack"; stack.className = "toast-stack"; document.body.appendChild(stack); }
+    const el = document.createElement("div"); el.className = "toast" + (err ? " err" : "");
+    el.innerHTML = `<div>${esc(msg)}</div>` + (hint ? `<div class="thint">${esc(hint)}</div>` : "");
+    el.onclick = () => el.remove();
+    stack.appendChild(el);
+    while (stack.children.length > 5) stack.firstElementChild.remove();
+    setTimeout(() => { if (el.isConnected) el.remove(); }, err ? (hint ? 10000 : 7500) : 3500);
+  }
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const ago = ts => { const s = Date.now() / 1000 - ts; return s < 90 ? t("time.now") : s < 5400 ? t("time.min", { n: Math.round(s / 60) }) : s < 129600 ? t("time.h", { n: Math.round(s / 3600) }) : t("time.d", { n: Math.round(s / 86400) }); };
+  const MODE = new Proxy({}, { get: (_o, k) => t("mode." + String(k)) });
+  const orient = (w, h) => w > h ? "landscape" : w < h ? "portrait" : "square";
+  // Source images: uploaded originals live in the studio (/img), legacy ones in the ComfyUI input folder, library copies in /libimg.
+  const imgUrl = n => !n ? "" : n.startsWith("studio_") ? "/input/" + encodeURIComponent(n) : "/img/" + encodeURIComponent(n);
+  const words = s => (String(s || "").trim().match(/\S+/g) || []).length;
+
+  /* ---- shared chart: VRAM / RAM / GPU load, RAM guard line, step boundaries */
+  function drawChart(cv, S, o) {
+    o = o || {};
+    const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+    cv.width = w * dpr; cv.height = h * dpr;
+    const g = cv.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+    const line = css("--line2"), mut = css("--mut");
+    if (!S || S.length < 2) { g.fillStyle = mut; g.font = "11px sans-serif"; g.fillText(t("chart.none"), 12, 20); return; }
+    const L = 34, R = 6, T = 6, B = 16, pw = w - L - R, ph = h - T - B, span = o.span || 300;
+    const t1 = S[S.length - 1][0], t0 = Math.max(S[0][0], t1 - span);
+    const ymax = Math.max(o.vramTotal || 24, o.ramTotal || 64);
+    const X = x => L + (x - t0) / (t1 - t0) * pw, Y = v => T + ph - (v / ymax) * ph;
+    g.strokeStyle = line; g.fillStyle = mut; g.font = "10px " + css("--mono"); g.lineWidth = 1;
+    for (let v = 0; v <= ymax + 1; v += 16) { g.beginPath(); g.moveTo(L, Y(v)); g.lineTo(w - R, Y(v)); g.stroke(); g.fillText(v + "", 4, Y(v) + 3); }
+    g.strokeStyle = mut; g.setLineDash([2, 4]);
+    for (const b of (o.bounds || [])) if (b >= t0 && b <= t1) { g.beginPath(); g.moveTo(X(b), T); g.lineTo(X(b), T + ph); g.stroke(); }
+    if (o.guard > 0) { g.strokeStyle = css("--err"); g.setLineDash([6, 4]); g.beginPath(); g.moveTo(L, Y(o.ramTotal - o.guard)); g.lineTo(w - R, Y(o.ramTotal - o.guard)); g.stroke(); }
+    g.setLineDash([]);
+    for (const [i, c, sc] of [[1, css("--info"), 1], [2, css("--acc"), 1], [3, css("--ok"), (o.vramTotal || 24) / 100]]) {
+      g.strokeStyle = c; g.lineWidth = 1.6; g.beginPath(); let f = true;
+      for (const s of S) { if (s[0] < t0) continue; const x = X(s[0]), y = Y(s[i] * sc); f ? g.moveTo(x, y) : g.lineTo(x, y); f = false; }
+      g.stroke();
+    }
+    g.fillStyle = mut; g.fillText(t("chart.caption", { n: Math.round(span / 60) }), L + 4, h - 3);
+  }
+
+  /* ---- tabs */
+  function setTab(name) {
+    tab = name;
+    document.querySelectorAll(".navi").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
+    $("tab-create").hidden = name !== "create";
+    $("tab-images").hidden = name !== "images";
+    if ($("tab-media")) $("tab-media").hidden = name !== "media";
+    $("tab-tester").hidden = name !== "tester";
+    if (name === "tester") Tester.activate();
+    else {
+      Tester.deactivate();
+      if (name === "images") Images.activate();
+      else if (name === "media") { if (typeof MediaLib !== "undefined") MediaLib.activate(); }
+      else Create.activate();
+    }
+    refreshPinnedKeys();
+  }
+
+  /* ---- header: meters, server pill, server button */
+  function renderStatus() {
+    const s = status; if (!s) return;
+    const sm = s.sample;
+    if (sm) {
+      $("m_vram").textContent = fmt(sm.vram) + " / " + fmt(s.vram_total, 0); $("m_ram").textContent = fmt(sm.ram) + " / " + fmt(s.ram_total, 0);
+      $("mb_vram").firstElementChild.style.width = Math.min(100, sm.vram / s.vram_total * 100) + "%";
+      const rp = sm.ram / s.ram_total * 100; $("mb_ram").firstElementChild.style.width = Math.min(100, rp) + "%"; $("mb_ram").classList.toggle("warn", rp > 93);
+    }
+    const sv = s.server, sp = $("spill"); sp.className = "spill";
+    let txt = t("srv.offline");
+    if (s.busy === "image") { sp.classList.add("busy"); txt = t("srv.img_gen"); }
+    else if (sv.starting) { sp.classList.add("starting"); txt = t("srv.starting"); }
+    else if (sv.online) { sp.classList.add(s.busy ? "busy" : "online"); txt = "ComfyUI :" + sv.port + " · " + (s.busy ? (s.busy === "create" ? t("srv.computing") : t("srv.tester")) : t("srv.ready")); }
+    else if (sv.alive) { sp.classList.add("starting"); txt = t("srv.loading"); }
+    else if (sv.error) txt = t("srv.error") + ": " + I18N.msg({ key: sv.error_key, params: sv.error_params, error: sv.error }).slice(0, 60);
+    $("spill_t").textContent = txt;
+    const b = $("srvbtn"); b.textContent = (sv.alive || sv.starting) ? t("srv.stop") : t("srv.start"); b.disabled = !!s.busy || sv.starting;
+    const fb = $("srvfree"); if (fb) { fb.hidden = !(sv.online && !s.busy && !sv.starting); fb.disabled = !!s.busy; }
+    const eb = $("errbtn"); if (eb) { eb.hidden = !(s.errors_count > 0); $("errcnt").textContent = s.errors_count || 0; }
+    if (s.lib_rev !== libRev) loadLib();
+    if (typeof Images !== "undefined") Images.checkRev(s.img_lib_rev);
+  }
+  async function openErrors() {
+    $("m_errors").hidden = false;
+    const box = $("m_err_list"); box.innerHTML = `<div class="empty">…</div>`;
+    try {
+      const r = await get("/api/errors");
+      const list = r.errors || [];
+      box.innerHTML = list.length ? list.map(e => {
+        const msg = I18N.msg({ key: e.key, params: e.params, error: e.text });
+        const hint = e.hint_key ? `<div class="errhint">${esc(I18N.msg({ key: e.hint_key, params: e.hint_params || {}, error: "" }))}</div>` : "";
+        const det = e.detail ? `<details class="errdet"><summary>${t("err.details")}</summary><pre>${esc(e.detail)}</pre></details>` : "";
+        return `<div class="drow" style="display:block"><div style="display:flex;justify-content:space-between;gap:8px"><b style="color:var(--err)">${esc(msg)}</b><small class="kv">${esc(e.source)} · ${I18N.date(e.t)}</small></div>${hint}${det}</div>`;
+      }).join("") : `<div class="empty">${t("err.log_empty")}</div>`;
+    } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  }
+  async function pollStatus() { try { status = await get("/api/status"); renderStatus(); } catch (e) { $("spill_t").textContent = t("srv.studio_offline"); } setTimeout(pollStatus, 1500); }
+  async function srvToggle() {
+    try {
+      if (status && (status.server.alive || status.server.starting)) await post("/api/server/stop");
+      else { const c = Create.cfg(); await post("/api/server/start", { port: c.port, args: c.server_args }); }
+    } catch (e) { toast(e.message, true); }
+  }
+  async function srvFree() {
+    const fb = $("srvfree"); if (fb) fb.disabled = true;
+    try {
+      const r = await post("/api/server/free");
+      const res = r.resources || {};
+      toast(t("srv.freed_toast", { v: fmt(res.vram_used, 1), r: fmt(res.ram_avail, 1) }));
+    } catch (e) { toast(e.message, true, e.hint || ""); }
+    finally { if (fb) fb.disabled = false; }
+  }
+
+  /* ---- library sidebar */
+  async function loadLib() {
+    try { const j = await get("/api/library"); lib = j.items; libRev = j.rev; renderLib(); Create.libChanged(); Compare.libChanged(); if (typeof MediaLib !== "undefined") MediaLib.render(); } catch (e) { }
+  }
+  const RATE = { fav: i => i.rating === 1, unrated: i => !i.rating, nrej: i => i.rating !== -1, rej: i => i.rating === -1 };
+  function visibleLib() {
+    const q = libQuery.toLowerCase();
+    return lib.filter(i => (libFilter === "all" || i.mode === libFilter) && (libOrient === "all" || orient(i.w, i.h) === libOrient)
+      && (libRate === "all" || RATE[libRate](i))
+      && (!q || (i.title + " " + (i.params.prompt || "") + " " + (i.final_prompt || "") + " " + (i.tags || []).join(" ")).toLowerCase().includes(q)));
+  }
+  // Takes of the same prompt AND same visual/audio inputs form a stack; stacks are ordered by their newest take.
+  function stackKey(i) {
+    const p = i.params || {};
+    const prompt = String(p.prompt || i.title || "").trim();
+    const kfs = Array.isArray(p.keyframes) && p.keyframes.length
+      ? p.keyframes.map(k => `${k.idx ?? ""}:${k.image || ""}`).join(",")
+      : "";
+    const aud = p.audio_file ? `${p.audio_file}@${p.audio_start ?? 0}` : "";
+    const cont = i.cont && i.cont.source_id ? i.cont.source_id : "";
+    return [prompt, p.mode || i.mode || "", p.image_start || "", p.image_end || "", kfs, aud, cont].join("\x1f");
+  }
+  function stacks(v) {
+    const m = new Map();
+    for (const i of v) { const k = stackKey(i); if (!m.has(k)) m.set(k, []); m.get(k).push(i); }
+    return [...m.entries()].map(([key, items]) => ({ key, items }));
+  }
+  // Continue chains: a "cont" video points to its source (cont.source_id); its file holds all parts joined.
+  function chain(id) {
+    const by = new Map(lib.map(i => [i.id, i])), parts = [], seen = new Set();
+    for (let it = by.get(id); it && !seen.has(it.id); it = it.cont ? by.get(it.cont.source_id) : null) { seen.add(it.id); parts.unshift(it); }
+    const it = by.get(id), missing = !!(parts[0] && parts[0].cont);               // the first part was removed from the library
+    return { parts, missing, children: lib.filter(i => i.cont && i.cont.source_id === id), self: it };
+  }
+  const partNo = i => { const c = chain(i.id); return c.parts.length + (c.missing ? 1 : 0); };      // with a missing first part: at least
+  let shown = [], shownFlat = [];        // stacks / items as rendered (also the order for keyboard navigation)
+  const rowHtml = (i, sub) => `<div class="li${sub ? " sub" : ""}${i.id === selId ? " on" : ""}${i.rating === -1 ? " rej" : ""}" data-id="${i.id}">
+      <div class="th" style="${i.thumb ? `background-image:url(/thumb/${i.id}.jpg)` : ""}">${i.rating === 1 ? `<em class="rt">★</em>` : ""}${i.cont ? `<em class="pt" title="${esc(t("lib.part_tip"))}">⛓${partNo(i)}</em>` : ""}<em>${fmt(i.sec, 1)}s</em></div>
+      <div title="${esc(i.title || "")}">${sub ? `<small>#${esc(i.seed)} · ${i.w}×${i.h} · ${fmt(i.sec, 1)} s</small>` : `<b>${esc(i.title) || t("lib.untitled")}</b><small>${i.w}×${i.h} · ${i.fps} fps · ${MODE[i.mode]}</small>`}<small>${ago(i.created)} · ${t("lib.runtime", { s: fmt(i.wall_s, 0) })}</small></div></div>`;
+  function stackHtml(s, gi) {
+    const its = s.items, rep = its.find(i => i.rating === 1) || its[0], open = libOpen.has(s.key), has = its.some(i => i.id === selId);
+    const fav = its.filter(i => i.rating === 1).length, rej = its.filter(i => i.rating === -1).length;
+    return `<div class="lg${open ? " open" : ""}${has && !open ? " on" : ""}" data-g="${gi}" data-rep="${rep.id}">
+      <div class="th" style="${rep.thumb ? `background-image:url(/thumb/${rep.id}.jpg)` : ""}"><em class="cnt">×${its.length}</em></div>
+      <div title="${esc(rep.title || "")}"><b>${esc(rep.title) || t("lib.untitled")}</b><small>${t("lib.takes", { n: its.length })}${fav ? ` · <span class="fv">★ ${fav}</span>` : ""}${rej ? ` · ✕ ${rej}` : ""}</small><small>${ago(its[0].created)} · ${MODE[rep.mode]}</small></div></div>`
+      + (open ? `<div class="lgk">${its.map(i => rowHtml(i, true)).join("")}</div>` : "");
+  }
+  function resetLibFilters() {
+    libFilter = "all"; libOrient = "all"; libRate = "all"; libQuery = "";
+    $("q").value = ""; if ($("q_clr")) $("q_clr").hidden = true;
+    document.querySelectorAll("#libchips .chip").forEach(x => x.classList.toggle("on", x.dataset.f === "all"));
+    document.querySelectorAll("#libchips2 .chip").forEach(x => x.classList.toggle("on", x.dataset.o === "all"));
+    document.querySelectorAll("#libchips3 .chip").forEach(x => x.classList.toggle("on", x.dataset.r === "all"));
+    renderLib();
+  }
+  function renderLib() {
+    const v = visibleLib(); $("libcount").textContent = v.length + (v.length !== lib.length ? " / " + lib.length : "");
+    shown = stacks(v); shownFlat = v;
+    $("libstack").classList.toggle("on", libStack);
+    $("lib").innerHTML = v.length ? (libStack ? shown.map((s, gi) => s.items.length > 1 ? stackHtml(s, gi) : rowHtml(s.items[0])) : v.map(i => rowHtml(i))).join("")
+      : (lib.length ? `<div class="empty">${t("lib.nothing_found")}<div style="margin-top:8px"><button class="btn sm ghost" id="lib_reset_f">${t("lib.reset_filters")}</button></div></div>` : `<div class="empty">${t("lib.empty")}</div>`);
+    if ($("lib_reset_f")) $("lib_reset_f").onclick = resetLibFilters;
+    $("lib").querySelectorAll(".li").forEach(el => el.onclick = () => { select(el.dataset.id); setTab("create"); });
+    $("lib").querySelectorAll(".lg").forEach(el => el.onclick = () => {
+      const s = shown[+el.dataset.g];
+      if (libOpen.has(s.key)) { libOpen.delete(s.key); renderLib(); return; }
+      libOpen.add(s.key);
+      if (s.items.some(i => i.id === selId)) renderLib(); else select((s.items.find(i => i.rating === 1) || s.items[0]).id);
+      setTab("create");
+    });
+    $("lib").querySelectorAll(".li, .lg").forEach(el => {
+      el.onmouseenter = () => { clearTimeout(hvTimer); hvTimer = setTimeout(() => showPv(el), 350); };
+      el.onmouseleave = hidePv;
+    });
+  }
+  /* ---- hover preview: a larger muted, looping player next to the library row */
+  let hvTimer = null;
+  const videoUrl = it => "/out/" + it.file.split("/").map(encodeURIComponent).join("/");
+  function showPv(el) {
+    const it = lib.find(i => i.id === (el.dataset.id || el.dataset.rep)); if (!it || !el.isConnected) return;
+    let box = $("hoverpv");
+    if (!box) { box = document.createElement("div"); box.id = "hoverpv"; box.innerHTML = `<video muted loop playsinline autoplay></video><div class="kv"></div>`; document.body.appendChild(box); }
+    const w = it.h > it.w ? 210 : 340, h = Math.round(w * it.h / it.w), r = el.getBoundingClientRect(), side = $("lib").getBoundingClientRect();
+    Object.assign(box.style, { left: side.right + 10 + "px", top: Math.max(60, Math.min(window.innerHeight - h - 40, r.top)) + "px", width: w + "px" });
+    const v = box.querySelector("video"); v.style.height = h + "px";
+    if (v.dataset.id !== it.id) { v.dataset.id = it.id; v.src = videoUrl(it); }
+    v.play().catch(() => { });
+    box.querySelector(".kv").textContent = `${it.w}×${it.h} · ${fmt(it.sec, 1)} s · #${it.seed}`;
+    box.hidden = false;
+  }
+  function hidePv() {
+    clearTimeout(hvTimer); const box = $("hoverpv"); if (!box || box.hidden) return;
+    box.hidden = true; const v = box.querySelector("video"); v.pause(); v.removeAttribute("src"); v.dataset.id = ""; v.load();
+  }
+  function select(id, scroll) {
+    selId = id;
+    const it = lib.find(i => i.id === id); if (it && libStack) libOpen.add(stackKey(it));
+    renderLib(); Create.select(id);
+    if (scroll) { const el = $("lib").querySelector(`.li[data-id="${id}"]`); if (el) el.scrollIntoView({ block: "nearest" }); }
+  }
+  // Neighbours of a library item: the takes of its stack (same prompt) and the whole visible list, in display order.
+  // An item hidden by the filters (e.g. just rejected under "hide rejected") is navigated in the unfiltered library.
+  function nav(id) {
+    let sts = shown, v = shownFlat; if (!v.some(i => i.id === id)) { v = lib; sts = stacks(lib); }
+    const flat = libStack ? sts.flatMap(s => s.items) : v, s = sts.find(x => x.items.some(i => i.id === id)), stack = s ? s.items : [];
+    return { stack, flat, si: stack.findIndex(i => i.id === id), fi: flat.findIndex(i => i.id === id) };
+  }
+  async function rate(id, r) {
+    const it = lib.find(i => i.id === id); if (!it) return;
+    const old = it.rating; if (r) it.rating = r; else delete it.rating;
+    const show = () => { renderLib(); Create.rated(id); Compare.rated(); if (typeof MediaLib !== "undefined") MediaLib.render(); };
+    show();
+    try { await post("/api/library/rate", { id, rating: r }); } catch (e) { if (old) it.rating = old; else delete it.rating; show(); toast(e.message, true); }
+  }
+  async function removeMany(ids) {
+    if (ids.includes(selId)) selId = null;
+    try { await post("/api/library/delete", { ids }); } catch (e) { toast(e.message, true); }
+    loadLib();
+  }
+
+  async function setPref(k, v) {
+    prefs[k] = v;
+    try { prefs = await post("/api/prefs", { [k]: v }); } catch (e) { }
+  }
+
+  let keysPinned = (() => { try { return localStorage.getItem("vs_keys_pinned") === "1"; } catch { return false; } })();
+
+  function currentKeyCtx() {
+    if ($("m_cmp") && !$("m_cmp").hidden) return "compare";
+    if (tab === "images") return "images";
+    if (tab === "media") return "media";
+    if (tab === "tester") return "tester";
+    return "video";
+  }
+
+  function keySections(ctx) {
+    if (ctx === "compare") {
+      return [{
+        title: t("keys.sec_compare"),
+        items: [
+          [t("keys.space"), t("keys.cmp_play")],
+          ["← / →", t("keys.cmp_step")],
+          [", / .", t("keys.cmp_step")],
+          ["Home", t("keys.cmp_home")],
+          ["Esc", t("keys.close_modal")],
+        ]
+      }];
+    }
+    if (ctx === "images") {
+      return [{
+        title: t("nav.images"),
+        items: [
+          ["/", t("keys.search")],
+          [t("keys.ctrl_enter"), t("keys.generate")],
+          ["Esc", t("keys.close_modal")],
+        ]
+      }];
+    }
+    if (ctx === "media") {
+      return [{
+        title: t("nav.media"),
+        items: [
+          ["/", t("keys.search")],
+          ["Esc", t("keys.close_modal")],
+        ]
+      }];
+    }
+    if (ctx === "tester") {
+      return [{
+        title: t("nav.tester"),
+        items: [
+          ["Esc", t("keys.close_modal")],
+        ]
+      }];
+    }
+    return [
+      {
+        title: t("keys.sec_nav"),
+        items: [
+          ["← / →", t("keys.takes")],
+          ["↑ / ↓", t("keys.list")],
+          ["/", t("keys.search")],
+        ]
+      },
+      {
+        title: t("keys.sec_actions"),
+        items: [
+          ["1", t("keys.keep")],
+          ["0 / X", t("keys.reject")],
+          ["C", t("keys.compare")],
+          ["F", t("keys.frame_start")],
+          [t("keys.space"), t("keys.play")],
+          [t("keys.del"), t("keys.remove")],
+          [t("keys.ctrl_enter"), t("keys.generate")],
+          ["Esc", t("keys.close_modal")],
+        ]
+      }
+    ];
+  }
+
+  function renderKeysHtml(ctx) {
+    const kbd = k => k.split("+").map(p => `<kbd>${esc(p)}</kbd>`).join(`<span class="kplus">+</span>`);
+    const renderKeyCombo = combo => combo.includes(" / ") ? combo.split(" / ").map(part => kbd(part)).join(`<span class="ksep">/</span>`) : kbd(combo);
+    return keySections(ctx).map(s => `
+      <div class="keys-sec">
+        <div class="lbl">${esc(s.title)}</div>
+        <div class="keys-grid">${s.items.map(([k, desc]) => `
+          <div class="keys-row"><span class="keys-combo">${renderKeyCombo(k)}</span><span class="keys-desc">${esc(desc)}</span></div>
+        `).join("")}</div>
+      </div>`).join("");
+  }
+
+  function syncPinBtn() {
+    const btn = $("m_keys_pin");
+    if (!btn) return;
+    btn.textContent = (keysPinned ? "📌 " : "📌 ") + t(keysPinned ? "keys.unpin" : "keys.pin");
+    btn.classList.toggle("on", keysPinned);
+  }
+
+  function refreshPinnedKeys() {
+    const box = $("keys_pinned");
+    if (!box) return;
+    syncPinBtn();
+    if (!keysPinned) { box.hidden = true; box.innerHTML = ""; return; }
+    const ctx = currentKeyCtx();
+    box.innerHTML = `<div class="keys-pinned-head"><span>⌨ ${esc(t("keys.title"))}</span><span class="grow"></span><button type="button" class="icon sm" id="kp_unpin" title="${esc(t("keys.unpin"))}">✕</button></div><div class="keys-pinned-body">${renderKeysHtml(ctx)}</div>`;
+    box.hidden = false;
+    $("kp_unpin").onclick = () => setKeysPinned(false);
+  }
+
+  function setKeysPinned(on) {
+    keysPinned = !!on;
+    try { localStorage.setItem("vs_keys_pinned", keysPinned ? "1" : "0"); } catch { }
+    if (keysPinned && $("m_keys")) $("m_keys").hidden = true;
+    refreshPinnedKeys();
+  }
+
+  function showKeys(ctx) {
+    const c = ctx || currentKeyCtx();
+    $("m_keys_body").innerHTML = `<div class="keys-modal">${renderKeysHtml(c)}</div>`;
+    syncPinBtn();
+    $("m_keys").hidden = false;
+  }
+
+  async function boot() {
+    await I18N.init();
+    try { prefs = await get("/api/prefs"); } catch (e) { }
+    const sel = $("lang"); sel.innerHTML = I18N.langs().map(l => `<option value="${l.code}">${esc(l.name)}</option>`).join(""); sel.value = I18N.lang();
+    sel.onchange = () => I18N.set(sel.value);
+    document.querySelectorAll(".navi").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+    document.querySelectorAll("#libchips .chip").forEach(c => c.onclick = () => {
+      libFilter = c.dataset.f; document.querySelectorAll("#libchips .chip").forEach(x => x.classList.toggle("on", x === c)); renderLib();
+    });
+    document.querySelectorAll("#libchips2 .chip").forEach(c => c.onclick = () => {
+      libOrient = c.dataset.o; document.querySelectorAll("#libchips2 .chip").forEach(x => x.classList.toggle("on", x === c)); renderLib();
+    });
+    document.querySelectorAll("#libchips3 .chip").forEach(c => c.onclick = () => {
+      libRate = c.dataset.r; document.querySelectorAll("#libchips3 .chip").forEach(x => x.classList.toggle("on", x === c)); renderLib();
+    });
+    $("libstack").onclick = () => { libStack = !libStack; try { localStorage.setItem("vs_lib_stack", libStack ? "1" : "0"); } catch (e) { } renderLib(); };
+    $("q").oninput = e => { libQuery = e.target.value; if ($("q_clr")) $("q_clr").hidden = !libQuery; renderLib(); };
+    if ($("q_clr")) $("q_clr").onclick = () => { libQuery = ""; $("q").value = ""; $("q_clr").hidden = true; renderLib(); $("q").focus(); };
+    document.addEventListener("keydown", e => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if ([...document.querySelectorAll(".modal")].some(m => !m.hidden)) return;
+      if (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      e.preventDefault();
+      const target = tab === "images" && $("img_q") ? $("img_q") : tab === "media" && $("ml_q") ? $("ml_q") : $("q");
+      if (target) { target.focus(); target.select(); }
+    });
+    $("lib").addEventListener("scroll", hidePv); $("lib").addEventListener("click", hidePv);
+    $("srvbtn").onclick = srvToggle;
+    if ($("srvfree")) $("srvfree").onclick = srvFree;
+    if ($("errbtn")) $("errbtn").onclick = openErrors;
+    if ($("m_err_clear")) $("m_err_clear").onclick = async () => { await post("/api/errors/clear").catch(() => { }); openErrors(); };
+    document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => { $(b.dataset.close).hidden = true; });
+    document.querySelectorAll(".modal").forEach(m => m.addEventListener("mousedown", e => { if (e.target === m) m.hidden = true; }));
+    if ($("m_keys_pin")) $("m_keys_pin").onclick = () => setKeysPinned(!keysPinned);
+    if ($("m_cmp")) new MutationObserver(() => refreshPinnedKeys()).observe($("m_cmp"), { attributes: true, attributeFilter: ["hidden"] });
+    await Create.init(); await Images.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init();
+    pollStatus(); loadLib(); setTab("create"); refreshPinnedKeys();
+    window.addEventListener("resize", () => (tab === "tester" ? Tester.redraw() : Create.redraw()));
+  }
+
+  return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, MODE, css, setTab, reloadLib: loadLib,
+    sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys };
+})();

@@ -1,0 +1,674 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reat's Video Studio</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="logo">Reat's <i>Video</i> Studio <span class="beta">BETA</span></div>
+  <div class="search"><input id="q" data-i18n-ph="lib.search_ph" autocomplete="off"><button class="search-clr" id="q_clr" hidden aria-label="Clear">✕</button></div>
+  <div class="grow"></div>
+  <div class="meters">
+    <div class="meter" data-i18n-title="tip.meter_vram"><span>VRAM <b id="m_vram">–</b></span><div class="bar" id="mb_vram"><i style="width:0"></i></div></div>
+    <div class="meter" data-i18n-title="tip.meter_ram"><span>RAM <b id="m_ram">–</b></span><div class="bar" id="mb_ram"><i style="width:0"></i></div></div>
+  </div>
+  <div class="spill" id="spill"><span class="dot"></span><span id="spill_t">ComfyUI offline</span></div>
+  <button class="btn sm ghost" id="srvfree" hidden data-i18n="srv.free_vram" data-i18n-title="tip.srv.free_vram"></button>
+  <button class="btn sm" id="srvbtn" data-i18n-title="tip.srvbtn">Start</button>
+  <button class="btn sm ghost errbadge" id="errbtn" hidden data-i18n-title="err.log_title">⚠ <span id="errcnt">0</span></button>
+  <select id="lang" class="langsel" data-i18n-title="app.language"></select>
+</header>
+
+<div class="shell">
+<aside class="side">
+  <div class="nav">
+    <div class="lbl" data-i18n="nav.title"></div>
+    <button class="navi on" data-tab="create"><span>✦</span><b data-i18n="nav.create"></b></button>
+    <button class="navi" data-tab="images"><span>◈</span><b data-i18n="nav.images"></b></button>
+    <button class="navi" data-tab="media"><span>▤</span><b data-i18n="nav.media"></b></button>
+    <button class="navi" data-tab="tester"><span>◔</span><b data-i18n="nav.tester"></b></button>
+  </div>
+  <div class="libhead"><span class="lbl" data-i18n="lib.title"></span><span class="libhr"><small id="libcount">0</small><button class="icon sm" id="libstack" data-i18n-title="lib.stack_toggle">⧉</button></span></div>
+  <div class="chips" id="libchips">
+    <span class="chip on" data-f="all" data-i18n="lib.f_all"></span><span class="chip" data-f="t2v" data-i18n="lib.f_t2v"></span><span class="chip" data-f="i2v" data-i18n="lib.f_i2v"></span><span class="chip" data-f="flf" data-i18n="lib.f_flf"></span><span class="chip" data-f="cont" data-i18n="lib.f_cont"></span><span class="chip" data-f="a2v" data-i18n="lib.f_a2v"></span>
+  </div>
+  <div class="chips" id="libchips2">
+    <span class="chip on" data-o="all" data-i18n="lib.o_all"></span><span class="chip" data-o="landscape" data-i18n="lib.o_landscape"></span><span class="chip" data-o="portrait" data-i18n="lib.o_portrait"></span><span class="chip" data-o="square" data-i18n="lib.o_square"></span>
+  </div>
+  <div class="chips" id="libchips3">
+    <span class="chip on" data-r="all" data-i18n="lib.r_all"></span><span class="chip" data-r="fav" data-i18n="lib.r_fav"></span><span class="chip" data-r="unrated" data-i18n="lib.r_unrated"></span><span class="chip" data-r="nrej" data-i18n="lib.r_nrej"></span><span class="chip" data-r="rej" data-i18n="lib.r_rej"></span>
+  </div>
+  <div class="lib" id="lib"></div>
+</aside>
+<div class="rz" id="rz_l" data-i18n-title="layout.resize"><button class="rzb" id="rzb_l" data-i18n-title="layout.toggle"></button></div>
+
+<main>
+<!-- ================= CREATE ================= -->
+<section class="tab create" id="tab-create">
+  <div class="center" id="center">
+    <div id="cmptray"></div>
+    <div id="jobbox"></div>
+    <div id="detail"></div>
+  </div>
+
+  <div class="rz r" id="rz_r" data-i18n-title="layout.resize"><button class="rzb" id="rzb_r" data-i18n-title="layout.toggle"></button></div>
+  <div class="cpanel">
+    <div class="cph">
+      <span class="lbl" data-i18n="c.title"></span>
+      <span class="cph-r">
+        <span class="dstat" id="c_dstat" data-i18n-title="draft.status_title">–</span>
+        <button class="btn sm" id="c_drafts" data-i18n="draft.open"></button>
+        <button class="icon" id="c_reset" data-i18n-title="c.reset">↺</button>
+      </span>
+    </div>
+    <div class="banner" id="c_stale" hidden>
+      <span data-i18n="draft.stale"></span>
+      <button class="btn sm" id="c_stale_load" data-i18n="draft.stale_load"></button>
+      <button class="btn sm" id="c_stale_keep" data-i18n="draft.stale_keep"></button>
+    </div>
+    <div class="cpb" id="cpb">
+      <div class="seg five" id="c_mode">
+        <button data-mode="t2v" class="on" data-i18n="c.mode_t2v"></button><button data-mode="i2v" data-i18n="c.mode_i2v"></button><button data-mode="flf" data-i18n="c.mode_flf"></button><button data-mode="cont" data-i18n="c.mode_cont"></button><button data-mode="a2v" data-i18n="c.mode_a2v"></button>
+      </div>
+
+      <div class="sec" id="c_blk_audio" hidden>
+        <div class="lbl"><span data-i18n="a2v.title"></span> <small id="c_aud_meta"></small> <button class="btn sm ghost" id="c_aud_clr" hidden data-i18n="a2v.remove">✕</button></div>
+        <div class="drop" id="c_drop_aud"><div class="pv" id="c_pv_aud" style="display:grid;place-items:center;font-size:20px">♪</div><div><b data-i18n="a2v.pick_audio"></b><small data-i18n="a2v.pick_hint"></small></div></div>
+        <input type="file" id="c_file_aud" accept=".wav,.mp3,.flac,.ogg,audio/*" hidden>
+        <audio id="c_aud_player" class="aud-player" controls hidden></audio>
+        <div id="c_aud_wave_wrap" class="aud-wave-wrap" hidden>
+          <canvas id="c_aud_wave" class="aud-wave" height="86"></canvas>
+          <input type="range" id="c_aud_pan" class="aud-pan" min="0" max="1000" value="0" hidden>
+          <div class="aud-wave-bar">
+            <button type="button" class="btn sm" id="c_aud_play_sel">▶ <span data-i18n="a2v.play_sel"></span></button>
+            <button type="button" class="btn sm" id="c_aud_loop_sel">🔁 <span data-i18n="a2v.loop_sel"></span></button>
+            <span class="aud-zoom">
+              <button type="button" class="btn sm ghost" id="c_aud_zout" title="Zoom out">－</button>
+              <span id="c_aud_zlvl" class="kv">1×</span>
+              <button type="button" class="btn sm ghost" id="c_aud_zin" title="Zoom in">＋</button>
+              <button type="button" class="btn sm ghost" id="c_aud_zfit" title="Reset zoom" hidden>1:1</button>
+            </span>
+            <span id="c_aud_tc" class="aud-tc"></span>
+          </div>
+        </div>
+        <div class="r3" style="margin-top:8px;align-items:end">
+          <div>
+            <label class="f" data-i18n="a2v.start_time"></label>
+            <input type="number" id="c_aud_start" min="0" step="0.001" value="0">
+            <div class="aud-nudge">
+              <button type="button" class="btn sm ghost" id="c_aud_s_m8" title="-8 Frames">-8F</button>
+              <button type="button" class="btn sm ghost" id="c_aud_s_m1" title="-1 Frame">-1F</button>
+              <button type="button" class="btn sm ghost" id="c_aud_s_p1" title="+1 Frame">+1F</button>
+              <button type="button" class="btn sm ghost" id="c_aud_s_p8" title="+8 Frames">+8F</button>
+            </div>
+          </div>
+          <div>
+            <label class="f" data-i18n="a2v.end_time"></label>
+            <input type="number" id="c_aud_end" min="0.3" step="0.001" value="5">
+            <div class="aud-nudge">
+              <button type="button" class="btn sm ghost" id="c_aud_e_m8" title="-8 Frames">-8F</button>
+              <button type="button" class="btn sm ghost" id="c_aud_e_m1" title="-1 Frame">-1F</button>
+              <button type="button" class="btn sm ghost" id="c_aud_e_p1" title="+1 Frame">+1F</button>
+              <button type="button" class="btn sm ghost" id="c_aud_e_p8" title="+8 Frames">+8F</button>
+            </div>
+          </div>
+          <div><button type="button" class="btn sm" id="c_aud_match" style="width:100%" data-i18n="a2v.match_dur"></button></div>
+        </div>
+        <label class="tg slim" style="margin-top:6px"><input type="checkbox" id="c_aud_match_tg" checked><span class="sw"></span><span class="t" data-i18n="a2v.match_auto"></span></label>
+        <label class="f" style="margin-top:8px"><span data-i18n="a2v.strength"></span> (<span id="c_aud_strength_v">1</span>)</label>
+        <input type="range" id="c_aud_strength" min="0" max="2" step="0.05" value="1">
+      </div>
+
+      <div class="sec" id="c_blk_cont" hidden>
+        <div class="lbl"><span data-i18n="cont.title"></span> <small id="c_cont_meta"></small></div>
+        <select id="c_source"></select>
+        <div class="r2">
+          <div><label class="f" data-i18n="cont.overlap"></label><select id="c_cont_overlap"></select></div>
+          <div><label class="f"><span data-i18n="cont.strength"></span> (<span id="c_strength_cont_v">1</span>)</label><input type="range" id="c_strength_cont" min="0" max="1" step="0.05" value="1"></div>
+        </div>
+        <div class="fitrow"><span class="kv" id="c_cont_info"></span><button class="btn sm" id="c_cont_match" data-i18n="cont.match"></button></div>
+        <div class="hint" data-i18n="cont.hint"></div>
+      </div>
+
+      <div class="sec">
+        <div class="lbl"><span data-i18n="c.prompt"></span> <span class="lbl-acts"><small id="c_pcount">0</small><button class="icon xs" id="c_pcopy" data-i18n-title="common.copy">⧉</button><button class="icon xs" id="c_pclr" data-i18n-title="c.prompt_clear">✕</button></span></div>
+        <textarea id="c_prompt" rows="6" data-i18n-ph="c.prompt_ph"></textarea>
+        <label class="tg"><input type="checkbox" id="c_enhance"><span class="sw"></span><span class="t"><span data-i18n="c.enhance"></span><small data-i18n="c.enhance_hint"></small></span></label>
+        <div id="c_enh_tools" hidden>
+          <div class="r2"><button class="btn sm" id="c_enh_preview" data-i18n="enh.preview"></button><span class="hint" id="c_enh_state"></span></div>
+          <div id="c_enh_box" hidden>
+            <label class="f"><span data-i18n="enh.result"></span> <small id="c_enh_words"></small></label>
+            <textarea id="c_enh_out" rows="6"></textarea>
+            <div class="hint warn" id="c_enh_refusal" data-i18n="enh.refusal" hidden></div>
+            <div class="r2" style="margin-top:6px"><button class="btn sm pri" id="c_enh_use" data-i18n="enh.use"></button><button class="btn sm ghost" id="c_enh_hide" data-i18n="enh.hide"></button></div>
+            <div class="hint" data-i18n="enh.use_hint"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sec" id="c_blk_start" hidden>
+        <div class="lbl"><span id="c_lbl_start" data-i18n="c.start_image"></span> <small id="c_name_start"></small> <button class="btn sm ghost" id="c_lib_start" data-i18n="img.from_lib"></button> <button class="btn sm ghost" id="c_paste_start" data-i18n="paste.btn"></button></div>
+        <div class="drop" id="c_drop_start"><div class="pv" id="c_pv_start"></div><div><b data-i18n="c.pick_image"></b><small data-i18n="c.pick_hint"></small></div></div>
+        <input type="file" id="c_file_start" accept="image/png,image/jpeg,image/webp" hidden>
+        <div class="fitrow" id="c_fitrow_start" hidden><span class="kv" id="c_fitsum_start"></span><button class="btn sm" id="c_fitbtn_start" data-i18n="fit.adjust"></button><select id="c_fitscale_start"><option value="" data-i18n="fit.scale_keep"></option><option value="100">100 %</option><option value="90">90 %</option><option value="75">75 %</option><option value="50">50 %</option><option value="25">25 %</option></select><button class="btn sm ghost" id="c_fitmatch_start" data-i18n="fit.match_format"></button><button class="btn sm ghost" id="c_clr_start" data-i18n-title="c.clear_img">✕</button></div>
+        <label class="f"><span data-i18n="c.strength_start"></span> (<span id="c_strength_start_v">0.7</span>)</label>
+        <input type="range" id="c_strength_start" min="0" max="1" step="0.05" value="0.7">
+      </div>
+      <div class="sec" id="c_blk_end" hidden>
+        <div class="lbl"><span data-i18n="c.end_image"></span> <small id="c_name_end"></small> <button class="btn sm ghost" id="c_lib_end" data-i18n="img.from_lib"></button> <button class="btn sm ghost" id="c_paste_end" data-i18n="paste.btn"></button></div>
+        <div class="drop" id="c_drop_end"><div class="pv" id="c_pv_end"></div><div><b data-i18n="c.pick_image"></b><small data-i18n="c.end_hint"></small></div></div>
+        <input type="file" id="c_file_end" accept="image/png,image/jpeg,image/webp" hidden>
+        <div class="fitrow" id="c_fitrow_end" hidden><span class="kv" id="c_fitsum_end"></span><button class="btn sm" id="c_fitbtn_end" data-i18n="fit.adjust"></button><button class="btn sm ghost" id="c_clr_end" data-i18n-title="c.clear_img">✕</button></div>
+        <label class="f"><span data-i18n="c.strength_end"></span> (<span id="c_strength_end_v">0.7</span>)</label>
+        <input type="range" id="c_strength_end" min="0" max="1" step="0.05" value="0.7">
+      </div>
+      <div class="sec" id="c_blk_kf" hidden>
+        <div class="lbl"><span data-i18n="kf.title"></span> <small id="c_kf_count"></small></div>
+        <div id="c_kf_list"></div>
+        <button class="btn sm" id="c_kf_add" data-i18n="kf.add"></button> <button class="btn sm ghost" id="c_kf_lib" data-i18n="img.from_lib"></button> <button class="btn sm ghost" id="c_kf_paste" data-i18n="paste.btn"></button>
+        <div class="hint" data-i18n="kf.hint"></div>
+      </div>
+
+      <div class="sec">
+        <div class="lbl"><span data-i18n="c.format"></span> <small id="c_mp"></small></div>
+        <div class="r2">
+          <div><label class="f" data-i18n="c.aspect"></label><select id="c_aspect">
+            <option value="16:9" data-i18n="asp.16_9"></option><option value="9:16" data-i18n="asp.9_16"></option><option value="1:1" data-i18n="asp.1_1"></option><option value="4:3" data-i18n="asp.4_3"></option><option value="3:4" data-i18n="asp.3_4"></option><option value="21:9" data-i18n="asp.21_9"></option><option value="9:21" data-i18n="asp.9_21"></option></select></div>
+          <div><label class="f" data-i18n="c.longside"></label><select id="c_longside">
+            <option value="512" data-i18n="ls.512"></option><option value="640">640</option><option value="768">768</option><option value="960">960</option><option value="1280" data-i18n="ls.1280"></option><option value="1536">1536</option><option value="1920" data-i18n="ls.1920"></option></select></div>
+        </div>
+        <div class="r3w">
+          <div><label class="f" data-i18n="c.width"></label><input type="number" id="c_width" min="64" step="32"></div>
+          <button class="btn sm swap" id="c_swap" data-i18n-title="c.swap">⇄</button>
+          <div><label class="f" data-i18n="c.height"></label><input type="number" id="c_height" min="64" step="32"></div>
+        </div>
+        <div class="seg two" id="c_lenmode" style="margin-top:10px">
+          <button data-lm="seconds" class="on" data-i18n="c.len_seconds"></button><button data-lm="frames" data-i18n="c.len_frames"></button>
+        </div>
+        <div id="c_len_sec">
+          <label class="f"><span data-i18n="c.duration"></span> (<span id="c_sec_v">5</span> s)</label>
+          <div class="r2" style="grid-template-columns:1fr 78px;align-items:center"><input type="range" id="c_seconds_r" min="1" max="20" step="0.5" value="5"><input type="number" id="c_seconds" min="0.3" max="20" step="0.5"></div>
+        </div>
+        <div id="c_len_frm" hidden>
+          <label class="f" data-i18n="c.frames_in"></label><input type="number" id="c_frames_in" min="9" step="8">
+        </div>
+        <div class="r2">
+          <div><label class="f" data-i18n="c.fps"></label><select id="c_fps"><option>24</option><option>25</option><option>48</option><option>50</option></select></div>
+          <div><label class="f" data-i18n="c.result"></label><div class="kv" id="c_info" style="padding-top:7px">–</div></div>
+        </div>
+        <div class="hint" id="c_warn"></div>
+        <div class="advbox" id="c_advisor">
+          <div class="advhead"><span class="lbl" data-i18n="adv.title"></span><span class="kv" id="c_adv_res"></span></div>
+          <div class="advchips" id="c_adv_chips"></div>
+          <div class="kv" id="c_adv_assess"></div>
+        </div>
+        <label class="tg" id="c_audio_wrap"><input type="checkbox" id="c_audio" checked><span class="sw"></span><span class="t"><span data-i18n="c.audio"></span><small data-i18n="c.audio_hint"></small></span></label>
+        <div class="hint" id="c_audio_a2v_note" data-i18n="a2v.using_track" hidden></div>
+      </div>
+
+      <div class="sec">
+        <div class="lbl"><span data-i18n="c.seed"></span> <small data-i18n="c.seed_sub"></small></div>
+        <div class="r2" style="grid-template-columns:1fr auto;align-items:center">
+          <input type="number" id="c_seed" min="0" step="1"><button class="btn" id="c_dice" data-i18n-title="c.dice">⚄</button>
+        </div>
+        <label class="tg"><input type="checkbox" id="c_seed_random" checked><span class="sw"></span><span class="t"><span data-i18n="c.seed_random"></span><small data-i18n="c.seed_random_hint"></small></span></label>
+        <label class="f" data-i18n="c.count"></label><input type="number" id="c_count" min="1" max="16" step="1" value="1">
+      </div>
+
+      <details class="acc"><summary data-i18n="c.sampling"></summary><div class="in">
+        <div class="r2"><div><label class="f" data-i18n="c.sampler"></label><select id="c_sampler"></select></div><div><label class="f" data-i18n="c.cfg"></label><input type="number" id="c_cfg" step="0.1" min="0" max="30"></div></div>
+        <label class="f" data-i18n="c.sigmas"></label><textarea id="c_sigmas" rows="2"></textarea>
+        <div class="hint" data-i18n="c.sampling_hint"></div>
+        <label class="f" data-i18n="c.negative"></label><textarea id="c_negative" rows="2"></textarea>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.upscale_title"></summary><div class="in">
+        <label class="tg"><input type="checkbox" id="c_upscale"><span class="sw"></span><span class="t"><span data-i18n="c.upscale"></span><small data-i18n="c.upscale_hint"></small></span></label>
+        <label class="f" data-i18n="c.up_sigmas"></label><input type="text" id="c_up_sigmas">
+        <div class="r2"><div><label class="f" data-i18n="c.up_strength"></label><input type="number" id="c_up_strength" step="0.05" min="0" max="1"></div><div><label class="f" data-i18n="c.up_model"></label><select id="c_upscale_model"></select></div></div>
+        <div class="hint" data-i18n="c.upscale_note"></div>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.imgcond"></summary><div class="in">
+        <label class="f" data-i18n="c.img_compression"></label><input type="number" id="c_img_compression" min="0" max="100">
+        <div class="hint" data-i18n="c.img_compression_hint"></div>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.vae"></summary><div class="in">
+        <div class="r2"><div><label class="f" data-i18n="c.tile_size"></label><input type="number" id="c_tile_size" step="64"></div><div><label class="f" data-i18n="c.overlap"></label><input type="number" id="c_overlap" step="8"></div></div>
+        <div class="r2"><div><label class="f" data-i18n="c.temporal_size"></label><input type="number" id="c_temporal_size" step="64"></div><div><label class="f" data-i18n="c.temporal_overlap"></label><input type="number" id="c_temporal_overlap" step="1"></div></div>
+        <div class="hint" data-i18n="c.vae_hint"></div>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.gemma"></summary><div class="in">
+        <div class="r3"><div><label class="f" data-i18n="c.enh_max_len"></label><input type="number" id="c_enh_max_len"></div><div><label class="f" data-i18n="c.enh_temp"></label><input type="number" id="c_enh_temp" step="0.05"></div><div><label class="f" data-i18n="c.top_k"></label><input type="number" id="c_enh_top_k"></div></div>
+        <div class="r3"><div><label class="f" data-i18n="c.top_p"></label><input type="number" id="c_enh_top_p" step="0.01"></div><div><label class="f" data-i18n="c.min_p"></label><input type="number" id="c_enh_min_p" step="0.01"></div><div><label class="f" data-i18n="c.enh_rep"></label><input type="number" id="c_enh_rep" step="0.01"></div></div>
+        <label class="tg"><input type="checkbox" id="c_enh_thinking"><span class="sw"></span><span class="t" data-i18n="c.thinking"></span></label>
+        <label class="tg"><input type="checkbox" id="c_enh_seed_follow" checked><span class="sw"></span><span class="t"><span data-i18n="c.enh_follow"></span><small data-i18n="c.enh_follow_hint"></small></span></label>
+        <div class="r2" style="grid-template-columns:1fr auto;align-items:center"><input type="number" id="c_enh_seed" min="0" step="1"><button class="btn" id="c_enh_dice" data-i18n-title="c.dice">⚄</button></div>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.models"></summary><div class="in">
+        <label class="f" data-i18n="c.checkpoint"></label><select id="c_checkpoint"></select>
+        <div class="r2"><div><label class="f" data-i18n="c.text_encoder"></label><select id="c_text_encoder"></select></div><div><label class="f" data-i18n="c.te_device"></label><select id="c_te_device"><option>default</option><option>cpu</option></select></div></div>
+        <div class="r2" style="grid-template-columns:1fr 80px"><div><label class="f" data-i18n="c.lora1"></label><select id="c_lora1"></select></div><div><label class="f" data-i18n="c.strength"></label><input type="number" id="c_lora1_strength" step="0.05"></div></div>
+        <div class="r2" style="grid-template-columns:1fr 80px"><div><label class="f" data-i18n="c.lora2"></label><select id="c_lora2"></select></div><div><label class="f" data-i18n="c.strength"></label><input type="number" id="c_lora2_strength" step="0.05"></div></div>
+        <div class="hint" id="c_lorahint" data-i18n-html="c.lora_hint"></div>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.output"></summary><div class="in">
+        <div class="r2"><div><label class="f" data-i18n="c.container"></label><select id="c_container"><option value="auto" data-i18n="c.container_auto"></option><option value="mp4">MP4</option><option value="mkv">MKV</option><option value="webm">WebM</option></select></div>
+        <div><label class="f" data-i18n="c.prefix"></label><input type="text" id="c_prefix"></div></div>
+        <div class="r2"><div><label class="f" data-i18n="c.codec"></label><select id="c_codec"><option value="auto" data-i18n="c.codec_auto"></option><option value="h264">H.264</option><option value="av1">AV1</option></select></div>
+        <div><label class="f" data-i18n="c.crf"></label><input type="number" id="c_crf" min="0" max="63"></div></div>
+        <div class="hint" data-i18n-html="c.output_hint"></div>
+      </div></details>
+
+      <details class="acc"><summary data-i18n="c.server"></summary><div class="in">
+        <div class="r2"><div><label class="f" data-i18n="c.port"></label><input type="number" id="c_port"></div><div><label class="f" data-i18n="c.ram_guard"></label><input type="number" id="c_ram_guard" step="0.05"></div></div>
+        <label class="f" data-i18n="c.server_args"></label><input type="text" id="c_server_args" placeholder="--disable-pinned-memory">
+        <div class="r2"><div><label class="f" data-i18n="c.timeout"></label><input type="number" id="c_timeout"></div><div><label class="f" data-i18n="c.idle_stop"></label><input type="number" id="c_idle_stop_min"></div></div>
+        <div class="hint" data-i18n="c.guard_hint"></div>
+      </div></details>
+    </div>
+    <div class="cpf">
+      <button class="btn pri big" id="c_go" data-i18n-title="tip.c_go">Generate</button>
+      <div class="hint" id="c_goinfo" style="text-align:center"></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= IMAGE STUDIO ================= -->
+<section class="tab create" id="tab-images" hidden>
+  <div class="center" id="img_center">
+    <div id="img_jobbox"></div>
+
+    <!-- Active Reference Tray ([1]..[4]) -->
+    <div class="card imgreftray" id="img_ref_tray">
+      <div class="row1" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <span class="lbl"><span data-i18n="img.ref_tray_title"></span> <small id="img_ref_count"></small></span>
+        <span class="kv" data-i18n="img.ref_tray_hint"></span>
+        <button class="btn sm ghost" id="img_ref_clear_all" hidden data-i18n="img.ref_clear_all"></button>
+      </div>
+      <div class="refslots" id="img_ref_slots"></div>
+    </div>
+
+    <!-- Unified Image Library Header & Filters -->
+    <div class="card" style="margin-bottom:14px">
+      <div class="row1" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <span class="lbl"><span data-i18n="img.gallery_title"></span> <small id="img_gal_count"></small></span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex:1;justify-content:flex-end">
+          <input id="img_q" type="search" data-i18n-ph="img.search_ph" style="max-width:220px;padding:5px 10px;font-size:12px">
+          <button class="btn sm" id="img_upload_btn" data-i18n="img.upload_btn"></button>
+          <input type="file" id="img_upload_file" accept="image/*" multiple hidden>
+          <button class="btn sm ghost" id="img_bulk_toggle" data-i18n="img.select_mode"></button>
+        </div>
+      </div>
+
+      <div class="chips" id="img_cat_chips" style="padding:0 0 8px"></div>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <div class="chips" id="img_src_chips" style="padding:0">
+          <span class="chip on" data-s="all" data-i18n="lib.f_all"></span>
+          <span class="chip" data-s="fav" data-i18n="lib.r_fav"></span>
+          <span class="chip" data-s="generated" data-i18n="img.src_generated"></span>
+          <span class="chip" data-s="upload" data-i18n="img.src_upload"></span>
+          <span class="chip" data-s="faceswap" data-i18n="img.src_faceswap"></span>
+          <span class="chip" data-s="frame_grab" data-i18n="img.src_frames"></span>
+        </div>
+        <span class="kv" data-i18n="img.orch_badge"></span>
+      </div>
+
+      <div class="bulkbar" id="img_bulkbar" hidden>
+        <span id="img_bulk_count" class="kv"></span>
+        <select id="img_bulk_cat" style="width:auto;padding:4px 8px;font-size:12px"></select>
+        <button class="btn sm" id="img_bulk_move" data-i18n="img.bulk_move"></button>
+        <button class="btn sm danger" id="img_bulk_del" data-i18n="img.bulk_del"></button>
+        <button class="btn sm ghost" id="img_bulk_cancel" data-i18n="common.cancel"></button>
+      </div>
+    </div>
+
+    <div id="img_gallery"></div>
+  </div>
+
+  <div class="rz r" id="rz_r_img" data-i18n-title="layout.resize"><button class="rzb" id="rzb_r_img" data-i18n-title="layout.toggle"></button></div>
+  <div class="cpanel">
+    <div class="cph">
+      <span class="lbl" data-i18n="img.title"></span>
+      <span class="pill acc">Klein</span>
+    </div>
+    <div class="cpb">
+      <div class="sec" style="margin-top:6px">
+        <div class="lbl"><span data-i18n="img.prompt"></span> <span class="lbl-acts"><small id="img_pcount">0</small><button class="icon xs" id="img_pcopy" data-i18n-title="common.copy">⧉</button><button class="icon xs" id="img_pclr" data-i18n-title="c.prompt_clear">✕</button></span></div>
+        <div class="refchips" id="img_prompt_chips"></div>
+        <textarea id="img_prompt" rows="5" data-i18n-ph="img.prompt_ph"></textarea>
+        <div class="hint" id="img_ref_status"></div>
+      </div>
+      <div class="sec">
+        <div class="lbl"><span data-i18n="img.model"></span></div>
+        <select id="img_model"></select>
+        <div class="hint" id="img_model_hint"></div>
+      </div>
+      <div class="sec">
+        <div class="lbl"><span data-i18n="img.ltx_sizes"></span> <small id="img_mp"></small></div>
+        <label class="f" data-i18n="c.aspect"></label>
+        <select id="img_aspect">
+          <option value="16:9" data-i18n="asp.16_9"></option><option value="9:16" data-i18n="asp.9_16"></option><option value="1:1" data-i18n="asp.1_1"></option><option value="4:3" data-i18n="asp.4_3"></option><option value="3:4" data-i18n="asp.3_4"></option><option value="21:9" data-i18n="asp.21_9"></option><option value="9:21" data-i18n="asp.9_21"></option>
+        </select>
+        <div class="advchips" id="img_adv_chips" style="margin-top:8px"></div>
+        <div class="r3w" style="margin-top:6px">
+          <div><label class="f" data-i18n="c.width"></label><input type="number" id="img_width" min="256" max="2048" step="32"></div>
+          <button class="btn sm swap" id="img_swap" data-i18n-title="c.swap">⇄</button>
+          <div><label class="f" data-i18n="c.height"></label><input type="number" id="img_height" min="256" max="2048" step="32"></div>
+        </div>
+      </div>
+      <div class="sec">
+        <div class="lbl" data-i18n="img.batch_title"></div>
+        <div class="r3">
+          <div><label class="f" data-i18n="img.count"></label><input type="number" id="img_count" min="1" max="16" step="1" value="2"></div>
+          <div><label class="f" data-i18n="img.steps"></label><input type="number" id="img_steps" min="1" max="12" step="1" value="4"></div>
+          <div><label class="f" data-i18n="img.guidance"></label><input type="number" id="img_guidance" min="0" max="15" step="0.5" value="3.5"></div>
+        </div>
+        <label class="f" data-i18n="c.seed"></label>
+        <div class="r2" style="grid-template-columns:1fr auto;align-items:center">
+          <input type="number" id="img_seed" min="0" step="1"><button class="btn" id="img_dice" data-i18n-title="c.dice">⚄</button>
+        </div>
+        <label class="tg"><input type="checkbox" id="img_seed_random" checked><span class="sw"></span><span class="t" data-i18n="img.seed_random"></span></label>
+        <div class="hint" data-i18n="img.orch_hint"></div>
+      </div>
+
+      <details class="acc" id="img_adv_acc"><summary data-i18n="img.adv_title"></summary><div class="in">
+        <div class="r2" style="grid-template-columns:1fr 80px"><div><label class="f" data-i18n="c.lora1"></label><select id="img_lora1"></select></div><div><label class="f" data-i18n="c.strength"></label><input type="number" id="img_lora1_str" step="0.05" min="-2" max="2" value="1"></div></div>
+        <div class="r2" style="grid-template-columns:1fr 80px"><div><label class="f" data-i18n="c.lora2"></label><select id="img_lora2"></select></div><div><label class="f" data-i18n="c.strength"></label><input type="number" id="img_lora2_str" step="0.05" min="-2" max="2" value="1"></div></div>
+        <div class="hint" id="img_lorahint" data-i18n="img.lora_hint"></div>
+        <label class="f" data-i18n="c.sigmas"></label><input type="text" id="img_sigmas" placeholder="auto (e.g. 1.0, 0.7, 0.4, 0.1)">
+        <div class="r2" style="margin-top:6px">
+          <div><label class="f" data-i18n="img.max_seq_len"></label><input type="number" id="img_max_seq" min="128" max="1024" step="64" value="512"></div>
+          <div><label class="f" data-i18n="img.te_layers"></label><input type="text" id="img_te_layers" value="9, 18, 27"></div>
+        </div>
+      </div></details>
+
+      <details class="acc" id="img_fs_acc"><summary data-i18n="fs.inline_title"></summary><div class="in">
+        <label class="tg"><input type="checkbox" id="img_fs_on"><span class="sw"></span><span class="t"><span data-i18n="fs.enable"></span><small data-i18n="fs.enable_hint"></small></span></label>
+        <div class="hint" id="img_fs_status"></div>
+        <div class="lbl" style="margin-top:8px"><span data-i18n="fs.source_face"></span> <button class="btn sm ghost" id="img_fs_pick" data-i18n="fs.pick_source"></button></div>
+        <div class="fspreview" id="img_fs_sources"></div>
+        <div class="r2" style="margin-top:8px">
+          <div><label class="f" data-i18n="fs.target_faces"></label><input type="text" id="img_fs_idx" value="0" placeholder="0 or 0,1 or all"></div>
+          <div><label class="f" data-i18n="fs.face_order"></label><select id="img_fs_order"><option value="largest" data-i18n="fs.order_largest"></option><option value="left_to_right" data-i18n="fs.order_ltr"></option></select></div>
+        </div>
+        <div class="r2" style="margin-top:6px">
+          <div><label class="f" data-i18n="fs.restorer"></label><select id="img_fs_restorer"></select></div>
+          <div><label class="f"><span data-i18n="fs.restore"></span> (<span id="img_fs_rest_v">70</span>%)</label><input type="range" id="img_fs_rest" min="0" max="100" step="5" value="70"></div>
+        </div>
+        <div id="img_fs_cf_wrap" hidden>
+          <label class="f"><span data-i18n="fs.cf_weight"></span> (<span id="img_fs_cfw_v">0.5</span>)</label>
+          <input type="range" id="img_fs_cfw" min="0" max="1" step="0.05" value="0.5">
+        </div>
+        <div class="r2" style="margin-top:6px">
+          <div><label class="f" data-i18n="fs.upscaler"></label><select id="img_fs_upscaler"></select></div>
+          <div><label class="f" data-i18n="fs.model"></label><select id="img_fs_model"></select></div>
+        </div>
+        <div class="r2" style="margin-top:6px">
+          <div><label class="f"><span data-i18n="fs.up_scale"></span> (<span id="img_fs_ups_v">1</span>×)</label><input type="range" id="img_fs_ups" min="1" max="4" step="0.5" value="1"></div>
+          <div><label class="f"><span data-i18n="fs.up_vis"></span> (<span id="img_fs_upv_v">50</span>%)</label><input type="range" id="img_fs_upv" min="0" max="100" step="5" value="50"></div>
+        </div>
+        <label class="tg"><input type="checkbox" id="img_fs_swap_src"><span class="sw"></span><span class="t" data-i18n="fs.swap_in_source"></span></label>
+        <label class="tg"><input type="checkbox" id="img_fs_swap_gen" checked><span class="sw"></span><span class="t" data-i18n="fs.swap_in_generated"></span></label>
+        <label class="tg"><input type="checkbox" id="img_fs_color" checked><span class="sw"></span><span class="t" data-i18n="fs.color_match"></span></label>
+        <label class="tg"><input type="checkbox" id="img_fs_keep_orig" checked><span class="sw"></span><span class="t" data-i18n="fs.keep_orig"></span></label>
+      </div></details>
+    </div>
+    <div class="cpf">
+      <button class="btn pri big" id="img_go" data-i18n="img.generate"></button>
+    </div>
+  </div>
+</section>
+
+<!-- ================= MEDIA LIBRARY ================= -->
+<section class="tab media-tab" id="tab-media" hidden>
+  <div class="center" id="ml_center">
+    <div class="card" style="margin-bottom:14px">
+      <div class="row1" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+        <span class="lbl"><span data-i18n="ml.title"></span> <small id="ml_count"></small></span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex:1;justify-content:flex-end">
+          <input id="ml_q" type="search" data-i18n-ph="ml.search_ph" style="max-width:260px;padding:5px 10px;font-size:12px">
+          <button class="btn sm" id="ml_upload_btn" data-i18n="img.upload_btn"></button>
+          <input type="file" id="ml_upload_file" accept="image/*" multiple hidden>
+          <button class="btn sm ghost" id="ml_bulk_toggle" data-i18n="img.select_mode"></button>
+        </div>
+      </div>
+
+      <div class="ml-frows">
+        <div class="ml-frow">
+          <span class="ml-flbl" data-i18n="ml.lbl_type"></span>
+          <div class="chips" id="ml_type_chips" style="padding:0">
+            <span class="chip on" data-t="all" data-i18n="ml.all"></span>
+            <span class="chip" data-t="video" data-i18n="ml.type_videos"></span>
+            <span class="chip" data-t="image" data-i18n="ml.type_images"></span>
+          </div>
+        </div>
+        <div class="ml-frow">
+          <span class="ml-flbl" data-i18n="ml.lbl_cat"></span>
+          <div class="chips" id="ml_cat_chips" style="padding:0"></div>
+        </div>
+        <div class="ml-frow">
+          <span class="ml-flbl" data-i18n="ml.lbl_src"></span>
+          <div class="chips" id="ml_src_chips" style="padding:0">
+            <span class="chip on" data-s="all" data-i18n="ml.all"></span>
+            <span class="chip" data-s="fav" data-i18n="ml.src_fav"></span>
+            <span class="chip" data-s="generated" data-i18n="ml.src_gen"></span>
+            <span class="chip" data-s="upload" data-i18n="ml.src_up"></span>
+            <span class="chip" data-s="faceswap" data-i18n="ml.src_fs"></span>
+            <span class="chip" data-s="frame_grab" data-i18n="ml.src_frames"></span>
+          </div>
+        </div>
+        <div class="ml-frow" id="ml_tag_row" hidden>
+          <span class="ml-flbl" data-i18n="ml.lbl_tags"></span>
+          <div class="chips" id="ml_tag_chips" style="padding:0"></div>
+        </div>
+      </div>
+
+      <div class="bulkbar" id="ml_bulkbar" hidden>
+        <span id="ml_bulk_count" class="kv"></span>
+        <select id="ml_bulk_cat" style="width:auto;padding:4px 8px;font-size:12px"></select>
+        <button class="btn sm" id="ml_bulk_move" data-i18n="img.bulk_move"></button>
+        <input id="ml_bulk_tag_inp" type="text" data-i18n-ph="ml.bulk_tag_ph" style="width:150px;padding:4px 8px;font-size:12px">
+        <button class="btn sm" id="ml_bulk_tag_btn" data-i18n="ml.bulk_tag_add"></button>
+        <button class="btn sm danger" id="ml_bulk_del" data-i18n="img.bulk_del"></button>
+        <button class="btn sm ghost" id="ml_bulk_cancel" data-i18n="common.cancel"></button>
+      </div>
+    </div>
+
+    <div id="ml_gallery"></div>
+  </div>
+</section>
+
+<!-- ================= LIMIT TESTER ================= -->
+<section class="tab tester" id="tab-tester" hidden>
+  <div class="col">
+    <section>
+      <h3 data-i18n="t.sweep"></h3>
+      <label class="f" data-i18n="t.resolutions"></label>
+      <textarea id="t_resolutions" rows="2"></textarea>
+      <div class="chips" id="t_resChips" style="padding:6px 0 0"></div>
+      <label class="f" data-i18n="t.orient"></label>
+      <select id="t_orient"><option value="as_entered" data-i18n="t.o_as_entered"></option><option value="landscape" data-i18n="t.o_landscape"></option><option value="portrait" data-i18n="t.o_portrait"></option><option value="both" data-i18n="t.o_both"></option></select>
+      <label class="f" data-i18n="t.outer"></label>
+      <select id="t_outer"><option value="res" data-i18n="t.outer_res"></option><option value="dur" data-i18n="t.outer_dur"></option></select>
+      <div class="r3">
+        <div><label class="f" data-i18n="t.dur_from"></label><input type="number" id="t_dur_start" step="0.5" min="0.5"></div>
+        <div><label class="f" data-i18n="t.dur_step"></label><input type="number" id="t_dur_step" step="0.5" min="0.1"></div>
+        <div><label class="f" data-i18n="t.dur_to"></label><input type="number" id="t_dur_max" step="0.5" min="0.5"></div>
+      </div>
+      <div class="r3">
+        <div><label class="f" data-i18n="t.fps"></label><input type="number" id="t_fps" min="8" max="60"></div>
+        <div><label class="f" data-i18n="t.seed"></label><input type="number" id="t_seed"></div>
+        <div><label class="f" data-i18n="c.port"></label><input type="number" id="t_port"></div>
+      </div>
+      <label class="f" data-i18n="t.prompt"></label><textarea id="t_prompt" rows="4"></textarea>
+      <div id="t_planBox" class="kv" style="margin-top:10px">–</div><div id="t_planErr" class="err"></div>
+    </section>
+    <section>
+      <h3 data-i18n="t.stop_rules"></h3>
+      <label class="f" data-i18n="t.on_fail"></label>
+      <select id="t_on_fail"><option value="next_outer" data-i18n="t.on_next_outer"></option><option value="stop_all" data-i18n="t.on_stop_all"></option><option value="continue" data-i18n="t.on_continue"></option></select>
+      <div class="hint" data-i18n="t.exclusive_hint"></div>
+      <label class="tg"><input type="checkbox" id="t_prune"><span class="sw"></span><span class="t" data-i18n="t.prune"></span></label>
+      <label class="tg"><input type="checkbox" id="t_warmup"><span class="sw"></span><span class="t"><span data-i18n="t.warmup"></span><small data-i18n="t.warmup_hint"></small></span></label>
+      <div class="r2">
+        <div><label class="f" data-i18n="c.ram_guard"></label><input type="number" id="t_ram_guard" step="0.05" min="0"></div>
+        <div><label class="f" data-i18n="t.step_timeout"></label><input type="number" id="t_step_timeout" min="30"></div>
+        <div><label class="f" data-i18n="t.limit_dur"></label><input type="number" id="t_slow_s" min="0"></div>
+        <div><label class="f" data-i18n="t.limit_vram"></label><input type="number" id="t_soft_vram" step="0.1" min="0"></div>
+        <div><label class="f" data-i18n="t.limit_ram"></label><input type="number" id="t_soft_ram" step="0.1" min="0"></div>
+        <div><label class="f" data-i18n="t.max_steps"></label><input type="number" id="t_max_steps" min="0"></div>
+      </div>
+      <label class="f" data-i18n="t.max_total"></label><input type="number" id="t_max_total_min" min="0">
+      <div class="hint" data-i18n="t.limit_hint"></div>
+    </section>
+    <section>
+      <h3 data-i18n="t.server"></h3>
+      <label class="f" data-i18n="c.server_args"></label><input type="text" id="t_server_args" placeholder="--disable-pinned-memory">
+      <label class="tg"><input type="checkbox" id="t_restart_on_fail"><span class="sw"></span><span class="t" data-i18n="t.restart_on_fail"></span></label>
+      <label class="tg"><input type="checkbox" id="t_restart_each"><span class="sw"></span><span class="t" data-i18n="t.restart_each"></span></label>
+    </section>
+  </div>
+
+  <div class="col">
+    <section>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap">
+        <span class="tag" id="t_pill">idle</span><span class="kv" id="t_head"></span><span class="grow"></span>
+        <select id="t_runs" data-i18n-title="t.runs_title" style="width:auto;max-width:300px;padding:4px 26px 4px 9px;font-size:12px"></select>
+        <button class="btn pri sm" id="t_bStart">▶ Start</button><button class="btn danger sm" id="t_bStop" disabled>■ Stop</button>
+        <button class="btn sm" id="t_bCsv">CSV</button><button class="btn sm" id="t_bJson">JSON</button><button class="btn sm" id="t_bClear" data-i18n="t.clear"></button>
+      </div>
+      <div class="note" id="t_note" hidden></div>
+      <h3 data-i18n="t.live"></h3>
+      <div class="kpis" id="t_kpis"></div>
+      <canvas class="ch" id="t_chart" style="height:230px"></canvas>
+      <div class="legend"><span><i style="background:#5b9cf5"></i>VRAM</span><span><i style="background:#f59e3d"></i>RAM</span><span><i style="background:#3fb27f"></i><span data-i18n="t.lg_gpu"></span></span><span><i style="background:#e5534b"></i><span data-i18n="t.lg_guard"></span></span><span><i style="background:#8e877b"></i><span data-i18n="t.lg_steps"></span></span></div>
+    </section>
+    <section><h3><span data-i18n="t.matrix"></span> <span class="kv" id="t_mxhint"></span></h3><div class="scroll" id="t_matrix"></div><div id="t_detail"></div></section>
+    <section><h3 data-i18n="t.all_steps"></h3><div class="scroll"><table id="t_tbl"></table></div></section>
+    <section><h3 data-i18n="t.log"></h3><pre class="log" id="t_log"></pre></section>
+  </div>
+</section>
+</main>
+</div>
+
+<!-- ================= MODALS ================= -->
+<div class="modal" id="m_drafts" hidden>
+  <div class="mbox">
+    <div class="mhead"><b data-i18n="draft.title"></b><button class="icon" data-close="m_drafts">✕</button></div>
+    <div class="seg two" id="m_dtabs"><button data-dt="history" class="on" data-i18n="draft.tab_history"></button><button data-dt="named" data-i18n="draft.tab_named"></button></div>
+    <div class="r2" style="grid-template-columns:1fr auto;margin:10px 0"><input type="text" id="m_dname" data-i18n-ph="draft.name_ph"><button class="btn pri" id="m_dsave" data-i18n="draft.save_as"></button></div>
+    <div class="dlist" id="m_dlist"></div>
+  </div>
+</div>
+
+<div class="modal" id="m_fit" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="fit_title" data-i18n="fit.title"></b><button class="icon" data-close="m_fit">✕</button></div>
+    <div class="fitgrid">
+      <div>
+        <div class="lbl" data-i18n="fit.source"></div>
+        <div class="stagewrap"><canvas id="fit_stage"></canvas></div>
+        <div class="fitctl">
+          <button class="btn sm" id="fit_rotl" data-i18n-title="fit.rotate_left">⟲</button><button class="btn sm" id="fit_rotr" data-i18n-title="fit.rotate_right">⟳</button>
+          <label class="tg slim"><input type="checkbox" id="fit_lock" checked><span class="sw"></span><span class="t" data-i18n="fit.lock"></span></label>
+          <button class="btn sm ghost" id="fit_full" data-i18n="fit.full_image"></button>
+        </div>
+        <label class="f"><span data-i18n="fit.zoom"></span> (<span id="fit_zoom_v">100</span> %)</label>
+        <input type="range" id="fit_zoom" min="5" max="100" step="1" value="100">
+      </div>
+      <div>
+        <div class="lbl"><span data-i18n="fit.result"></span> <small id="fit_dim"></small></div>
+        <div class="resultwrap"><canvas id="fit_prev"></canvas></div>
+        <div class="seg" id="fit_mode" style="margin-top:10px">
+          <button data-fm="fill" data-i18n="fit.m_fill"></button><button data-fm="fit" data-i18n="fit.m_fit"></button><button data-fm="stretch" data-i18n="fit.m_stretch"></button>
+        </div>
+        <div class="hint" id="fit_mode_hint"></div>
+        <div id="fit_padbox" hidden>
+          <div class="r2"><div><label class="f" data-i18n="fit.pad"></label><select id="fit_pad"><option value="blur" data-i18n="fit.pad_blur"></option><option value="black" data-i18n="fit.pad_black"></option><option value="color" data-i18n="fit.pad_color"></option></select></div>
+          <div><label class="f" data-i18n="fit.color"></label><input type="color" id="fit_color" value="#000000" style="height:34px;padding:2px"></div></div>
+        </div>
+        <div class="hint warn" id="fit_warn"></div>
+      </div>
+    </div>
+    <div class="mfoot"><button class="btn ghost" id="fit_reset" data-i18n="fit.reset"></button><span class="grow"></span><button class="btn" data-close="m_fit" data-i18n="common.cancel"></button><button class="btn pri" id="fit_apply" data-i18n="fit.apply"></button></div>
+  </div>
+</div>
+
+<div class="modal" id="m_cmp" hidden>
+  <div class="mbox vcbox">
+    <div class="mhead"><b data-i18n="cmp.title"></b><button class="icon" data-close="m_cmp">✕</button></div>
+    <div class="vcgrid" id="vc_grid"></div>
+    <div class="vcctl">
+      <button class="btn sm" id="vc_prev" data-i18n-title="cmp.frame_prev">◂</button><button class="btn pri sm" id="vc_play">▶</button><button class="btn sm" id="vc_next" data-i18n-title="cmp.frame_next">▸</button>
+      <input type="range" id="vc_seek" min="0" max="1000" step="1" value="0"><span class="kv" id="vc_time"></span>
+      <label class="tg slim"><input type="checkbox" id="vc_loop" checked><span class="sw"></span><span class="t" data-i18n="cmp.loop"></span></label>
+      <button type="button" class="btn sm ghost keys-btn" id="vc_keys_btn">⌨ <span data-i18n="keys.btn"></span></button>
+    </div>
+    <div id="vc_diff"></div>
+  </div>
+</div>
+
+<div class="modal" id="m_errors" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b data-i18n="err.log_title"></b><span class="grow"></span><button class="btn sm ghost" id="m_err_clear" data-i18n="t.clear"></button><button class="icon" data-close="m_errors">✕</button></div>
+    <div class="dlist" id="m_err_list"></div>
+  </div>
+</div>
+
+<div class="modal" id="m_img_detail" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="imd_title">Image</b><span class="grow"></span><button class="icon" data-close="m_img_detail">✕</button></div>
+    <div id="imd_body"></div>
+  </div>
+</div>
+
+<div class="modal" id="m_faceswap" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b data-i18n="fs.modal_title"></b><span class="grow"></span><button class="icon" data-close="m_faceswap">✕</button></div>
+    <div id="mfs_body"></div>
+  </div>
+</div>
+
+<div class="modal" id="m_img_pick" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="imp_title" data-i18n="img.picker_title"></b><span class="grow"></span><button class="icon" data-close="m_img_pick">✕</button></div>
+    <div id="imp_body"></div>
+  </div>
+</div>
+
+<div class="modal" id="m_keys" hidden>
+  <div class="mbox">
+    <div class="mhead"><b>⌨ <span data-i18n="keys.title"></span></b><span class="grow"></span><button type="button" class="btn sm ghost" id="m_keys_pin" data-i18n="keys.pin"></button><button class="icon" data-close="m_keys">✕</button></div>
+    <div id="m_keys_body"></div>
+  </div>
+</div>
+
+<div id="keys_pinned" class="keys-pinned" hidden></div>
+
+<div class="modal" id="m_vid_detail" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="vmd_title">Video</b><span class="grow"></span><button class="icon" data-close="m_vid_detail">✕</button></div>
+    <div id="vmd_body"></div>
+  </div>
+</div>
+
+<script src="/static/i18n.js"></script>
+<script src="/static/app.js"></script>
+<script src="/static/fit.js"></script>
+<script src="/static/create.js"></script>
+<script src="/static/images.js"></script>
+<script src="/static/media.js"></script>
+<script src="/static/compare.js"></script>
+<script src="/static/tester.js"></script>
+<script src="/static/layout.js"></script>
+<script>Layout.init(); App.boot();</script>
+</body>
+</html>

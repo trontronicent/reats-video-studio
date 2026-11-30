@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LTX Limit Tester</title>
+<style>
+:root{
+  --bg:#0f1115;--panel:#171a21;--panel2:#1d212a;--line:#2a2f3b;--text:#e6e8ee;--mut:#8b93a5;
+  --ok:#2fb36d;--lim:#e0a82e;--err:#e5484d;--guard:#f76b15;--run:#3b82f6;--skip:#3a4050;--acc:#6ea8fe;
+}
+@media (prefers-color-scheme: light){
+  :root{--bg:#f4f5f8;--panel:#ffffff;--panel2:#f0f2f6;--line:#d9dde6;--text:#1a1d25;--mut:#5d6578;--skip:#cfd4de;--acc:#2b62d9}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:14px;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--panel);position:sticky;top:0;z-index:5;flex-wrap:wrap}
+h1{font-size:16px;margin:0;font-weight:650}
+.pill{padding:3px 10px;border-radius:99px;font-size:12px;font-weight:600;background:var(--skip);color:var(--text)}
+.pill.running{background:var(--run);color:#fff}.pill.finished{background:var(--ok);color:#fff}.pill.failed,.pill.stopped{background:var(--err);color:#fff}
+.grow{flex:1}
+main{display:grid;grid-template-columns:380px 1fr;gap:16px;padding:16px 18px;max-width:1700px;margin:0 auto}
+@media(max-width:1000px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+section h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mut);margin:0 0 10px;font-weight:650}
+label{display:block;font-size:12px;color:var(--mut);margin:9px 0 3px}
+input,select,textarea{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:6px 8px;font:inherit}
+textarea{resize:vertical;min-height:54px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--acc);outline-offset:-1px}
+.row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}.row2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.chk{display:flex;gap:8px;align-items:center;margin:8px 0;font-size:13px;color:var(--text)}
+.chk input{width:auto}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{padding:2px 9px;border:1px solid var(--line);border-radius:99px;font-size:12px;cursor:pointer;background:var(--panel2);color:var(--text);user-select:none}
+.chip.on{background:var(--acc);border-color:var(--acc);color:#fff}
+button{font:inherit;border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:7px 14px;border-radius:7px;cursor:pointer;font-weight:600}
+button:hover{border-color:var(--acc)}
+button.go{background:var(--ok);border-color:var(--ok);color:#fff}
+button.stop{background:var(--err);border-color:var(--err);color:#fff}
+button:disabled{opacity:.45;cursor:not-allowed}
+.hint{font-size:12px;color:var(--mut);margin-top:3px}
+.plan{margin-top:10px;font-size:13px;padding:8px 10px;background:var(--panel2);border-radius:6px;border:1px solid var(--line)}
+.right{display:flex;flex-direction:column;gap:16px;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.kpi{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.kpi b{display:block;font-size:20px;font-variant-numeric:tabular-nums}.kpi span{font-size:11px;color:var(--mut)}
+canvas{width:100%;height:230px;display:block}
+.legend{display:flex;gap:16px;font-size:12px;color:var(--mut);margin-top:4px;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:middle}
+table{border-collapse:collapse;width:100%;font-size:12.5px;font-variant-numeric:tabular-nums}
+th,td{padding:5px 8px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mut);font-weight:600;position:sticky;top:0;background:var(--panel)}
+.scroll{overflow:auto;max-height:340px}
+.mx td,.mx th{text-align:center;border:1px solid var(--line);padding:0}
+.mx th{padding:6px 10px;background:var(--panel2)}
+.cell{min-width:78px;height:46px;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;color:#fff;font-size:12px;line-height:1.25}
+.cell small{opacity:.85}
+.s-ok{background:var(--ok)}.s-limit{background:var(--lim)}.s-error,.s-oom,.s-timeout{background:var(--err)}.s-guard{background:var(--guard)}
+.s-skipped,.s-stopped{background:var(--skip);color:var(--text)}.s-pending{background:transparent;color:var(--mut)}
+.s-running{background:var(--run);animation:p 1.2s infinite}
+@keyframes p{50%{opacity:.55}}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;color:#fff;font-size:11px;font-weight:600}
+pre{margin:0;font:12px/1.5 ui-monospace,Consolas,monospace;max-height:210px;overflow:auto;white-space:pre-wrap;color:var(--mut)}
+.detail{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;font-size:13px;margin-top:8px}
+.detail dt{color:var(--mut)}.detail dd{margin:0}
+video{max-width:100%;max-height:300px;margin-top:8px;border-radius:6px;background:#000}
+.err{color:var(--err);font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>LTX Limit Tester</h1><span id="pill" class="pill">idle</span>
+  <span id="headinfo" class="hint"></span><span class="grow"></span>
+  <button id="bStart" class="go">▶ Start</button><button id="bStop" class="stop" disabled>■ Stop</button>
+  <button id="bCsv">CSV</button><button id="bJson">JSON</button><button id="bClear">Leeren</button>
+</header>
+<main>
+<div>
+ <section>
+  <h2>Sweep</h2>
+  <label>Auflösungen (aufsteigend getestet, auf 32 gerundet)</label>
+  <textarea id="resolutions" rows="2"></textarea>
+  <div class="chips" id="resChips"></div>
+  <label>Äußere Achse (Schleife)</label>
+  <select id="outer"><option value="res">Auflösung außen, Dauer innen steigend</option><option value="dur">Dauer außen, Auflösung innen steigend</option></select>
+  <div class="row">
+    <div><label>Dauer von (s)</label><input id="dur_start" type="number" step="0.5" min="0.5"></div>
+    <div><label>Schritt (s)</label><input id="dur_step" type="number" step="0.5" min="0.1"></div>
+    <div><label>bis (s)</label><input id="dur_max" type="number" step="0.5" min="0.5"></div>
+  </div>
+  <div class="row">
+    <div><label>FPS</label><input id="fps" type="number" min="8" max="60"></div>
+    <div><label>Seed</label><input id="seed" type="number"></div>
+    <div><label>ComfyUI-Port</label><input id="port" type="number"></div>
+  </div>
+  <label>Prompt</label><textarea id="prompt" rows="4"></textarea>
+  <div id="planBox" class="plan">–</div><div id="planErr" class="err"></div>
+ </section>
+ <section style="margin-top:16px">
+  <h2>Abbruchbedingungen</h2>
+  <label>Wenn ein Schritt scheitert oder ein Limit erreicht</label>
+  <select id="on_fail">
+    <option value="next_outer">innere Achse beenden, weiter mit nächstem äußeren Wert</option>
+    <option value="stop_all">gesamten Test beenden</option>
+    <option value="continue">trotzdem weitertesten</option>
+  </select>
+  <div class="chk"><input type="checkbox" id="prune"><label for="prune" style="margin:0;color:var(--text)">Pruning: nach Fehler größere Kombinationen überspringen</label></div>
+  <div class="row2">
+    <div><label>RAM-Notbremse: frei &lt; (GiB)</label><input id="ram_guard" type="number" step="0.05" min="0"></div>
+    <div><label>Schritt-Timeout (s)</label><input id="step_timeout" type="number" min="30"></div>
+  </div>
+  <div class="hint">Notbremse unterbricht den Lauf, bevor der Rechner einfriert. 0 = aus.</div>
+  <div class="row2">
+    <div><label>Limit nach Dauer &gt; (s)</label><input id="slow_s" type="number" min="0"></div>
+    <div><label>Limit nach VRAM ≥ (GiB)</label><input id="soft_vram" type="number" step="0.1" min="0"></div>
+    <div><label>Limit nach RAM ≥ (GiB)</label><input id="soft_ram" type="number" step="0.1" min="0"></div>
+    <div><label>Max. Schritte</label><input id="max_steps" type="number" min="0"></div>
+  </div>
+  <label>Max. Gesamtzeit (min)</label><input id="max_total_min" type="number" min="0">
+  <div class="hint">„Limit“-Schritte laufen fertig, zählen aber als Grenze. 0 = aus.</div>
+ </section>
+ <section style="margin-top:16px">
+  <h2>Server</h2>
+  <label>Zusätzliche ComfyUI-Argumente</label><input id="server_args" placeholder="z.B. --disable-pinned-memory">
+  <div class="chk"><input type="checkbox" id="restart_on_fail"><label for="restart_on_fail" style="margin:0;color:var(--text)">Server nach Fehler neu starten</label></div>
+  <div class="chk"><input type="checkbox" id="restart_each"><label for="restart_each" style="margin:0;color:var(--text)">Server vor jedem Schritt neu starten (kalt)</label></div>
+ </section>
+</div>
+
+<div class="right">
+ <section>
+  <h2>Live</h2>
+  <div class="kpis" id="kpis"></div>
+  <canvas id="chart"></canvas>
+  <div class="legend"><span><i style="background:#3b82f6"></i>VRAM</span><span><i style="background:#e0a82e"></i>RAM</span><span><i style="background:#2fb36d"></i>GPU-Last</span><span><i style="background:#e5484d"></i>RAM-Notbremse</span><span><i style="background:#8b93a5"></i>Schrittgrenzen</span></div>
+ </section>
+ <section><h2>Ergebnis-Matrix <span class="hint" id="mxhint"></span></h2><div class="scroll" id="matrix"></div><div id="detail"></div></section>
+ <section><h2>Alle Schritte</h2><div class="scroll"><table id="tbl"></table></div></section>
+ <section><h2>Log</h2><pre id="log"></pre></section>
+</div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const DEF={resolutions:"768x448, 960x544, 1280x704",outer:"res",dur_start:4,dur_step:2,dur_max:20,fps:24,seed:11,port:8189,
+ prompt:"Science fiction cinematic shot in deep space: a sleek grey military starship hovers against a dark nebula. It fires a rapid burst of bright blue pulse lasers from its forward cannons, each bolt streaking toward the camera with a flash of light. Audio: a low engine hum, then sharp synchronized pulse laser zaps, pew pew pew, exactly as each bolt fires, with a deep bass thump on every shot.",
+ on_fail:"next_outer",prune:true,ram_guard:0.5,step_timeout:1800,slow_s:0,soft_vram:0,soft_ram:0,max_steps:0,max_total_min:0,
+ server_args:"",restart_on_fail:true,restart_each:false};
+const PRESETS=["512x320","768x448","960x544","1280x704","1536x864","1920x1088"];
+const NUM=["dur_start","dur_step","dur_max","fps","seed","port","ram_guard","step_timeout","slow_s","soft_vram","soft_ram","max_steps","max_total_min"];
+const CHK=["prune","restart_on_fail","restart_each"];
+const TXT=["resolutions","outer","prompt","on_fail","server_args"];
+let S=null,sel=null,planTimer=null;
+
+function loadCfg(){let c={};try{c=JSON.parse(localStorage.getItem("ltxcfg")||"{}")}catch(e){}
+ c=Object.assign({},DEF,c);for(const k of TXT)$(k).value=c[k];for(const k of NUM)$(k).value=c[k];for(const k of CHK)$(k).checked=!!c[k];}
+function getCfg(){const c={};for(const k of TXT)c[k]=$(k).value;for(const k of NUM)c[k]=parseFloat($(k).value||0);for(const k of CHK)c[k]=$(k).checked;
+ try{localStorage.setItem("ltxcfg",JSON.stringify(c))}catch(e){}return c;}
+function chips(){const cur=$("resolutions").value.toLowerCase().replace(/\s/g,"").split(/[,;\n]+/);
+ $("resChips").innerHTML=PRESETS.map(p=>`<span class="chip ${cur.includes(p)?"on":""}" data-p="${p}">${p}</span>`).join("");
+ document.querySelectorAll(".chip").forEach(el=>el.onclick=()=>{let l=$("resolutions").value.split(/[,;\n]+/).map(s=>s.trim()).filter(Boolean);
+  const p=el.dataset.p;l=l.map(s=>s.toLowerCase()).includes(p)?l.filter(s=>s.toLowerCase()!==p):l.concat(p);$("resolutions").value=l.join(", ");chips();schedPlan();});}
+async function post(u,b){const r=await fetch(u,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b||{})});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j;}
+function schedPlan(){clearTimeout(planTimer);planTimer=setTimeout(plan,250);}
+async function plan(){const c=getCfg();$("planErr").textContent="";
+ try{const p=await post("/api/plan",c);const a=p.axes;
+  window._planAxes=a;if(S&&S.status!=="running")drawMatrix();
+  $("planBox").innerHTML=`<b>${p.runs}</b> Läufe geplant · ${a.outer.length} × ${a.inner.length}<br><span class="hint">${a.outer.map(x=>x.label).join(" · ")}<br>innen: ${a.inner.map(x=>x.label).join(" · ")}</span>`;
+ }catch(e){$("planBox").textContent="–";$("planErr").textContent=e.message;}}
+document.querySelectorAll("input,select,textarea").forEach(el=>el.addEventListener("input",()=>{getCfg();schedPlan();if(el.id==="resolutions")chips();}));
+
+$("bStart").onclick=async()=>{try{sel=null;await post("/api/start",getCfg());}catch(e){alert(e.message)}};
+$("bStop").onclick=()=>post("/api/stop");
+$("bClear").onclick=()=>post("/api/clear");
+$("bCsv").onclick=()=>location="/api/export.csv";
+$("bJson").onclick=()=>location="/api/export.json";
+
+const fmt=(v,d=1)=>v==null?"–":Number(v).toFixed(d);
+const LBL={ok:"OK",limit:"Limit",error:"Fehler",oom:"VRAM-OOM",timeout:"Timeout",guard:"RAM-Bremse",skipped:"übersprungen",stopped:"gestoppt"};
+function tag(s){return `<span class="tag s-${s}">${LBL[s]||s}</span>`}
+
+function render(){
+ const st=S.status;const p=$("pill");p.textContent=st;p.className="pill "+st;
+ $("bStart").disabled=st==="running";$("bStop").disabled=st!=="running";
+ const total=S.axes?S.axes.outer.length*S.axes.inner.length:0;
+ const done=S.steps.length;
+ $("headinfo").textContent=S.run_id?`Run ${S.run_id}`+(S.server?` · ComfyUI-Start ${S.server.startup_s}s`:""):"";
+ const last=S.samples[S.samples.length-1]||[0,0,0,0,0,0,0];
+ const base=S.base||{vram:0,ram:0};const cur=S.cur;
+ const k=[
+  ["VRAM jetzt",`${fmt(last[1])} / ${fmt(S.vram_total,0)} GiB`,`Basis ${fmt(base.vram,1)}`],
+  ["RAM jetzt",`${fmt(last[2])} / ${fmt(S.ram_total,0)} GiB`,`Basis ${fmt(base.ram,1)} · frei ${fmt(last[6])}`],
+  ["ComfyUI-Prozess",`${fmt(last[4])} GiB`,`Auslagerung ${fmt(last[5])} GiB`],
+  ["Fortschritt",total?`${done} / ${total}`:"–",cur?`läuft: ${cur.w}x${cur.h}, ${fmt(cur.sec)} s`:""],
+  ["Aktueller Lauf",cur?`${fmt(S.now-cur.t0,0)} s`:"–",cur?`Spitze V ${fmt(cur.vram_peak)} · R ${fmt(cur.ram_peak)}`:""]];
+ $("kpis").innerHTML=k.map(x=>`<div class="kpi"><span>${x[0]}</span><b>${x[1]}</b><span>${x[2]}</span></div>`).join("");
+ drawChart();drawMatrix();drawTable();
+ $("log").textContent=S.log.join("\n");$("log").scrollTop=1e9;
+}
+
+function drawChart(){
+ const cv=$("chart"),dpr=window.devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;cv.width=w*dpr;cv.height=h*dpr;
+ const g=cv.getContext("2d");g.scale(dpr,dpr);g.clearRect(0,0,w,h);
+ const cs=getComputedStyle(document.documentElement),line=cs.getPropertyValue("--line").trim(),mut=cs.getPropertyValue("--mut").trim();
+ const sm=S.samples;if(sm.length<2){g.fillStyle=mut;g.fillText("noch keine Messdaten",12,20);return;}
+ const L=38,R=8,T=8,B=18,pw=w-L-R,ph=h-T-B;const t1=sm[sm.length-1][0],t0=Math.max(sm[0][0],t1-300);
+ const X=t=>L+(t-t0)/(t1-t0)*pw;const ymax=Math.max(S.vram_total,S.ram_total);const Y=v=>T+ph-(v/ymax)*ph;
+ g.strokeStyle=line;g.fillStyle=mut;g.font="11px system-ui";g.lineWidth=1;
+ for(let v=0;v<=ymax;v+=16){g.beginPath();g.moveTo(L,Y(v));g.lineTo(w-R,Y(v));g.stroke();g.fillText(v+"",6,Y(v)+4);}
+ const gr=(S.cfg&&S.cfg.ram_guard)||0;
+ const bounds=S.steps.map(s=>s.t0).concat(S.cur?[S.cur.t0]:[]);
+ g.strokeStyle=mut;g.setLineDash([2,4]);for(const b of bounds){if(b>=t0&&b<=t1){g.beginPath();g.moveTo(X(b),T);g.lineTo(X(b),T+ph);g.stroke();}}
+ if(gr>0){g.strokeStyle="#e5484d";g.setLineDash([6,4]);g.beginPath();g.moveTo(L,Y(S.ram_total-gr));g.lineTo(w-R,Y(S.ram_total-gr));g.stroke();}
+ g.setLineDash([]);
+ const series=[[1,"#3b82f6",1],[2,"#e0a82e",1],[3,"#2fb36d",S.vram_total/100]];
+ for(const [i,c,sc] of series){g.strokeStyle=c;g.lineWidth=1.8;g.beginPath();let f=true;for(const s of sm){if(s[0]<t0)continue;const x=X(s[0]),y=Y(s[i]*sc);f?g.moveTo(x,y):g.lineTo(x,y);f=false;}g.stroke();}
+ g.fillStyle=mut;g.fillText("letzte 5 min · GiB (GPU-Last skaliert)",L+4,h-4);
+}
+
+function drawMatrix(){
+ const a=S.axes||(window._planAxes);if(!a){$("matrix").innerHTML='<div class="hint">Noch kein Lauf. Links konfigurieren, dann Start.</div>';return;}
+ const by={};for(const s of S.steps)by[s.oi+"_"+s.ii]=s;
+ const curk=S.cur?S.cur.oi+"_"+S.cur.ii:null;
+ let h=`<table class="mx"><tr><th>${a.outer_kind==="res"?"Auflösung ↓ / Dauer →":"Dauer ↓ / Auflösung →"}</th>${a.inner.map(x=>`<th>${x.label}</th>`).join("")}</tr>`;
+ a.outer.forEach((o,oi)=>{h+=`<tr><th>${o.label}</th>`;a.inner.forEach((n,ii)=>{const k=oi+"_"+ii,s=by[k];
+  let cls="s-pending",t="";
+  if(k===curk){cls="s-running";t=`läuft<br><small>${fmt(S.now-S.cur.t0,0)} s</small>`}
+  else if(s){cls="s-"+s.status;t=s.status==="ok"||s.status==="limit"?`${fmt(s.wall_s,0)} s<br><small>V${fmt(s.vram_peak)} R${fmt(s.ram_peak,0)}</small>`:`${LBL[s.status]||s.status}`;}
+  h+=`<td><div class="cell ${cls}" data-k="${k}">${t}</div></td>`;});h+="</tr>";});
+ $("matrix").innerHTML=h+"</table>";
+ $("mxhint").textContent="· Zelle: Dauer, V=VRAM-Spitze, R=RAM-Spitze (GiB) · Klick für Details";
+ document.querySelectorAll(".cell").forEach(c=>c.onclick=()=>{sel=c.dataset.k;drawDetail(by[sel]);});
+ if(sel)drawDetail(by[sel]||null);
+}
+let detailSig="";
+function drawDetail(s){
+ // Rebuilding the panel every poll would recreate the <video> and restart playback,
+ // so only touch the DOM when the selected step's data actually changed.
+ const sig=s?JSON.stringify(s):"";
+ if(sig===detailSig)return;
+ detailSig=sig;
+ if(!s){$("detail").innerHTML="";return;}
+ const f=s.file?`<video controls src="/out/${s.file.split("/").map(encodeURIComponent).join("/")}"></video>`:"";
+ $("detail").innerHTML=`<dl class="detail"><dt>Kombination</dt><dd>${s.w}x${s.h}, ${fmt(s.sec)} s, ${s.frames} Frames ${tag(s.status)}</dd>
+ <dt>Dauer</dt><dd>${fmt(s.wall_s)} s (ComfyUI intern ${fmt(s.exec_s)} s)</dd>
+ <dt>VRAM-Spitze</dt><dd>${fmt(s.vram_peak,2)} GiB</dd><dt>RAM-Spitze</dt><dd>${fmt(s.ram_peak)} GiB (Prozess ${fmt(s.rss_peak)} GiB, Auslagerung ${fmt(s.swap_peak)} GiB)</dd>
+ <dt>GPU-Last Ø</dt><dd>${s.util_avg??"–"} %</dd><dt>Datei</dt><dd>${s.file?s.file+" ("+fmt(s.file_mb)+" MB)":"–"}</dd>
+ ${s.error?`<dt>Meldung</dt><dd>${s.error}</dd>`:""}</dl>${f}`;
+}
+function drawTable(){
+ const rows=S.steps.map(s=>`<tr><td>${s.idx+1}</td><td>${s.w}x${s.h}</td><td>${fmt(s.sec)} s</td><td>${s.frames}</td><td>${tag(s.status)}</td><td>${fmt(s.wall_s)}</td><td>${fmt(s.vram_peak,2)}</td><td>${fmt(s.ram_peak)}</td><td>${fmt(s.rss_peak)}</td><td>${fmt(s.swap_peak)}</td><td>${s.util_avg??"–"}</td><td>${s.error||""}</td></tr>`).join("");
+ $("tbl").innerHTML=`<tr><th>#</th><th>Auflösung</th><th>Dauer</th><th>Frames</th><th>Status</th><th>Zeit s</th><th>VRAM GiB</th><th>RAM GiB</th><th>Prozess GiB</th><th>Auslag. GiB</th><th>GPU %</th><th>Meldung</th></tr>${rows}`;
+}
+
+async function tick(){
+ try{const r=await fetch("/api/state");S=await r.json();render();}catch(e){$("pill").textContent="Server offline";}
+ setTimeout(tick,S&&S.status==="running"?700:1500);
+}
+loadCfg();chips();plan();
+fetch("/api/plan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(getCfg())}).then(r=>r.json()).then(p=>{window._planAxes=p.axes}).catch(()=>{});
+tick();
+window.addEventListener("resize",()=>S&&drawChart());
+</script>
+</body>
+</html>
