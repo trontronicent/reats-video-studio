@@ -17,6 +17,10 @@ const I18N = (() => {
     return e.text || e.error || e.message || String(e);
   };
   async function fetchJson(u) { const r = await fetch(u, { cache: "no-store" }); if (!r.ok) throw new Error(u); return r.json(); }
+  async function loadDict(code) {
+    if (!Object.keys(base).length) { try { base = await fetchJson("/static/i18n/en.json"); } catch (e) { } }
+    if (code !== "en") { try { dict = await fetchJson("/static/i18n/" + code + ".json"); } catch (e) { dict = {}; } } else dict = base;
+  }
   async function init() {
     try { langs = await fetchJson("/static/i18n/languages.json"); } catch (e) { }
     let want = "en";
@@ -24,8 +28,7 @@ const I18N = (() => {
     try { const pr = await fetchJson("/api/prefs"); if (pr.lang) want = pr.lang; } catch (e) { }
     if (!langs.some(l => l.code === want)) want = "en";
     lang = want;
-    try { base = await fetchJson("/static/i18n/en.json"); } catch (e) { }
-    if (lang !== "en") { try { dict = await fetchJson("/static/i18n/" + lang + ".json"); } catch (e) { dict = {}; } } else dict = base;
+    await loadDict(lang);
     document.documentElement.lang = lang;
     apply(document);
   }
@@ -38,18 +41,31 @@ const I18N = (() => {
   }
 
   // Tooltips for laypeople: every element with data-i18n="x" automatically gets the text "tip.x" when it exists.
-  // Buttons get a normal title; labels / headings get a small "?" that shows the text in a bubble.
-  const INSIDE = new Set(["LABEL", "H3", "SUMMARY", "DIV", "P", "SMALL"]);
+  // Interactive elements (buttons, chips, toggles, inputs/labels, hints) get a native title directly;
+  // only section headings & accordion summaries (H3, SUMMARY, .lbl) get a small "?" bubble.
+  const INSIDE = new Set(["H3", "SUMMARY"]);
   const qm = key => `<span class="qm" tabindex="0" data-t="${t("tip." + key).replace(/"/g, "&quot;")}">?</span>`;
   function tips(root) {
     root.querySelectorAll("[data-i18n]").forEach(el => {
       const k = "tip." + el.dataset.i18n;
       if (!(k in dict) && !(k in base)) return;
       const txt = t(k);
-      if (el.tagName === "BUTTON" || el.tagName === "OPTION") { el.title = txt; return; }
-      if (el.control && !el.control.title) el.control.title = txt;
-      else if (el.parentElement) el.parentElement.querySelectorAll(":scope > input, :scope > select, :scope > textarea").forEach(c => { if (!c.title) c.title = txt; });
+      if (el.tagName === "BUTTON" || el.tagName === "OPTION" || el.tagName === "A" || el.classList.contains("chip")) {
+        if (!el.title) el.title = txt;
+        return;
+      }
+      const act = el.closest("button, a, .chip, .drop, .tg");
+      if (act) { if (!act.title) act.title = txt; return; }
+      if (el.classList.contains("hint") || el.tagName === "SMALL") { if (!el.title) el.title = txt; return; }
+      const lbl = el.tagName === "LABEL" ? el : el.closest("label");
+      if (lbl) {
+        if (lbl.control && !lbl.control.title) lbl.control.title = txt;
+        else if (lbl.parentElement) lbl.parentElement.querySelectorAll(":scope > input, :scope > select, :scope > textarea").forEach(c => { if (!c.title) c.title = txt; });
+        if (!lbl.title) lbl.title = txt;
+        return;
+      }
       const host = INSIDE.has(el.tagName) || el.classList.contains("lbl") ? el : el.parentElement;
+      if (!host) return;
       if (host.querySelector(":scope > .qm[data-k='" + k + "']") || (el.nextElementSibling && el.nextElementSibling.dataset && el.nextElementSibling.dataset.k === k)) return;
       const q = document.createElement("span");
       q.className = "qm"; q.tabIndex = 0; q.dataset.t = txt; q.dataset.k = k; q.textContent = "?";
@@ -76,9 +92,14 @@ const I18N = (() => {
     e.preventDefault(); e.stopPropagation(); showTip(q);
   }, true);
   async function set(code) {
+    if (!langs.some(l => l.code === code)) code = "en";
+    lang = code;
     try { localStorage.setItem("vs_lang", code); } catch (e) { }
     try { await fetch("/api/prefs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ lang: code }) }); } catch (e) { }
-    location.reload();           // simplest way to re-render every dynamic view; drafts are saved on the server
+    await loadDict(code);
+    document.documentElement.lang = lang;
+    apply(document);
+    window.dispatchEvent(new CustomEvent("vs:lang", { detail: { lang } }));
   }
   // Locale-aware number / date formatting (decimal comma in German, ...).
   const num = (v, d = 1) => (v == null || isNaN(v)) ? "–" : new Intl.NumberFormat(lang, { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);

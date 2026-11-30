@@ -377,6 +377,7 @@ const MediaLib = (() => {
       }
     }).observe($("m_vid_detail"), { attributes: true, attributeFilter: ["hidden"] });
 
+    window.addEventListener("vs:lang", render);
     render();
   }
 

@@ -111,6 +111,8 @@ class H(BaseHTTPRequestHandler):
         ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
         if f.endswith(".js"):
             ctype = "text/javascript; charset=utf-8"
+        elif f.endswith(".svg"):
+            ctype = "image/svg+xml"
         elif f.endswith(".html") or f.endswith(".css"):
             ctype += "; charset=utf-8"
         start, end, code = 0, max(0, size - 1), 200

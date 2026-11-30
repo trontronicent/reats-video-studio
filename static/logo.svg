@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="rvs-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="50%" stop-color="#F97316" />
+      <stop offset="100%" stop-color="#EF4444" />
+    </linearGradient>
+
+    <linearGradient id="rvs-back-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0.16" />
+    </linearGradient>
+
+    <radialGradient id="rvs-glow" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#0A0E17" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="rvs-play" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#F97316" />
+    </linearGradient>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="#0A0E17" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#rvs-glow)" />
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="none" stroke="url(#rvs-grad)" stroke-width="10" />
+
+  <g transform="rotate(-7 256 256)">
+    <rect x="104" y="136" width="286" height="214" rx="26" fill="#131926" fill-opacity="0.85" stroke="url(#rvs-back-grad)" stroke-width="5" />
+  </g>
+
+  <rect x="114" y="148" width="286" height="216" rx="26" fill="#0E1420" stroke="url(#rvs-grad)" stroke-width="6" />
+
+  <circle cx="144" cy="176" r="6" fill="#FBBF24" />
+  <rect x="164" y="171" width="76" height="10" rx="5" fill="#334155" />
+  <rect x="336" y="171" width="36" height="10" rx="5" fill="#EF4444" fill-opacity="0.85" />
+
+  <path d="M 226 206 C 226 198, 235 193, 242 197 L 306 235 C 313 239, 313 249, 306 253 L 242 291 C 235 295, 226 290, 226 282 Z" fill="url(#rvs-play)" />
+
+  <rect x="193" y="324" width="11" height="20" rx="5.5" fill="#FBBF24" />
+  <rect x="216" y="314" width="11" height="30" rx="5.5" fill="#F59E0B" />
+  <rect x="239" y="308" width="11" height="36" rx="5.5" fill="#F97316" />
+  <rect x="262" y="314" width="11" height="30" rx="5.5" fill="#EA580C" />
+  <rect x="285" y="320" width="11" height="24" rx="5.5" fill="#EF4444" />
+  <rect x="308" y="326" width="11" height="18" rx="5.5" fill="#F43F5E" />
+</svg>

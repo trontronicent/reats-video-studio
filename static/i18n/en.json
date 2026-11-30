@@ -1207,5 +1207,18 @@
   "a2v.loop_sort": "Sort loops",
   "a2v.sort_score": "Sort: Score",
   "a2v.sort_length": "Sort: Length",
-  "a2v.sort_start": "Sort: Start"
+  "a2v.sort_start": "Sort: Start",
+  "c.use_as_start": "→ Start",
+  "c.use_as_end": "→ End",
+  "c.use_as_kf": "→ Keyframe",
+  "tip.c.use_as_start": "Use this image as the start frame.",
+  "tip.c.use_as_end": "Use this image as the end frame.",
+  "tip.c.use_as_kf": "Add this image as an extra keyframe.",
+  "c.confirm_title": "Replace existing frame?",
+  "c.replace": "Replace",
+  "c.confirm_replace_start": "A start frame is already set. Replace it with this image?",
+  "c.confirm_replace_end": "An end frame is already set. Replace it with this image?",
+  "c.copied_to_start": "Copied to start frame",
+  "c.copied_to_end": "Copied to end frame",
+  "c.copied_to_kf": "Added as keyframe"
 }

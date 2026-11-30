@@ -129,6 +129,7 @@ const Tester = (() => {
       catch (err) { toast(err.message, true); }
     };
     T("bCsv").onclick = () => location = "/api/tester/export.csv"; T("bJson").onclick = () => location = "/api/tester/export.json";
+    window.addEventListener("vs:lang", () => { plan(); render(); });
     tick();
   }
   return { init, redraw, activate: () => { active = true; clearTimeout(timer); tick(); }, deactivate: () => { active = false; } };

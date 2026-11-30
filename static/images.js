@@ -840,6 +840,7 @@ const Images = (() => {
     if ($("img_te_layers")) $("img_te_layers").value = d.text_encoder_out_layers || "9, 18, 27";
     if (Array.isArray(d.refIds)) refIds = d.refIds;
     if (Array.isArray(d.fsSourceIds)) fsSourceIds = d.fsSourceIds;
+    window.addEventListener("vs:lang", () => { renderCategories(); renderRefs(); renderGallery(); renderFsStatus(); renderAdvChips(); });
     renderModels();
     if (d.model && [...$("img_model").options].some(o => o.value === d.model && !o.disabled)) { $("img_model").value = d.model; updateModelHint(); }
     if (d.lora1 && $("img_lora1") && [...$("img_lora1").options].some(o => o.value === d.lora1)) $("img_lora1").value = d.lora1;

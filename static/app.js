@@ -390,6 +390,7 @@ const App = (() => {
     try { prefs = await get("/api/prefs"); } catch (e) { }
     const sel = $("lang"); sel.innerHTML = I18N.langs().map(l => `<option value="${l.code}">${esc(l.name)}</option>`).join(""); sel.value = I18N.lang();
     sel.onchange = () => I18N.set(sel.value);
+    window.addEventListener("vs:lang", () => { renderStatus(); renderLib(); refreshPinnedKeys(); });
     document.querySelectorAll(".navi").forEach(b => b.onclick = () => setTab(b.dataset.tab));
     document.querySelectorAll("#libchips .chip").forEach(c => c.onclick = () => {
       libFilter = c.dataset.f; document.querySelectorAll("#libchips .chip").forEach(x => x.classList.toggle("on", x === c)); renderLib();
@@ -425,6 +426,29 @@ const App = (() => {
     window.addEventListener("resize", () => (tab === "tester" ? Tester.redraw() : Create.redraw()));
   }
 
+  function confirmDialog(msg, title, okText) {
+    return new Promise(resolve => {
+      const m = $("m_confirm"), yes = $("m_conf_yes"), no = $("m_conf_no");
+      $("m_conf_title").textContent = title || t("c.confirm_title");
+      $("m_conf_msg").textContent = msg;
+      yes.textContent = okText || t("c.replace");
+      m.hidden = false;
+      const done = val => {
+        m.hidden = true;
+        yes.onclick = null; no.onclick = null;
+        mo.disconnect(); document.removeEventListener("keydown", onKey);
+        resolve(val);
+      };
+      const onKey = e => { if (e.key === "Escape") done(false); };
+      const mo = new MutationObserver(() => { if (m.hidden) done(false); });
+      mo.observe(m, { attributes: true, attributeFilter: ["hidden"] });
+      document.addEventListener("keydown", onKey);
+      yes.onclick = () => done(true);
+      no.onclick = () => done(false);
+      yes.focus();
+    });
+  }
+
   return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, MODE, css, setTab, reloadLib: loadLib,
-    sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys };
+    sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog };
 })();

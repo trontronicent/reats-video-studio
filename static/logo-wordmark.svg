@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360">
+  <defs>
+    <linearGradient id="rvs-wm-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="50%" stop-color="#F97316" />
+      <stop offset="100%" stop-color="#EF4444" />
+    </linearGradient>
+
+    <linearGradient id="rvs-text-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="55%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#F87171" />
+    </linearGradient>
+
+    <linearGradient id="rvs-wm-back" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#EF4444" stop-opacity="0.16" />
+    </linearGradient>
+
+    <radialGradient id="rvs-wm-glow" cx="50%" cy="50%" r="48%">
+      <stop offset="0%" stop-color="#F97316" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#0A0E17" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="rvs-wm-play" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="50%" stop-color="#FB923C" />
+      <stop offset="100%" stop-color="#F97316" />
+    </linearGradient>
+  </defs>
+
+  <rect x="8" y="8" width="1184" height="344" rx="44" fill="#0A0E17" stroke="#1E293B" stroke-width="3" />
+
+  <g transform="translate(56, 48) scale(0.515)">
+    <rect x="24" y="24" width="464" height="464" rx="112" fill="#0A0E17" />
+    <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#rvs-wm-glow)" />
+    <rect x="24" y="24" width="464" height="464" rx="112" fill="none" stroke="url(#rvs-wm-grad)" stroke-width="10" />
+
+    <g transform="rotate(-7 256 256)">
+      <rect x="104" y="136" width="286" height="214" rx="26" fill="#131926" fill-opacity="0.85" stroke="url(#rvs-wm-back)" stroke-width="5" />
+    </g>
+
+    <rect x="114" y="148" width="286" height="216" rx="26" fill="#0E1420" stroke="url(#rvs-wm-grad)" stroke-width="6" />
+
+    <circle cx="144" cy="176" r="6" fill="#FBBF24" />
+    <rect x="164" y="171" width="76" height="10" rx="5" fill="#334155" />
+    <rect x="336" y="171" width="36" height="10" rx="5" fill="#EF4444" fill-opacity="0.85" />
+
+    <path d="M 226 206 C 226 198, 235 193, 242 197 L 306 235 C 313 239, 313 249, 306 253 L 242 291 C 235 295, 226 290, 226 282 Z" fill="url(#rvs-wm-play)" />
+
+    <rect x="193" y="324" width="11" height="20" rx="5.5" fill="#FBBF24" />
+    <rect x="216" y="314" width="11" height="30" rx="5.5" fill="#F59E0B" />
+    <rect x="239" y="308" width="11" height="36" rx="5.5" fill="#F97316" />
+    <rect x="262" y="314" width="11" height="30" rx="5.5" fill="#EA580C" />
+    <rect x="285" y="320" width="11" height="24" rx="5.5" fill="#EF4444" />
+    <rect x="308" y="326" width="11" height="18" rx="5.5" fill="#F43F5E" />
+  </g>
+
+  <path d="M 316 56 Q 316 74 334 74 Q 316 74 316 92 Q 316 74 298 74 Q 316 74 316 56 Z" fill="#FBBF24" />
+
+  <text x="392" y="164" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="68" font-weight="800" letter-spacing="-1.5">
+    <tspan fill="#FFFFFF">Reat's </tspan>
+    <tspan fill="url(#rvs-text-grad)">Video Studio</tspan>
+  </text>
+
+  <line x1="392" y1="202" x2="1120" y2="202" stroke="#1E293B" stroke-width="2" />
+
+  <text x="392" y="246" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="22" font-weight="600" letter-spacing="6.5" fill="#94A3B8">
+    IMAGE GEN · VIDEO GEN · UPSCALING
+  </text>
+</svg>

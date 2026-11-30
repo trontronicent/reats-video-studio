@@ -22,7 +22,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* ---- top bar */
 .top{height:52px;display:flex;align-items:center;gap:18px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--bg2)}
-.logo{display:flex;align-items:baseline;gap:7px;font-family:var(--serif);font-size:22px;letter-spacing:.2px;white-space:nowrap}
+.logo{display:flex;align-items:center;gap:8px;font-family:var(--serif);font-size:22px;letter-spacing:.2px;white-space:nowrap}
+.logo-icon{width:28px;height:28px;flex:none;display:block}
 .logo i{font-style:italic;color:var(--acc)}
 .beta{font:600 9px var(--mono);letter-spacing:.08em;background:var(--acc);color:var(--acc-ink);padding:1px 5px;border-radius:3px;align-self:flex-start;margin-top:6px;transform:rotate(-6deg)}
 .search{flex:1;max-width:520px;position:relative}
@@ -60,6 +61,9 @@ body.resizing{cursor:col-resize;user-select:none}body.resizing video{pointer-eve
 .rz.col:not(.r){left:0}.rz.col.r{right:0}
 .rz.col.r .rzb{left:-6px}.rz.col:not(.r) .rzb{left:0}
 .lc .side{border-right:0}
+.side-foot{padding:8px 14px;border-top:1px solid var(--line);font:11px var(--mono);color:var(--dim);text-align:center;flex:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.side-foot b{color:var(--mut);font-weight:600}
+.side-foot .heart{color:var(--acc)}
 .lbl{font:600 10.5px var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
 .nav{padding:14px 12px 8px}.nav .lbl{padding:0 6px 8px}
 .navi{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:0;border-radius:7px;padding:8px 10px;cursor:pointer;color:var(--text)}
@@ -157,7 +161,10 @@ canvas.ch{width:100%;height:110px;display:block;margin-top:6px}
 /* detail (library item) */
 .dhead{display:flex;gap:18px;align-items:flex-start;margin-bottom:14px}
 .player{flex:none;width:min(560px,56%);background:#000;border-radius:var(--r);border:1px solid var(--line);overflow:hidden}
+.vstage{position:relative;background:#000}
 .player video{display:block;width:100%;max-height:60vh;background:#000}
+.player video.vstandby{position:absolute;inset:0;width:100%;height:100%;opacity:0;pointer-events:none;z-index:0}
+.player video.active{position:relative;z-index:2;opacity:1;pointer-events:auto}
 .crumb{font:11px var(--mono);letter-spacing:.1em;color:var(--dim);text-transform:uppercase}
 h2.title{font-family:var(--serif);font-size:clamp(22px,2.3vw,32px);line-height:1.25;padding-bottom:2px;margin:4px 0 10px;font-weight:600;overflow-wrap:anywhere;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}

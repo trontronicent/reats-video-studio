@@ -12,7 +12,7 @@ const Create = (() => {
     ["sampler", "c_sampler", "s"], ["cfg", "c_cfg", "n"], ["sigmas", "c_sigmas", "s"],
     ["upscale", "c_upscale", "b"], ["up_sigmas", "c_up_sigmas", "s"], ["up_strength", "c_up_strength", "n"], ["upscale_model", "c_upscale_model", "s"],
     ["img_compression", "c_img_compression", "n"], ["strength_start", "c_strength_start", "n"], ["strength_end", "c_strength_end", "n"],
-    ["audio_start", "c_aud_start", "n"], ["audio_strength", "c_aud_strength", "n"], ["audio_match_dur", "c_aud_match_tg", "b"],
+    ["audio_start", "c_aud_start", "n"], ["audio_end", "c_aud_end", "n"], ["audio_strength", "c_aud_strength", "n"], ["audio_match_dur", "c_aud_match_tg", "b"],
     ["tile_size", "c_tile_size", "n"], ["overlap", "c_overlap", "n"], ["temporal_size", "c_temporal_size", "n"], ["temporal_overlap", "c_temporal_overlap", "n"],
     ["checkpoint", "c_checkpoint", "s"], ["text_encoder", "c_text_encoder", "s"], ["te_device", "c_te_device", "s"],
     ["lora1", "c_lora1", "s"], ["lora1_strength", "c_lora1_strength", "n"], ["lora2", "c_lora2", "s"], ["lora2_strength", "c_lora2_strength", "n"],
@@ -63,7 +63,7 @@ const Create = (() => {
     if ("audio_file" in o) {
       const af = o.audio_file || "";
       if (af) {
-        try { const info = await post("/api/audio/info", { file: af }); setAudio(af, info); if (o.audio_bpm > 0) aud.bpm = +o.audio_bpm; }
+        try { const info = await post("/api/audio/info", { file: af }); setAudio(af, info); if (o.audio_bpm > 0) aud.bpm = +o.audio_bpm; if (o.audio_end > (parseFloat($("c_aud_start").value) || 0)) syncAudioInputs(parseFloat($("c_aud_start").value) || 0, +o.audio_end); }
         catch (e) { setAudio("", null); toast(t("err.audio_missing", { name: af }), true); }
       } else setAudio("", null);
     }
@@ -130,6 +130,7 @@ const Create = (() => {
     $("c_blk_audio").hidden = m !== "a2v";
     $("c_blk_start").hidden = m === "t2v" || m === "cont";
     $("c_blk_end").hidden = m !== "flf" && m !== "a2v";
+    if ($("c_to_end_start")) $("c_to_end_start").hidden = m !== "flf" && m !== "a2v";
     $("c_blk_kf").hidden = false;
     $("c_blk_cont").hidden = m !== "cont";
     const lbl = $("c_lbl_start");
@@ -139,6 +140,7 @@ const Create = (() => {
     $("c_audio").disabled = m === "a2v";
     if (m === "flf" || m === "cont" || (m === "a2v" && imgs.end.file)) $("c_upscale").checked = false;
     $("c_upscale").disabled = m === "flf" || m === "cont" || kfs.length > 0 || (m === "a2v" && !!imgs.end.file);
+    renderKf();
     if (!silent) { persist(); scheduleCheck(); }
   }
   function setLenMode(m, silent) {
@@ -533,22 +535,44 @@ const Create = (() => {
     }
     return guess;
   }
+  async function copyFrameTo(targetKind, src) {
+    if (!src || !src.file) return;
+    if (targetKind === "kf") {
+      if (kfs.length >= (O.max_keyframes || 12)) return;
+      kfs.push({ image: src.file, w: src.w, h: src.h, sec: nextKfSec(), strength: 0.7, fit: { ...Fit.defaults(), ...(src.fit || {}) } });
+      renderKf(); persist(); scheduleCheck();
+      toast(t("c.copied_to_kf"));
+      return;
+    }
+    if (imgs[targetKind].file) {
+      const ok = await App.confirm(t(targetKind === "start" ? "c.confirm_replace_start" : "c.confirm_replace_end"));
+      if (!ok) return;
+    }
+    setImg(targetKind, src.file, { w: src.w, h: src.h }, src.fit);
+    if (targetKind === "end" && mode === "a2v") setMode("a2v", true);
+    persist(); scheduleCheck();
+    toast(t(targetKind === "start" ? "c.copied_to_start" : "c.copied_to_end"));
+  }
   function renderKf() {
     const maxKf = O.max_keyframes || 12;
+    const canStart = mode !== "t2v" && mode !== "cont";
+    const canEnd = mode === "flf" || mode === "a2v";
     $("c_kf_count").textContent = kfs.length ? `${kfs.length} / ${maxKf}` : "";
     $("c_kf_add").disabled = kfs.length >= maxKf;
     $("c_upscale").disabled = mode === "flf" || mode === "cont" || kfs.length > 0 || (mode === "a2v" && !!imgs.end.file);
     if (kfs.length) $("c_upscale").checked = false;
     $("c_kf_list").innerHTML = kfs.map((k, i) => `<div class="kfrow" data-i="${i}"><div class="pv" style="background-image:url(${imgUrl(k.image)})"></div>
-      <div><label class="f">${t("kf.at")}${I18N.qm("kf.at")}</label><input type="number" class="kf_sec" min="0" step="0.01" value="${k.sec}"></div>
+      <div><label class="f" title="${esc(t("tip.kf.at"))}">${t("kf.at")}</label><input type="number" class="kf_sec" min="0" step="0.01" value="${k.sec}" title="${esc(t("tip.kf.at"))}"></div>
       <div><label class="f">${t("c.strength")}</label><input type="number" class="kf_str" min="0" max="1" step="0.05" value="${k.strength}"></div>
-      <div class="kfb"><button class="btn sm kf_fit">${t("fit.adjust")}</button><button class="btn sm ghost kf_del">✕</button></div>
+      <div class="kfb"><button class="btn sm kf_fit">${t("fit.adjust")}</button>${canStart ? `<button type="button" class="btn sm ghost kf_to_start">${t("c.use_as_start")}</button>` : ""}${canEnd ? `<button type="button" class="btn sm ghost kf_to_end">${t("c.use_as_end")}</button>` : ""}<button class="btn sm ghost kf_del">✕</button></div>
       <div class="kv kfsum">F ${kfFrameIdx(k.sec)} · ${esc(Fit.summary(k.fit, k.w, k.h, target().W, target().H))}</div></div>`).join("");
     $("c_kf_list").querySelectorAll(".kfrow").forEach(row => {
       const i = +row.dataset.i;
       row.querySelector(".kf_sec").oninput = e => { kfs[i].sec = Math.max(0, parseFloat(e.target.value) || 0); row.querySelector(".kfsum").textContent = `F ${kfFrameIdx(kfs[i].sec)} · ${Fit.summary(kfs[i].fit, kfs[i].w, kfs[i].h, target().W, target().H)}`; persist(); scheduleCheck(); };
       row.querySelector(".kf_str").oninput = e => { kfs[i].strength = Math.max(0, Math.min(1, parseFloat(e.target.value) || 0)); persist(); };
       row.querySelector(".kf_fit").onclick = () => openFit("kf", i);
+      if (row.querySelector(".kf_to_start")) row.querySelector(".kf_to_start").onclick = () => copyFrameTo("start", { file: kfs[i].image, w: kfs[i].w, h: kfs[i].h, fit: kfs[i].fit });
+      if (row.querySelector(".kf_to_end")) row.querySelector(".kf_to_end").onclick = () => copyFrameTo("end", { file: kfs[i].image, w: kfs[i].w, h: kfs[i].h, fit: kfs[i].fit });
       row.querySelector(".kf_del").onclick = () => { kfs.splice(i, 1); renderKf(); persist(); scheduleCheck(); };
     });
   }
@@ -788,6 +812,155 @@ const Create = (() => {
       + (ch.children.length > 4 ? ` · ${t("chain.more", { n: ch.children.length - 4 })}` : "");
     return `<div class="chain"><span class="lbl">${t("chain.title")}</span> ${parts.join(" › ")}${next ? ` › ${next}` : ""}</div>`;
   }
+  let vidPingRaf = 0, vidCtx = null, vidAud = { src: null, gain: null, buf: null, startTime: 0, seq: 0 };
+  const vidBufCache = new Map();
+  function stopVidMasterAudio() {
+    vidAud.seq++;
+    if (vidAud.src) { try { vidAud.src.stop(); vidAud.src.disconnect(); } catch { } vidAud.src = null; }
+  }
+  function stopVidPingPong() {
+    if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; }
+    stopVidMasterAudio();
+  }
+  function setupPingPongPlayer(box, initLoop, url, it) {
+    const videos = [...box.querySelectorAll(".vstage video")];
+    if (videos.length < 2) return videos[0];
+    let [act, stb] = videos, loopOn = !!initLoop, swapping = false, primed = false, masterActive = false;
+    const hasAudio = !!(it && it.audio);
+    const au = it && it.inputs && it.inputs.audio;
+    const syncAudioState = () => {
+      if (loopOn) {
+        stb.volume = act.volume;
+        stb.muted = masterActive ? true : act.muted;
+      }
+      if (vidAud.gain) vidAud.gain.gain.value = act.volume;
+    };
+    const primeStandby = () => {
+      if (primed || !stb.isConnected) return;
+      primed = true;
+      stb.muted = true;
+      const p = stb.play();
+      if (p && p.then) p.then(() => { if (!swapping && stb !== act) { stb.pause(); try { stb.currentTime = 0; } catch { } } }).catch(() => { primed = false; });
+    };
+    const loadAudioBuffer = async () => {
+      const cacheKey = (au && au.file) ? `aud:${au.file}:${au.start}:${it.sec}` : `vid:${url}`;
+      if (vidBufCache.has(cacheKey)) return vidBufCache.get(cacheKey);
+      if (!vidCtx) vidCtx = new (window.AudioContext || window.webkitAudioContext)();
+      let buf = null;
+      if (au && au.file) {
+        try {
+          const ab = await (await fetch("/aud/" + encodeURIComponent(au.file))).arrayBuffer();
+          const full = await vidCtx.decodeAudioData(ab);
+          const sr = full.sampleRate, s0 = Math.max(0, Math.round((+au.start || 0) * sr));
+          const dur = Math.min(full.duration - s0 / sr, Math.max(0.2, +(it.sec || au.duration || 5)));
+          const len = Math.max(1, Math.round(dur * sr));
+          buf = vidCtx.createBuffer(full.numberOfChannels, len, sr);
+          const fade = Math.min(Math.round(0.003 * sr), Math.floor(len / 4));
+          for (let ch = 0; ch < full.numberOfChannels; ch++) {
+            const dst = buf.getChannelData(ch), srcData = full.getChannelData(ch).subarray(s0, s0 + len);
+            dst.set(srcData);
+            for (let k = 0; k < fade; k++) { const g = k / fade; dst[k] *= g; dst[len - 1 - k] *= g; }
+          }
+        } catch { buf = null; }
+      }
+      if (!buf) {
+        const ab = await (await fetch(url)).arrayBuffer();
+        buf = await vidCtx.decodeAudioData(ab);
+        const fade = Math.min(Math.round(0.004 * buf.sampleRate), Math.floor(buf.length / 4));
+        for (let ch = 0; ch < buf.numberOfChannels; ch++) {
+          const d = buf.getChannelData(ch);
+          for (let k = 0; k < fade; k++) { const g = k / fade; d[k] *= g; d[d.length - 1 - k] *= g; }
+        }
+      }
+      if (vidBufCache.size > 6) vidBufCache.clear();
+      vidBufCache.set(cacheKey, buf);
+      return buf;
+    };
+    const startMasterAudio = async (offsetSec) => {
+      if (!hasAudio || !loopOn || act.paused || !act.isConnected) return;
+      const seq = ++vidAud.seq;
+      try {
+        const buf = await loadAudioBuffer();
+        if (seq !== vidAud.seq || !loopOn || act.paused || !act.isConnected || !buf.duration) return;
+        if (vidCtx.state === "suspended") await vidCtx.resume();
+        if (!vidAud.gain) { vidAud.gain = vidCtx.createGain(); vidAud.gain.connect(vidCtx.destination); }
+        vidAud.gain.gain.value = act.volume;
+        if (vidAud.src) { try { vidAud.src.stop(); vidAud.src.disconnect(); } catch { } }
+        masterActive = true;
+        act.muted = true; stb.muted = true;
+        const off = ((offsetSec ?? act.currentTime) % buf.duration + buf.duration) % buf.duration;
+        const src = vidCtx.createBufferSource();
+        src.buffer = buf; src.loop = true; src.loopStart = 0; src.loopEnd = buf.duration;
+        src.connect(vidAud.gain);
+        src.start(0, off);
+        vidAud.src = src; vidAud.buf = buf; vidAud.startTime = vidCtx.currentTime - off;
+      } catch { masterActive = false; }
+    };
+    const disableMasterAudio = () => {
+      stopVidMasterAudio();
+      if (masterActive) { masterActive = false; act.muted = false; stb.muted = false; }
+    };
+    const swap = () => {
+      if (swapping || !loopOn || !act.isConnected) return;
+      swapping = true;
+      syncAudioState();
+      if (stb.readyState < 2) {
+        act.currentTime = 0;
+        act.play().catch(() => { });
+        swapping = false;
+        return;
+      }
+      const prev = act, next = stb;
+      const p = next.play();
+      const finish = () => {
+        next.classList.remove("vstandby"); next.classList.add("active");
+        prev.classList.remove("active"); prev.classList.add("vstandby");
+        prev.pause();
+        try { prev.currentTime = 0; } catch { }
+        act = next; stb = prev;
+        swapping = false;
+        tick();
+      };
+      if (p && p.then) p.then(finish).catch(() => { swapping = false; prev.currentTime = 0; prev.play().catch(() => { }); });
+      else finish();
+    };
+    const tick = () => {
+      if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; }
+      if (!loopOn || act.paused || !act.isConnected) return;
+      if (act.duration > 0.2 && act.currentTime >= act.duration - 0.04) { swap(); return; }
+      if (masterActive && vidAud.buf && vidCtx && act.duration > 0.2 && act.currentTime > 0.15 && act.currentTime < act.duration - 0.15) {
+        const audioPos = (vidCtx.currentTime - vidAud.startTime) % vidAud.buf.duration;
+        const diff = audioPos - act.currentTime;
+        if (Math.abs(diff) > 0.06 && Math.abs(diff) < act.duration - 0.2) {
+          try { act.currentTime = Math.min(act.duration - 0.05, Math.max(0, audioPos)); } catch { }
+        }
+      }
+      vidPingRaf = requestAnimationFrame(tick);
+    };
+    videos.forEach(v => {
+      v.loop = false;
+      v.addEventListener("play", () => {
+        if (v !== act || !loopOn) return;
+        primeStandby();
+        tick();
+        if (hasAudio && !vidAud.src) startMasterAudio(v.currentTime);
+      });
+      v.addEventListener("pause", () => { if (v === act && !swapping) { if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; } stopVidMasterAudio(); } });
+      v.addEventListener("ended", () => { if (v === act && loopOn) swap(); });
+      v.addEventListener("seeked", () => { if (v === act && loopOn && !act.paused && hasAudio) startMasterAudio(act.currentTime); });
+      v.addEventListener("volumechange", () => { if (v === act) syncAudioState(); });
+    });
+    return {
+      get active() { return act; },
+      setLoop(on) {
+        loopOn = !!on;
+        if (loopOn && !act.paused) { primeStandby(); tick(); if (hasAudio) startMasterAudio(act.currentTime); }
+        else if (!loopOn) { if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; } disableMasterAudio(); }
+      },
+      play() { return act.play(); },
+    };
+  }
+
   function renderDetail() {
     const lib = App.getLib(), it = lib.find(i => i.id === selId), box = $("detail"), play = autoplay; autoplay = false;
     // Only rebuild when the data changed: rebuilding every poll would recreate <video> and restart playback.
@@ -795,6 +968,8 @@ const Create = (() => {
     const ch = it ? App.chain(it.id) : null;
     const sig = it ? JSON.stringify({ ...it, rating: 0, chain: [ch.parts.map(p => p.id), ch.children.map(c => c.id)] }) : (lib.length ? "pick" : "empty");
     if (sig === detailSig) { renderRate(); return; } detailSig = sig;
+    stopVidPingPong();
+    box.querySelectorAll("video").forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); });
     if (!it) {
       box.innerHTML = lib.length ? `<div class="empty">${t("detail.pick")}</div>`
         : `<div class="card"><div class="lbl">${t("detail.welcome")}</div><p style="margin:0 0 8px">${t("detail.welcome_1")}</p><p class="hint" style="margin:0">${t("detail.welcome_2")}</p></div>`;
@@ -813,7 +988,7 @@ const Create = (() => {
           <div><div class="cmph"><b>${t("detail.user_prompt")}</b><small>${t("enh.words", { n: words(user) })}</small><button class="btn sm ghost" id="d_cp_user">${t("common.copy")}</button></div><div class="ptext">${esc(user)}</div></div>
           <div><div class="cmph"><b>${t("detail.gemma_prompt")}</b><small>${t("enh.words", { n: words(opt) })}${words(opt) > 200 ? " · " + t("enh.too_long") : ""}</small><button class="btn sm ghost" id="d_cp_opt">${t("common.copy")}</button></div><div class="ptext" id="d_opt">${markAdded(user, opt)}</div></div>
         </div>
-        <div class="acts" style="margin-top:12px"><label class="tg slim"><input type="checkbox" id="d_hl"><span class="sw"></span><span class="t">${t("detail.highlight")}</span>${I18N.qm("detail.highlight")}</label>
+        <div class="acts" style="margin-top:12px"><label class="tg slim" title="${esc(t("tip.detail.highlight"))}"><input type="checkbox" id="d_hl"><span class="sw"></span><span class="t">${t("detail.highlight")}</span></label>
           <button class="btn sm" id="d_useopt" title="${esc(t("tip.detail.use_opt"))}">${t("detail.use_opt")}</button><button class="btn sm" id="d_reroll" title="${esc(t("tip.detail.reroll"))}">${t("detail.reroll")}</button></div>
         ${isRefusal(opt) ? `<div class="hint warn">${t("enh.refusal")}</div>` : ""}
         <div class="hint">${t("detail.cmp_hint", { s: it.enh_seed ?? it.seed })}</div></details>`
@@ -858,8 +1033,8 @@ const Create = (() => {
     const bpmTxt = abpm > 0 ? (abpm % 1 === 0 ? String(abpm) : fmt(abpm, 1)) : "";
     box.innerHTML = `
     <div class="dhead">
-      <div class="player ${App.orient(it.w, it.h)}"><video controls playsinline ${App.prefs().loop ? "loop" : ""} src="${url}"></video>
-        <div class="pbar"><label class="tg slim"><input type="checkbox" id="d_loop" ${App.prefs().loop ? "checked" : ""}><span class="sw"></span><span class="t">${t("detail.repeat")}</span>${I18N.qm("detail.repeat")}</label>
+      <div class="player ${App.orient(it.w, it.h)}"><div class="vstage"><video class="active" controls playsinline preload="auto" src="${url}"></video><video class="vstandby" controls playsinline preload="auto" src="${url}"></video></div>
+        <div class="pbar"><label class="tg slim" title="${esc(t("tip.detail.repeat"))}"><input type="checkbox" id="d_loop" ${App.prefs().loop ? "checked" : ""}><span class="sw"></span><span class="t">${t("detail.repeat")}</span></label>
           <span class="grow"></span><button class="btn sm" id="d_fr_start" title="${esc(t("tip.frame.to_start"))}">${t("frame.to_start")}</button><button class="btn sm ghost" id="d_fr_end" title="${esc(t("tip.frame.to_end"))}">${t("frame.to_end")}</button><button class="btn sm ghost" id="d_fr_lib" title="${esc(t("frame.to_lib_tip"))}">${t("frame.to_lib")}</button></div></div>
       <div style="min-width:0">
         <div class="crumb">${t("detail.crumb")} / ${esc(it.id)}</div><div class="title-row"><h2 class="title" id="d_title" title="${esc(it.title || "")}">${esc(it.title) || t("lib.untitled")}</h2><button type="button" class="btn sm ghost" id="d_rename" title="${esc(t("detail.rename"))}">✎</button></div>
@@ -961,10 +1136,10 @@ const Create = (() => {
         toast(t("img.saved"));
       } catch (e) { toast(e.message, true); }
     };
-    const v = box.querySelector("video");
+    const player = setupPingPongPlayer(box, !!App.prefs().loop, url, it);
     renderRate();
-    if (play) v.play().catch(() => { });
-    $("d_loop").onchange = e => { v.loop = e.target.checked; App.setPref("loop", e.target.checked); };
+    if (play && player) player.play().catch(() => { });
+    $("d_loop").onchange = e => { if (player) player.setLoop(e.target.checked); App.setPref("loop", e.target.checked); };
     box.querySelectorAll("[data-go]").forEach(a => a.onclick = e => { e.preventDefault(); App.select(a.dataset.go, true); });
     if (!it.ffprobe) {
       fetch("/api/library/probe?id=" + encodeURIComponent(it.id)).then(r => r.json()).then(d => {
@@ -1069,7 +1244,7 @@ const Create = (() => {
     return order.slice(0, lim).map(o => o.i.id);
   }
   async function frameToLib() {
-    const v = $("detail").querySelector("video"); if (!v || !v.videoWidth) return;
+    const v = $("detail").querySelector("video.active") || $("detail").querySelector("video"); if (!v || !v.videoWidth) return;
     v.pause();
     const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
     const data = c.toDataURL("image/png"), at = v.currentTime;
@@ -1081,7 +1256,7 @@ const Create = (() => {
   }
   /* ------------------------------------------------ current frame of the player -> start / end image */
   async function frameTo(kind) {
-    const v = $("detail").querySelector("video"); if (!v || !v.videoWidth) return;
+    const v = $("detail").querySelector("video.active") || $("detail").querySelector("video"); if (!v || !v.videoWidth) return;
     v.pause();
     const c = document.createElement("canvas"); c.width = v.videoWidth; c.height = v.videoHeight; c.getContext("2d").drawImage(v, 0, 0);
     const blob = await new Promise(r => c.toBlob(r, "image/png")), at = v.currentTime;
@@ -1111,7 +1286,7 @@ const Create = (() => {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); return; }
     const tg = e.target, typing = tg.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName);
     if (typing || e.ctrlKey || e.metaKey || e.altKey || !selId) return;
-    const v = $("detail").querySelector("video");
+    const v = $("detail").querySelector("video.active") || $("detail").querySelector("video");
     const act = {
       ArrowLeft: () => step("stack", -1), ArrowRight: () => step("stack", 1), ArrowUp: () => step("all", -1), ArrowDown: () => step("all", 1),
       "1": () => rateToggle(1), "0": () => rateToggle(-1), x: () => rateToggle(-1),
@@ -1258,6 +1433,10 @@ const Create = (() => {
       drop.ondrop = e => { e.preventDefault(); drop.classList.remove("dragover"); pickImage(kind, e.dataTransfer.files[0]); };
       $("c_fitbtn_" + kind).onclick = () => openFit(kind);
       if ($("c_clr_" + kind)) $("c_clr_" + kind).onclick = () => { setImg(kind, "", null, Fit.defaults()); persist(); scheduleCheck(); };
+    if ($("c_to_end_start")) $("c_to_end_start").onclick = () => copyFrameTo("end", imgs.start);
+    if ($("c_to_kf_start")) $("c_to_kf_start").onclick = () => copyFrameTo("kf", imgs.start);
+    if ($("c_to_start_end")) $("c_to_start_end").onclick = () => copyFrameTo("start", imgs.end);
+    if ($("c_to_kf_end")) $("c_to_kf_end").onclick = () => copyFrameTo("kf", imgs.end);
       $("c_paste_" + kind).onclick = () => pasteButton(kind);
       if ($("c_lib_" + kind)) $("c_lib_" + kind).onclick = () => Images.openPicker({
         title: t("img.picker_title"),
@@ -1414,6 +1593,10 @@ const Create = (() => {
     };
     const endWaveDrag = () => { if (wDrag) { wDrag = null; waveCv.classList.remove("dragging"); persist(); scheduleCheck(); } };
     waveCv.onpointerup = endWaveDrag; waveCv.onpointercancel = endWaveDrag;
+    window.addEventListener("vs:lang", () => {
+      syncDerived(); renderKf(); renderLoops(); drawAudioWave();
+      if (selId) { detailSig = ""; const it = App.lib().find(x => x.id === selId); if (it) renderDetail(it); }
+    });
     const kfBlk = $("c_blk_kf");
     kfBlk.onmouseenter = () => { hoverKind = "kf"; }; kfBlk.onmouseleave = () => { hoverKind = null; };
     kfBlk.ondragenter = e => { e.preventDefault(); kfBlk.classList.add("dragover"); };
