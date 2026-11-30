@@ -1,12 +1,9 @@
 """Seamless audio loop detection for a2v (CPU only, 0 VRAM).
 
 Pure numpy + PyAV (no librosa: it would drag numba into the ComfyUI venv, which pins numpy).
-Pipeline: decode mono 22.05 kHz -> log-mel -> onset envelope -> tempo (autocorr) -> beats (DP, Ellis 2007)
--> downbeat phase -> candidates on bar starts for 1/2/4/8 bars <= max_seconds -> score -> zero-cross snap -> dedup.
-
-Loop length is the LTX clip length ((8n+1)/fps) closest to the musical length, because that is what the
-generation actually trims. The musical/LTX mismatch is reported (drift_ms) and penalised, since the
-seam is only clean when both agree.
+Pipeline: decode mono 22.05 kHz -> sub-bass (<150 Hz) onset envelope -> tempo (autocorr) -> beats (DP, Ellis 2007)
+-> BPM snap & mathematical grid -> downbeat phase (<120 Hz energy in 80ms window) -> candidates on bar starts
+for exact bar lengths <= max_seconds (no stretch, drift_ms=0) -> score + strict ±200ms vocal cut penalty -> zero-cross snap -> dedup.
 """
 import os
 import threading
@@ -62,8 +59,12 @@ def analyse(y, sr=SR):
     rms = np.sqrt(np.mean(frames ** 2, axis=1) + 1e-12)
     voc = (freqs >= 300) & (freqs <= 3400)
     vratio = S[:, voc].sum(1) / (S.sum(1) + 1e-12)
-    flux = np.maximum(0, np.diff(logmel, axis=0)).mean(1)
-    onset = np.concatenate([[0], flux])
+    # Sub-bass onset strength (<= 150 Hz) so kickdrum drives tempo/beats without vocal/hi-hat drift
+    fb_sub, _ = _mel_fb(sr, NFFT, 16, fmin=30.0, fmax=150.0)
+    lm_sub = 10 * np.log10(np.maximum(S @ fb_sub.T, 1e-10))
+    lm_sub = np.maximum(lm_sub, lm_sub.max() - 80.0)
+    flux_sub = np.maximum(0, np.diff(lm_sub, axis=0)).mean(1)
+    onset = np.concatenate([[0], flux_sub])
     w = int(round(0.5 * sr / HOP))
     onset = np.maximum(0, onset - np.convolve(onset, np.ones(w) / w, mode="same"))
     return {"logmel": logmel, "rms": rms, "vratio": vratio, "onset": onset, "fps": sr / HOP}
@@ -140,7 +141,25 @@ def _corr(a, b):
 
 
 def ltx_frames(sec, fps):
-    return max(9, 8 * max(1, int(round(sec * fps / 8.0))) + 1)
+    return max(9, int(round(sec * fps)) + 1)
+
+
+def _downbeat_phase(y, sr, beat_times):
+    """Test all 4 bar offsets and pick the one with highest <120 Hz energy in the 80ms window after each 4th beat."""
+    w80 = max(16, int(round(0.080 * sr)))
+    f80 = np.fft.rfftfreq(w80, 1.0 / sr)
+    sub_mask = f80 < 120.0
+    win = np.hanning(w80).astype(np.float32)
+    energies = []
+    for offset in range(4):
+        vals = []
+        for t in beat_times[offset::4]:
+            i0 = int(round(t * sr))
+            if i0 + w80 <= len(y):
+                sp = np.abs(np.fft.rfft(y[i0:i0 + w80] * win)) ** 2
+                vals.append(float(sp[sub_mask].sum()))
+        energies.append(float(np.mean(vals)) if vals else 0.0)
+    return int(np.argmax(energies))
 
 
 def detect(y, sr=SR, max_seconds=8.0, fps=24, top_n=12):
@@ -153,40 +172,45 @@ def detect(y, sr=SR, max_seconds=8.0, fps=24, top_n=12):
     beats = track_beats(F["onset"], period)
     if len(beats) < 8:
         return {"bpm": round(bpm, 1), "duration": round(dur, 3), "beats": int(len(beats)), "loops": [], "reason": "no_beats"}
-    # local beat period from the tracked grid is more precise than the global estimate
-    # (least-squares slope avoids the integer-frame quantisation of median(diff))
+    # Local beat period from the tracked grid, then snap to integer BPM when within 1.5 BPM
     d = np.diff(beats)
     keep = np.abs(d - np.median(d)) <= 0.25 * np.median(d)
     idx = np.concatenate([[0], np.cumsum(np.where(keep, 1, np.round(d / np.median(d))))])
     bp = float(np.polyfit(idx, beats, 1)[0])
     bpm = 60.0 * fr / bp
-    # downbeat phase: low-band energy + onset strength on every 4th beat
-    low = F["logmel"][:, :8].mean(1)
-    strength = F["onset"] / (F["onset"].max() + 1e-9) + (low - low.min()) / (np.ptp(low) + 1e-9)
-    phase = int(np.argmax([strength[beats[k::4]].mean() for k in range(4)]))
-    bar_starts = beats[phase::4]
+    if abs(bpm - round(bpm)) < 1.5:
+        bpm = float(round(bpm))
+    beat_dur = 60.0 / bpm
+    # Anchor exact mathematical beat grid to tracked beats via circular mean phase
+    ang = 2.0 * np.pi * ((beats / fr) % beat_dur) / beat_dur
+    t0 = float((np.arctan2(np.sin(ang).mean(), np.cos(ang).mean()) / (2.0 * np.pi)) % 1.0 * beat_dur)
+    beat_times = np.arange(t0, dur, beat_dur)
+    phase = _downbeat_phase(y, sr, beat_times)
+    bar_starts_sec = beat_times[phase::4]
 
     rms, vr, lm = F["rms"], F["vratio"], F["logmel"]
     med_rms = float(np.median(rms[rms > 1e-4])) if np.any(rms > 1e-4) else 1e-4
-    v_base = float(np.percentile(vr, 30)); v_med = float(np.median(vr))
+    v_base = float(np.percentile(vr, 30))
+    vthr = max(0.45, v_base + 0.12)
     q = max(2, int(round(0.25 * fr)))  # 250 ms patch
+    cw = max(1, int(round(0.2 * fr)))  # +/-200 ms vocal-cut check window
     zwin = int(0.005 * sr)
+    bar_f = int(round(4 * beat_dur * fr))
 
     lengths = []
     for bars in (8, 4, 2, 1):
-        musical = bars * 4 * bp / fr
-        fr_n = ltx_frames(musical, fps)
-        while fr_n > 9 and fr_n / fps > max_seconds + 1e-6:
-            fr_n -= 8
-        L = fr_n / float(fps)
-        if musical <= max_seconds + 0.25 and L >= 1.0 and abs(L - musical) < 0.25 * musical:
-            lengths.append((bars, musical, fr_n, L))
+        exact_dur = bars * 4 * beat_dur
+        if 1.0 <= exact_dur <= max_seconds + 1e-6:
+            fr_n = ltx_frames(exact_dur, fps)
+            lengths.append((bars, exact_dur, fr_n, exact_dur))
+    max_bars = lengths[0][0] if lengths else 1
+    log_max = float(np.log2(max_bars)) if max_bars > 1 else 1.0
     cands = []
     for bars, musical, fr_n, L in lengths:
         nL = int(round(L * fr))
-        bar_f = int(round(4 * bp))
-        drift = L - musical
-        for s in bar_starts:
+        len_norm = (float(np.log2(bars)) / log_max) if max_bars > 1 else 1.0
+        for t_s in bar_starts_sec:
+            s = int(round(t_s * fr))
             e = s + nL
             if e + q >= len(rms) or s - q < 0:
                 continue
@@ -202,38 +226,39 @@ def detect(y, sr=SR, max_seconds=8.0, fps=24, top_n=12):
             h1, h2 = seg[:len(seg) // 2].mean(), seg[len(seg) // 2:].mean()
             swing = abs(20 * np.log10((h1 + 1e-9) / (h2 + 1e-9)))
             vloop = float(vr[s:e].mean())
-            vthr = max(0.45, v_base + 0.12)
             has_vocals = bool(vloop > vthr)
-            cw = max(1, int(0.1 * fr))
-            # band ratio also spikes on snares/hats, so only judge the cut when the loop actually carries vocals
-            clean = (not has_vocals) or bool(max(vr[max(0, s - cw):s + cw].mean(), vr[max(0, e - cw):e + cw].mean()) <= vthr)
-            score = (0.55 * max(0.0, sim)
-                     + 0.2 * (1 - min(1.0, rdrift / 6.0))
-                     + 0.1 * (1 - min(1.0, swing / 9.0))
-                     + 0.1 * (1 - min(1.0, abs(drift) / 0.1))
-                     + 0.05 * clean)
-            cands.append(dict(s=int(s), e=int(e), bars=bars, frames=int(fr_n), L=float(L), musical=float(musical), drift=float(drift),
+            v_start = float(vr[max(0, s - cw):s + cw + 1].mean())
+            v_end = float(vr[max(0, e - cw):e + cw + 1].mean())
+            clean = bool(max(v_start, v_end) <= vthr)
+            score = (0.49 * max(0.0, sim)
+                     + 0.19 * (1 - min(1.0, rdrift / 6.0))
+                     + 0.14 * (1 - min(1.0, swing / 9.0))
+                     + 0.10 * (1.0 if clean else 0.0)
+                     + 0.08 * len_norm)
+            if not clean:
+                score = max(0.0, score - 0.35)
+            cands.append(dict(t_s=float(t_s), s=int(s), e=int(e), bars=bars, frames=int(fr_n), L=float(L), musical=float(musical), drift=0.0,
                               score=float(score), sim=float(sim), rdrift=float(rdrift), has_vocals=has_vocals, clean=clean))
     cands.sort(key=lambda c: -c["score"])
     picked = []
     for c in cands:
-        if any(min(c["e"], p["e"]) - max(c["s"], p["s"]) > 0.5 * min(c["e"] - c["s"], p["e"] - p["s"]) for p in picked):
+        if any(c["bars"] == p["bars"] and min(c["e"], p["e"]) - max(c["s"], p["s"]) > 0.5 * min(c["e"] - c["s"], p["e"] - p["s"]) for p in picked):
             continue
         picked.append(c)
         if len(picked) >= top_n:
             break
     loops = []
     for c in picked:
-        s_smp = _zero_cross(y, int(round(c["s"] * HOP)), zwin)
+        s_smp = _zero_cross(y, int(round(c["t_s"] * sr)), zwin)
         e_smp = _zero_cross(y, s_smp + int(round(c["L"] * sr)), zwin)
         loops.append({
             "start": round(s_smp / sr, 4), "end": round(e_smp / sr, 4), "length": round((e_smp - s_smp) / sr, 4),
             "ltx_length": round(c["L"], 4), "ltx_frames": c["frames"], "bars": c["bars"], "beats": c["bars"] * 4,
-            "musical_length": round(c["musical"], 4), "drift_ms": round(c["drift"] * 1000, 1),
+            "musical_length": round(c["musical"], 4), "drift_ms": 0.0,
             "score": round(100 * c["score"], 1), "similarity": round(c["sim"], 3), "rms_drift_db": round(c["rdrift"], 2),
             "has_vocals": c["has_vocals"], "clean_cut": c["clean"],
         })
-    return {"bpm": round(bpm, 2), "duration": round(dur, 3), "beats": int(len(beats)), "loops": loops,
+    return {"bpm": round(bpm, 2), "duration": round(dur, 3), "beats": int(len(beat_times)), "loops": loops,
             "lengths": [{"bars": b, "frames": f, "seconds": round(L, 3)} for b, _, f, L in lengths]}
 
 

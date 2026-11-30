@@ -29,8 +29,10 @@ const Create = (() => {
 
   /* ------------------------------------------------ config in/out */
   function cfg() {
-    const c = { mode, length_mode: lenMode, image_start: imgs.start.file, image_end: imgs.end.file, fit_start: imgs.start.fit, fit_end: imgs.end.fit,
-      audio_file: aud.file, keyframes: kfs.map(k => ({ image: k.image, sec: k.sec, strength: k.strength, fit: k.fit })) };
+    const c = {
+      mode, length_mode: lenMode, image_start: imgs.start.file, image_end: imgs.end.file, fit_start: imgs.start.fit, fit_end: imgs.end.fit,
+      audio_file: aud.file, audio_bpm: aud.bpm || 0, keyframes: kfs.map(k => ({ image: k.image, sec: k.sec, strength: k.strength, fit: k.fit }))
+    };
     for (const [k, id, kind] of FS) { const el = $(id); if (!el) continue; c[k] = kind === "b" ? el.checked : kind === "n" ? parseFloat(el.value) : el.value; if (kind === "n" && isNaN(c[k])) c[k] = D[k]; }
     return c;
   }
@@ -61,7 +63,7 @@ const Create = (() => {
     if ("audio_file" in o) {
       const af = o.audio_file || "";
       if (af) {
-        try { const info = await post("/api/audio/info", { file: af }); setAudio(af, info); }
+        try { const info = await post("/api/audio/info", { file: af }); setAudio(af, info); if (o.audio_bpm > 0) aud.bpm = +o.audio_bpm; }
         catch (e) { setAudio("", null); toast(t("err.audio_missing", { name: af }), true); }
       } else setAudio("", null);
     }
@@ -127,7 +129,7 @@ const Create = (() => {
     document.querySelectorAll("#c_mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
     $("c_blk_audio").hidden = m !== "a2v";
     $("c_blk_start").hidden = m === "t2v" || m === "cont";
-    $("c_blk_end").hidden = m !== "flf";
+    $("c_blk_end").hidden = m !== "flf" && m !== "a2v";
     $("c_blk_kf").hidden = false;
     $("c_blk_cont").hidden = m !== "cont";
     const lbl = $("c_lbl_start");
@@ -135,8 +137,8 @@ const Create = (() => {
     $("c_audio_wrap").hidden = m === "a2v";
     $("c_audio_a2v_note").hidden = m !== "a2v";
     $("c_audio").disabled = m === "a2v";
-    if (m === "flf" || m === "cont") $("c_upscale").checked = false;
-    $("c_upscale").disabled = m === "flf" || m === "cont" || kfs.length > 0;
+    if (m === "flf" || m === "cont" || (m === "a2v" && imgs.end.file)) $("c_upscale").checked = false;
+    $("c_upscale").disabled = m === "flf" || m === "cont" || kfs.length > 0 || (m === "a2v" && !!imgs.end.file);
     if (!silent) { persist(); scheduleCheck(); }
   }
   function setLenMode(m, silent) {
@@ -215,7 +217,7 @@ const Create = (() => {
       const buf = await (await fetch("/aud/" + encodeURIComponent(file))).arrayBuffer();
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
       const dec = await ctx.decodeAudioData(buf);
-      await ctx.close().catch(() => {});
+      await ctx.close().catch(() => { });
       const ch = dec.getChannelData(0), bins = 220, step = Math.max(1, Math.floor(ch.length / bins)), out = new Float32Array(bins);
       let mx = 0.001;
       for (let i = 0; i < bins; i++) {
@@ -295,7 +297,7 @@ const Create = (() => {
   function setAudio(file, info) {
     stopLoopPreview();
     audZoom = 1; audViewStart = 0;
-    aud = { file: file || "", name: info?.name || file || "", duration: info?.duration || 0, sample_rate: info?.sample_rate || 0 };
+    aud = { file: file || "", name: info?.name || file || "", duration: info?.duration || 0, sample_rate: info?.sample_rate || 0, bpm: info?.bpm ? +info.bpm : null };
     const pl = $("c_aud_player"), clr = $("c_aud_clr"), meta = $("c_aud_meta"), matchBtn = $("c_aud_match"), wrap = $("c_aud_wave_wrap");
     audLoops = []; renderLoops();
     if ($("c_aud_loops_meta")) $("c_aud_loops_meta").textContent = "";
@@ -303,7 +305,7 @@ const Create = (() => {
     if (file && info) {
       meta.textContent = `${fmt(info.duration, 2)} s · ${Math.round((info.sample_rate || 48000) / 1000)} kHz`;
       pl.src = "/aud/" + encodeURIComponent(file);
-      pl.hidden = false; clr.hidden = false; matchBtn.disabled = false; wrap.hidden = false;
+      pl.hidden = false; clr.hidden = false; matchBtn.disabled = false; if ($("c_aud_set_dur")) $("c_aud_set_dur").disabled = false; wrap.hidden = false;
       $("c_aud_start").max = info.duration; $("c_aud_end").max = info.duration;
       const s = Math.max(0, parseFloat($("c_aud_start").value) || 0);
       $("c_aud_end").value = Math.min(info.duration, s + (parseFloat($("c_seconds").value) || 5)).toFixed(3);
@@ -311,20 +313,27 @@ const Create = (() => {
     } else {
       meta.textContent = ""; audPeaks = null;
       pl.removeAttribute("src"); pl.load();
-      pl.hidden = true; clr.hidden = true; matchBtn.disabled = true; wrap.hidden = true;
+      pl.hidden = true; clr.hidden = true; matchBtn.disabled = true; if ($("c_aud_set_dur")) $("c_aud_set_dur").disabled = true; wrap.hidden = true;
     }
   }
   let audLoops = [];
   function renderLoops() {
     const list = $("c_aud_loops"); if (!list) return;
+    const sortEl = $("c_aud_loop_sort");
+    if (sortEl) sortEl.hidden = !audLoops.length;
+    const sortBy = sortEl ? sortEl.value : "score";
+    const sorted = [...audLoops].sort((a, b) =>
+      sortBy === "length" ? (b.length - a.length || b.score - a.score)
+        : sortBy === "start" ? (a.start - b.start)
+          : (b.score - a.score));
     const { s: cs, len: cl } = audRange();
     list.innerHTML = "";
-    audLoops.forEach((lp, i) => {
+    sorted.forEach((lp) => {
       const b = document.createElement("button");
       b.type = "button"; b.className = "aud-loop";
       if (Math.abs(lp.start - cs) < 0.002 && Math.abs(lp.length - cl) < 0.02) b.classList.add("on");
       const tags = [`${lp.bars} ${t("a2v.bars")}`, `${lp.ltx_frames}f`, `Δ${lp.drift_ms > 0 ? "+" : ""}${Math.round(lp.drift_ms)}ms`,
-        lp.has_vocals ? "🎤" : "", lp.clean_cut ? "✂✓" : "✂⚠"].filter(Boolean).join(" · ");
+      lp.has_vocals ? "🎤" : "", lp.clean_cut ? "✂✓" : "✂⚠"].filter(Boolean).join(" · ");
       b.title = t("a2v.loop_tip", { sim: fmt(lp.similarity, 2), db: fmt(lp.rms_drift_db, 1), m: fmt(lp.musical_length, 3) });
       b.innerHTML = `<span class="sc">${Math.round(lp.score)}</span><span>${tc(lp.start)} – ${tc(lp.end)} · ${fmt(lp.length, 3)} s</span><span class="tags">${tags}</span>`;
       b.onclick = () => {
@@ -341,15 +350,31 @@ const Create = (() => {
     if (!aud.file) return;
     const btn = $("c_aud_detect"), meta = $("c_aud_loops_meta");
     const max = Math.max(1, Math.min(20, parseFloat($("c_aud_loop_max").value) || 8));
+    const topN = Math.max(1, Math.min(50, parseInt($("c_aud_loop_topn")?.value, 10) || 12));
     $("c_aud_loop_max").value = max; localStorage.setItem("vs_loop_max", max);
+    if ($("c_aud_loop_topn")) { $("c_aud_loop_topn").value = topN; localStorage.setItem("vs_loop_topn", topN); }
     btn.disabled = true; meta.textContent = t("a2v.detecting");
     try {
-      const r = await post("/api/audio/extract-loops", { file: aud.file, max_seconds: max, fps: +$("c_fps").value || 24, top_n: 12 });
+      const r = await post("/api/audio/extract-loops", { file: aud.file, max_seconds: max, fps: +$("c_fps").value || 24, top_n: topN });
       audLoops = r.loops || [];
+      if (r.bpm) { aud.bpm = +r.bpm; persist(); }
       meta.textContent = audLoops.length ? t("a2v.loops_found", { n: audLoops.length, bpm: fmt(r.bpm, 1) }) : t("a2v.loops_none", { bpm: fmt(r.bpm || 0, 1) });
       renderLoops();
     } catch (e) { meta.textContent = "⚠ " + e.message; toast(e.message, true); }
     finally { btn.disabled = false; }
+  }
+  function setVideoDurationFromSelection() {
+    if (!aud.file || !aud.duration) return;
+    const s = Math.max(0, parseFloat($("c_aud_start").value) || 0);
+    const e = Math.min(aud.duration, Math.max(s + 0.3, parseFloat($("c_aud_end").value) || (s + 5)));
+    const len = Math.max(0.3, Math.min(20.0, e - s));
+    const fps = +$("c_fps").value || 24;
+    const frames = Math.max(9, 8 * Math.max(1, Math.round(len * fps / 8)) + 1);
+    const sec = Math.min(20.0, Math.max(0.3, Math.round((frames / fps) * 1000) / 1000));
+    $("c_seconds").value = sec; $("c_seconds_r").value = sec;
+    $("c_frames_in").value = frames;
+    syncDerived(); persist(); scheduleCheck();
+    toast(t("a2v.dur_set", { s: fmt(sec, 2), f: frames }));
   }
   function matchAudioDuration() {
     if (!aud.file || !aud.duration) return;
@@ -492,7 +517,7 @@ const Create = (() => {
     const fps = +$("c_fps").value || 24;
     const frames = lenMode === "frames" ? (+$("c_frames_in").value || 121) : (8 * Math.max(1, Math.round((parseFloat($("c_seconds").value) || 5) * fps / 8)) + 1);
     const minIdx = mode === "cont" ? (+$("c_cont_overlap").value || 17) : ((mode === "i2v" || mode === "flf" || (mode === "a2v" && imgs.start.file)) ? 8 : 0);
-    const maxIdx = Math.max(minIdx, frames - (mode === "flf" ? 9 : 1));
+    const maxIdx = Math.max(minIdx, frames - ((mode === "flf" || (mode === "a2v" && imgs.end.file)) ? 9 : 1));
     return Math.max(minIdx, Math.min(maxIdx, 8 * Math.round((sec * fps) / 8)));
   }
   function nextKfSec() {
@@ -502,7 +527,7 @@ const Create = (() => {
     if (!used.has(kfFrameIdx(guess))) return guess;
     const frames = lenMode === "frames" ? (+$("c_frames_in").value || 121) : (8 * Math.max(1, Math.round(dur * fps / 8)) + 1);
     const minIdx = mode === "cont" ? (+$("c_cont_overlap").value || 17) : ((mode === "i2v" || mode === "flf" || (mode === "a2v" && imgs.start.file)) ? 8 : 0);
-    const maxIdx = Math.max(minIdx, frames - (mode === "flf" ? 9 : 1));
+    const maxIdx = Math.max(minIdx, frames - ((mode === "flf" || (mode === "a2v" && imgs.end.file)) ? 9 : 1));
     for (let idx = minIdx; idx <= maxIdx; idx += 8) {
       if (!used.has(idx)) return Math.round((idx / fps) * 100) / 100;
     }
@@ -512,7 +537,7 @@ const Create = (() => {
     const maxKf = O.max_keyframes || 12;
     $("c_kf_count").textContent = kfs.length ? `${kfs.length} / ${maxKf}` : "";
     $("c_kf_add").disabled = kfs.length >= maxKf;
-    $("c_upscale").disabled = mode === "flf" || mode === "cont" || kfs.length > 0;
+    $("c_upscale").disabled = mode === "flf" || mode === "cont" || kfs.length > 0 || (mode === "a2v" && !!imgs.end.file);
     if (kfs.length) $("c_upscale").checked = false;
     $("c_kf_list").innerHTML = kfs.map((k, i) => `<div class="kfrow" data-i="${i}"><div class="pv" style="background-image:url(${imgUrl(k.image)})"></div>
       <div><label class="f">${t("kf.at")}${I18N.qm("kf.at")}</label><input type="number" class="kf_sec" min="0" step="0.01" value="${k.sec}"></div>
@@ -625,7 +650,7 @@ const Create = (() => {
       $("c_width").value = nw; $("c_height").value = nh;
       syncFormatSelects(nw, nh);
     } else if (where === "end") {
-      if (mode !== "flf") setMode("flf");
+      if (mode !== "flf" && mode !== "a2v") setMode("flf");
       setImg("end", file, { w, h }, Fit.defaults());
     } else if (where === "kf") {
       if (kfs.length >= (O.max_keyframes || 12)) return;
@@ -816,19 +841,21 @@ const Create = (() => {
     ] : [[t("detail.ff_format"), "…"]];
     const settingsCard = it.mode === "upscale"
       ? `<details class="card acc" data-card="settings"${cardOpen("settings", false)}><summary class="lbl">${t("detail.up_settings")}</summary>${dl([
-          [t("detail.model"), esc(p.seedvr2_model || "–")],
-          [t("detail.up_target"), `${p.up_target_res || "–"}p → ${it.w}×${it.h}`],
-          [t("detail.up_batch"), `${p.seedvr2_batch ?? 5} · ${t("detail.up_toverlap")}: ${p.seedvr2_temporal_overlap ?? 2}`],
-          [t("detail.up_attn"), esc(p.seedvr2_attention || "sdpa") + (Array.isArray(it.notes) && it.notes.length ? ` (${esc(it.notes.join(", "))})` : "")],
-          [t("detail.up_swap"), String(p.seedvr2_blocks_to_swap ?? 0)],
-          [t("detail.up_tile"), `${p.seedvr2_vae_tile ?? 1024} / ${p.seedvr2_vae_overlap ?? 128}`],
-          [t("detail.up_offload"), esc(p.seedvr2_offload || "cpu")],
-          [t("detail.up_color"), esc(p.seedvr2_color || "lab")],
-          [t("detail.codec"), `${p.container || "auto"} / ${p.codec || "auto"}${p.codec && p.codec !== "auto" ? " · CRF " + p.crf : ""}`]])}</details>`
+        [t("detail.model"), esc(p.seedvr2_model || "–")],
+        [t("detail.up_target"), `${p.up_target_res || "–"}p → ${it.w}×${it.h}`],
+        [t("detail.up_batch"), `${p.seedvr2_batch ?? 5} · ${t("detail.up_toverlap")}: ${p.seedvr2_temporal_overlap ?? 2}`],
+        [t("detail.up_attn"), esc(p.seedvr2_attention || "sdpa") + (Array.isArray(it.notes) && it.notes.length ? ` (${esc(it.notes.join(", "))})` : "")],
+        [t("detail.up_swap"), String(p.seedvr2_blocks_to_swap ?? 0)],
+        [t("detail.up_tile"), `${p.seedvr2_vae_tile ?? 1024} / ${p.seedvr2_vae_overlap ?? 128}`],
+        [t("detail.up_offload"), esc(p.seedvr2_offload || "cpu")],
+        [t("detail.up_color"), esc(p.seedvr2_color || "lab")],
+        [t("detail.codec"), `${p.container || "auto"} / ${p.codec || "auto"}${p.codec && p.codec !== "auto" ? " · CRF " + p.crf : ""}`]])}</details>`
       : `<details class="card acc" data-card="settings"${cardOpen("settings", false)}><summary class="lbl">${t("detail.gen_settings")}</summary>${dl([
-          ["Sampler", p.sampler], ["CFG", p.cfg], ["Sigmas", esc(p.sigmas)], ["Upscale", p.upscale ? "×2 · Sigmas " + esc(p.up_sigmas) : t("common.off")], [t("detail.enhance"), p.enhance ? "Gemma" : t("common.off")],
-          [t("detail.vae"), `${p.tile_size} / ${p.overlap} · ${t("detail.time")} ${p.temporal_size} / ${p.temporal_overlap}`], [t("detail.negative"), esc(p.negative)], ["LoRA", [p.lora1, p.lora2].filter(Boolean).join(", ") || "–"],
-          [t("detail.codec"), `${p.container || "auto"} / ${p.codec || "auto"}${p.codec && p.codec !== "auto" ? " · CRF " + p.crf : ""}`]])}</details>`;
+        ["Sampler", p.sampler], ["CFG", p.cfg], ["Sigmas", esc(p.sigmas)], ["Upscale", p.upscale ? "×2 · Sigmas " + esc(p.up_sigmas) : t("common.off")], [t("detail.enhance"), p.enhance ? "Gemma" : t("common.off")],
+        [t("detail.vae"), `${p.tile_size} / ${p.overlap} · ${t("detail.time")} ${p.temporal_size} / ${p.temporal_overlap}`], [t("detail.negative"), esc(p.negative)], ["LoRA", [p.lora1, p.lora2].filter(Boolean).join(", ") || "–"],
+        [t("detail.codec"), `${p.container || "auto"} / ${p.codec || "auto"}${p.codec && p.codec !== "auto" ? " · CRF " + p.crf : ""}`]])}</details>`;
+    const abpm = +((it.inputs && it.inputs.audio && it.inputs.audio.bpm) || p.audio_bpm || it.bpm || 0);
+    const bpmTxt = abpm > 0 ? (abpm % 1 === 0 ? String(abpm) : fmt(abpm, 1)) : "";
     box.innerHTML = `
     <div class="dhead">
       <div class="player ${App.orient(it.w, it.h)}"><video controls playsinline ${App.prefs().loop ? "loop" : ""} src="${url}"></video>
@@ -836,7 +863,7 @@ const Create = (() => {
           <span class="grow"></span><button class="btn sm" id="d_fr_start" title="${esc(t("tip.frame.to_start"))}">${t("frame.to_start")}</button><button class="btn sm ghost" id="d_fr_end" title="${esc(t("tip.frame.to_end"))}">${t("frame.to_end")}</button><button class="btn sm ghost" id="d_fr_lib" title="${esc(t("frame.to_lib_tip"))}">${t("frame.to_lib")}</button></div></div>
       <div style="min-width:0">
         <div class="crumb">${t("detail.crumb")} / ${esc(it.id)}</div><div class="title-row"><h2 class="title" id="d_title" title="${esc(it.title || "")}">${esc(it.title) || t("lib.untitled")}</h2><button type="button" class="btn sm ghost" id="d_rename" title="${esc(t("detail.rename"))}">✎</button></div>
-        <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span><span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span></div>
+        <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span><span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span>${bpmTxt ? `<span class="pill">${bpmTxt} BPM</span>` : ""}</div>
         <div class="rate" id="d_rate"></div>${chainHtml(it, ch)}${upChain}
         <div class="acts"><button class="btn pri" id="d_load" title="${esc(t("tip.detail.load_all"))}">${t("detail.load_all")}</button><button class="btn" id="d_prompt" title="${esc(t("tip.detail.only_prompt"))}">${t("detail.only_prompt")}</button><button class="btn" id="d_seed" title="${esc(t("tip.detail.take_seed"))}">${t("detail.take_seed")}</button>
           <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button>
@@ -884,13 +911,13 @@ const Create = (() => {
     <div class="cards">
       ${promptCard}
       <details class="card acc" data-card="props"${cardOpen("props", true)}><summary class="lbl">${t("detail.props")}</summary>${dl([
-        [t("detail.file"), esc(it.file)], [t("detail.size"), fmt(it.file_mb, 2) + " MB"], [t("detail.model"), esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : p.checkpoint)], ["Seed", it.seed], [t("detail.resolution"), `${it.w}×${it.h}${it.upscale ? ` (${t("detail.base")} ${it.w / 2}×${it.h / 2})` : ""}`],
-        [t("detail.duration"), fmt(it.sec, 2) + " s · " + it.frames + " " + t("c.frames_word")], ...(origId ? [[t("detail.orig_video"), origLink]] : []), ...(it.cont ? [[t("detail.cont_from"), esc(it.cont.source_id) + " · " + t("detail.cont_overlap", { n: it.cont.overlap, m: it.cont.new_frames }) + (it.cont.joined ? "" : " · " + t("detail.cont_not_joined"))]] : []), ...((p.mode === "a2v" && p.audio_file) || (it.inputs && it.inputs.audio) ? (() => {
-          const au = (it.inputs && it.inputs.audio) || {}, af = au.file || p.audio_file;
-          const as = +(au.start ?? p.audio_start ?? 0), ae = +(au.end ?? (as + it.sec)), astr = +(au.strength ?? p.audio_strength ?? 1);
-          const aurl = "/aud/" + encodeURIComponent(af);
-          return [[t("a2v.title"), `<a href="${aurl}" target="_blank" download="${esc(af)}">${esc(af)}</a> · <b>${tc(as)} – ${tc(ae)}</b> (${fmt(ae - as, 2)} s · ${t("a2v.strength")} ${fmt(astr, 2)})<br><audio controls preload="metadata" src="${aurl}#t=${as},${ae}" style="height:26px;margin-top:4px;max-width:100%"></audio>`]];
-        })() : []), ["FPS", it.fps], [t("detail.sound"), it.audio ? t("common.yes") : t("common.no")], [t("detail.created"), I18N.date(it.created)]])}</details>
+      [t("detail.file"), esc(it.file)], [t("detail.size"), fmt(it.file_mb, 2) + " MB"], [t("detail.model"), esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : p.checkpoint)], ["Seed", it.seed], [t("detail.resolution"), `${it.w}×${it.h}${it.upscale ? ` (${t("detail.base")} ${it.w / 2}×${it.h / 2})` : ""}`],
+      [t("detail.duration"), fmt(it.sec, 2) + " s · " + it.frames + " " + t("c.frames_word")], ...(origId ? [[t("detail.orig_video"), origLink]] : []), ...(it.cont ? [[t("detail.cont_from"), esc(it.cont.source_id) + " · " + t("detail.cont_overlap", { n: it.cont.overlap, m: it.cont.new_frames }) + (it.cont.joined ? "" : " · " + t("detail.cont_not_joined"))]] : []), ...((p.mode === "a2v" && p.audio_file) || (it.inputs && it.inputs.audio) ? (() => {
+        const au = (it.inputs && it.inputs.audio) || {}, af = au.file || p.audio_file;
+        const as = +(au.start ?? p.audio_start ?? 0), ae = +(au.end ?? (as + it.sec)), astr = +(au.strength ?? p.audio_strength ?? 1);
+        const aurl = "/aud/" + encodeURIComponent(af);
+        return [[t("a2v.title"), `<a href="${aurl}" target="_blank" download="${esc(af)}">${esc(af)}</a> · <b>${tc(as)} – ${tc(ae)}</b> (${fmt(ae - as, 2)} s · ${t("a2v.strength")} ${fmt(astr, 2)}${bpmTxt ? ` · <b>${bpmTxt} BPM</b>` : ""})<br><audio class="aud-mini" controls preload="metadata" src="${aurl}#t=${as},${ae}"></audio>`]];
+      })() : []), ["FPS", it.fps], [t("detail.sound"), it.audio ? t("common.yes") : t("common.no")], [t("detail.created"), I18N.date(it.created)]])}</details>
     </div>
     <div class="cards">
       ${settingsCard}
@@ -945,7 +972,7 @@ const Create = (() => {
           it.ffprobe = d.ffprobe;
           $("d_ffprobe").innerHTML = dl(ffRows(d.ffprobe));
         }
-      }).catch(() => {});
+      }).catch(() => { });
     }
     $("d_fr_start").onclick = () => frameTo("start"); $("d_fr_end").onclick = () => frameTo("end");
     $("d_fr_lib").onclick = () => frameToLib();
@@ -1246,6 +1273,7 @@ const Create = (() => {
     audDrop.ondragleave = e => { if (!audDrop.contains(e.relatedTarget)) audDrop.classList.remove("dragover"); };
     audDrop.ondrop = e => { e.preventDefault(); audDrop.classList.remove("dragover"); pickAudio(e.dataTransfer.files[0]); };
     $("c_aud_clr").onclick = () => { setAudio("", null); persist(); scheduleCheck(); };
+    $("c_aud_set_dur").onclick = setVideoDurationFromSelection;
     $("c_aud_match").onclick = matchAudioDuration;
     const onAudStart = ev => {
       if (!aud.file) { onInput(); return; }
@@ -1272,7 +1300,7 @@ const Create = (() => {
       persist(); scheduleCheck();
     };
     [["c_aud_s_m8", "s", -8], ["c_aud_s_m1", "s", -1], ["c_aud_s_p1", "s", 1], ["c_aud_s_p8", "s", 8],
-     ["c_aud_e_m8", "e", -8], ["c_aud_e_m1", "e", -1], ["c_aud_e_p1", "e", 1], ["c_aud_e_p8", "e", 8]].forEach(([id, w, df]) => {
+    ["c_aud_e_m8", "e", -8], ["c_aud_e_m1", "e", -1], ["c_aud_e_p1", "e", 1], ["c_aud_e_p8", "e", 8]].forEach(([id, w, df]) => {
       if ($(id)) $(id).onclick = () => nudgeAud(w, df);
     });
     $("c_aud_strength").addEventListener("input", onInput);
@@ -1283,7 +1311,7 @@ const Create = (() => {
       stopLoopPreview();
       if (!audPl.paused && audPlayEnd != null) { stopSelPlay(); return; }
       const { s, e } = audRange();
-      audPlayEnd = e; audPl.currentTime = s; audPl.play().catch(() => {});
+      audPlayEnd = e; audPl.currentTime = s; audPl.play().catch(() => { });
       playSelBtn.innerHTML = `■ <span>${t("a2v.stop_sel")}</span>`;
       const tick = () => {
         if (audPl.paused || (audPlayEnd != null && audPl.currentTime >= audPlayEnd)) { stopSelPlay(); return; }
@@ -1324,6 +1352,11 @@ const Create = (() => {
       $("c_aud_detect").onclick = detectLoops;
       const lm = parseFloat(localStorage.getItem("vs_loop_max"));
       if (lm > 0) $("c_aud_loop_max").value = lm;
+      const tn = parseInt(localStorage.getItem("vs_loop_topn"), 10);
+      if (tn > 0 && $("c_aud_loop_topn")) $("c_aud_loop_topn").value = Math.min(50, tn);
+      const ls = localStorage.getItem("vs_loop_sort");
+      if (ls && $("c_aud_loop_sort")) $("c_aud_loop_sort").value = ls;
+      if ($("c_aud_loop_sort")) $("c_aud_loop_sort").onchange = () => { localStorage.setItem("vs_loop_sort", $("c_aud_loop_sort").value); renderLoops(); };
     }
     if ($("c_aud_zin")) $("c_aud_zin").onclick = () => { if (aud.file) setAudZoom(audZoom * 2); };
     if ($("c_aud_zout")) $("c_aud_zout").onclick = () => { if (aud.file) setAudZoom(audZoom / 2); };
@@ -1388,11 +1421,22 @@ const Create = (() => {
     kfBlk.ondragleave = e => { if (!kfBlk.contains(e.relatedTarget)) kfBlk.classList.remove("dragover"); };
     kfBlk.ondrop = e => { e.preventDefault(); kfBlk.classList.remove("dragover"); for (const f of e.dataTransfer.files) addKeyframe(f); };
     $("c_kf_paste").onclick = () => pasteButton("kf");
-    if ($("c_kf_lib")) $("c_kf_lib").onclick = () => Images.openPicker({
-      title: t("img.picker_title"),
-      multi: false,
-      onPick: it => useGeneratedImage("kf", it.file, it.w, it.h),
-    });
+    if ($("c_kf_lib")) $("c_kf_lib").onclick = () => {
+      const rem = (O.max_keyframes || 12) - kfs.length;
+      if (rem <= 0) return;
+      Images.openPicker({
+        title: t("img.picker_title"),
+        multi: true,
+        max: rem,
+        onPick: async ids => {
+          const lib = Images.getLib();
+          for (const id of (ids || [])) {
+            const it = lib.find(x => x.id === id);
+            if (it) await useGeneratedImage("kf", it.file, it.w, it.h);
+          }
+        },
+      });
+    };
     document.addEventListener("paste", onPaste);
     $("c_fitmatch_start").onclick = () => matchFormat("start", +$("c_fitscale_start").value || 0);
     const kfInput = document.createElement("input"); kfInput.type = "file"; kfInput.accept = "image/png,image/jpeg,image/webp"; kfInput.multiple = true; kfInput.hidden = true; document.body.appendChild(kfInput);

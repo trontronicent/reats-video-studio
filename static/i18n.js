@@ -39,7 +39,7 @@ const I18N = (() => {
 
   // Tooltips for laypeople: every element with data-i18n="x" automatically gets the text "tip.x" when it exists.
   // Buttons get a normal title; labels / headings get a small "?" that shows the text in a bubble.
-  const INSIDE = new Set(["LABEL", "H3", "SUMMARY"]);
+  const INSIDE = new Set(["LABEL", "H3", "SUMMARY", "DIV", "P", "SMALL"]);
   const qm = key => `<span class="qm" tabindex="0" data-t="${t("tip." + key).replace(/"/g, "&quot;")}">?</span>`;
   function tips(root) {
     root.querySelectorAll("[data-i18n]").forEach(el => {

@@ -29,7 +29,7 @@ DEF = {
     "upscale": False, "up_sigmas": SIG_UP, "up_strength": 1.0,
     "image_start": "", "image_end": "", "fit_start": dict(drafts.FIT_DEF), "fit_end": dict(drafts.FIT_DEF),
     "strength_start": 0.7, "strength_end": 0.7, "img_compression": 18, "keyframes": [],
-    "audio_file": "", "audio_start": 0.0, "audio_strength": 1.0, "audio_match_dur": True,
+    "audio_file": "", "audio_start": 0.0, "audio_strength": 1.0, "audio_match_dur": True, "audio_bpm": 0.0,
     "source_video": "", "cont_overlap": 25, "strength_cont": 1.0,
     "tile_size": 768, "overlap": 64, "temporal_size": 4096, "temporal_overlap": 4,
     "checkpoint": "ltx-2.3-22b-distilled-fp8.safetensors", "text_encoder": "gemma_3_12B_it_fp8_scaled.safetensors",
@@ -69,7 +69,7 @@ def normalize(raw, need_prompt=True):
               "temporal_size", "temporal_overlap", "port", "timeout", "idle_stop_min", "frames_in", "crf", "cont_overlap"):
         p[k] = int(float(p[k]))
     for k in ("seconds", "cfg", "enh_temp", "enh_top_p", "enh_min_p", "enh_rep", "strength_start", "strength_end", "up_strength",
-              "lora1_strength", "lora2_strength", "ram_guard", "strength_cont", "audio_start", "audio_strength"):
+              "lora1_strength", "lora2_strength", "ram_guard", "strength_cont", "audio_start", "audio_strength", "audio_bpm"):
         p[k] = float(p[k])
     for k in ("enhance", "enh_thinking", "audio", "seed_random", "upscale", "enh_seed_follow", "audio_match_dur"):
         p[k] = bool(p[k])
@@ -87,6 +87,7 @@ def normalize(raw, need_prompt=True):
         p["audio"] = True
         p["audio_start"] = max(0.0, p["audio_start"])
         p["audio_strength"] = clamp(p["audio_strength"], 0.0, 2.0)
+        p["audio_bpm"] = max(0.0, p["audio_bpm"])
     src = None
     if p["mode"] == "cont":
         src = source_info(p["source_video"])
@@ -107,7 +108,7 @@ def normalize(raw, need_prompt=True):
     if p["keyframes"] and p["upscale"]:
         p["upscale"] = False
         notes.append(note("note.kf_no_upscale", "2-stage upscale is not supported with extra keyframes - turned off"))
-    if p["mode"] == "flf" and p["upscale"]:
+    if (p["mode"] == "flf" or (p["mode"] == "a2v" and p["image_end"])) and p["upscale"]:
         p["upscale"] = False
         notes.append(note("note.flf_no_upscale", "2-stage upscale is not supported in First + Last mode - turned off"))
     q = 64 if p["upscale"] else 32
@@ -136,7 +137,7 @@ def normalize(raw, need_prompt=True):
         p["seconds"] = clamp(p["seconds"], 0.3, 20.0)
         p["frames"] = 8 * max(1, round(p["seconds"] * p["fps"] / 8.0)) + 1
     min_idx = p["cont_overlap"] if p["mode"] == "cont" else (8 if (p["mode"] in ("i2v", "flf") or (p["mode"] == "a2v" and p["image_start"])) else 0)
-    max_idx = max(min_idx, p["frames"] - (9 if p["mode"] == "flf" else 1))
+    max_idx = max(min_idx, p["frames"] - (9 if (p["mode"] == "flf" or (p["mode"] == "a2v" and p["image_end"])) else 1))
     for k in p["keyframes"]:
         k["idx"] = int(clamp(8 * round(k["sec"] * p["fps"] / 8.0), min_idx, max_idx))
     if len({k["idx"] for k in p["keyframes"]}) != len(p["keyframes"]):
@@ -176,7 +177,7 @@ def prepare_images(p):
             drafts.shutil.copyfile(src, dst)
     if p["mode"] in ("i2v", "flf") or (p["mode"] == "a2v" and p["image_start"]):
         pr["start"] = drafts.process(p["image_start"], p["fit_start"], W, H)
-    if p["mode"] == "flf":
+    if p["mode"] == "flf" or (p["mode"] == "a2v" and p["image_end"]):
         pr["end"] = drafts.process(p["image_end"], p["fit_end"], W, H)
     if p["mode"] == "a2v" and p["audio_file"]:
         pr["audio"] = drafts.prepare_audio(p["audio_file"], p["audio_start"], p["frames"] / float(p["fps"]))
@@ -232,10 +233,10 @@ def build_graph(p):
     img_start_raw = img_start = img_end = None
     if p["mode"] in ("i2v", "flf") or (p["mode"] == "a2v" and pr.get("start")):
         img_start_raw, img_start = load_img(pr["start"], w1, h1)
-    if p["mode"] == "flf":
+    if p["mode"] == "flf" or (p["mode"] == "a2v" and pr.get("end")):
         _r, img_end = load_img(pr["end"], w1, h1)
     kf_imgs = [load_img(nm, w1, h1)[1] for nm in pr["kf"]]
-    guided = p["mode"] in ("flf", "cont") or bool(kf_imgs)
+    guided = p["mode"] in ("flf", "cont") or bool(kf_imgs) or (p["mode"] == "a2v" and img_end is not None)
 
     text, ids = p["prompt"], {}
     if p["enhance"]:
@@ -258,6 +259,8 @@ def build_graph(p):
 
     if p["mode"] == "flf":
         guide(img_start, 0, p["strength_start"], "node.set_first")
+        guide(img_end, -1, p["strength_end"], "node.set_last")
+    elif p["mode"] == "a2v" and img_end is not None:
         guide(img_end, -1, p["strength_end"], "node.set_last")
     for img, kf in zip(kf_imgs, p["keyframes"]):
         guide(img, kf["idx"], kf["strength"], "node.set_keyframe")
@@ -1016,7 +1019,10 @@ def run_job(j):
         if p["mode"] == "a2v" and p.get("audio_file"):
             a_start = round(float(p.get("audio_start") or 0), 4)
             a_dur = round(frames / max(fps, 1), 2)
-            inputs["audio"] = {"file": p["audio_file"], "start": a_start, "end": round(a_start + a_dur, 2), "duration": a_dur, "strength": p["audio_strength"]}
+            au_in = {"file": p["audio_file"], "start": a_start, "end": round(a_start + a_dur, 2), "duration": a_dur, "strength": p["audio_strength"]}
+            if (p.get("audio_bpm") or 0) > 0:
+                au_in["bpm"] = round(float(p["audio_bpm"]), 2)
+            inputs["audio"] = au_in
         title = p["prompt"].strip().split("\n")[0][:70]
         if j["kind"] == "upscale":
             try:
@@ -1035,6 +1041,8 @@ def run_job(j):
                  "mode": p["mode"], "seed": p["seed"], "audio": p["audio"], "upscale": p["upscale"]}
         if ff:
             entry["ffprobe"] = ff
+        if inputs.get("audio", {}).get("bpm"):
+            entry["bpm"] = inputs["audio"]["bpm"]
         if j["kind"] == "upscale":
             entry["upscaled_from"] = p["source_video"]
             if j.get("notes"):
