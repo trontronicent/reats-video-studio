@@ -297,6 +297,9 @@ const Create = (() => {
     audZoom = 1; audViewStart = 0;
     aud = { file: file || "", name: info?.name || file || "", duration: info?.duration || 0, sample_rate: info?.sample_rate || 0 };
     const pl = $("c_aud_player"), clr = $("c_aud_clr"), meta = $("c_aud_meta"), matchBtn = $("c_aud_match"), wrap = $("c_aud_wave_wrap");
+    audLoops = []; renderLoops();
+    if ($("c_aud_loops_meta")) $("c_aud_loops_meta").textContent = "";
+    if ($("c_aud_loops_wrap")) $("c_aud_loops_wrap").hidden = !(file && info);
     if (file && info) {
       meta.textContent = `${fmt(info.duration, 2)} s · ${Math.round((info.sample_rate || 48000) / 1000)} kHz`;
       pl.src = "/aud/" + encodeURIComponent(file);
@@ -310,6 +313,43 @@ const Create = (() => {
       pl.removeAttribute("src"); pl.load();
       pl.hidden = true; clr.hidden = true; matchBtn.disabled = true; wrap.hidden = true;
     }
+  }
+  let audLoops = [];
+  function renderLoops() {
+    const list = $("c_aud_loops"); if (!list) return;
+    const { s: cs, len: cl } = audRange();
+    list.innerHTML = "";
+    audLoops.forEach((lp, i) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "aud-loop";
+      if (Math.abs(lp.start - cs) < 0.002 && Math.abs(lp.length - cl) < 0.02) b.classList.add("on");
+      const tags = [`${lp.bars} ${t("a2v.bars")}`, `${lp.ltx_frames}f`, `Δ${lp.drift_ms > 0 ? "+" : ""}${Math.round(lp.drift_ms)}ms`,
+        lp.has_vocals ? "🎤" : "", lp.clean_cut ? "✂✓" : "✂⚠"].filter(Boolean).join(" · ");
+      b.title = t("a2v.loop_tip", { sim: fmt(lp.similarity, 2), db: fmt(lp.rms_drift_db, 1), m: fmt(lp.musical_length, 3) });
+      b.innerHTML = `<span class="sc">${Math.round(lp.score)}</span><span>${tc(lp.start)} – ${tc(lp.end)} · ${fmt(lp.length, 3)} s</span><span class="tags">${tags}</span>`;
+      b.onclick = () => {
+        stopLoopPreview();
+        syncAudioInputs(lp.start, lp.start + lp.ltx_length);
+        const { vDur } = audView(aud.duration || 1);
+        if (audZoom > 1.01 && (lp.start < audViewStart || lp.end > audViewStart + vDur)) audViewStart = Math.max(0, Math.min((aud.duration || 0) - vDur, lp.start - 0.1 * vDur));
+        syncDerived(); persist(); scheduleCheck(); drawAudioWave(); renderLoops();
+      };
+      list.appendChild(b);
+    });
+  }
+  async function detectLoops() {
+    if (!aud.file) return;
+    const btn = $("c_aud_detect"), meta = $("c_aud_loops_meta");
+    const max = Math.max(1, Math.min(20, parseFloat($("c_aud_loop_max").value) || 8));
+    $("c_aud_loop_max").value = max; localStorage.setItem("vs_loop_max", max);
+    btn.disabled = true; meta.textContent = t("a2v.detecting");
+    try {
+      const r = await post("/api/audio/extract-loops", { file: aud.file, max_seconds: max, fps: +$("c_fps").value || 24, top_n: 12 });
+      audLoops = r.loops || [];
+      meta.textContent = audLoops.length ? t("a2v.loops_found", { n: audLoops.length, bpm: fmt(r.bpm, 1) }) : t("a2v.loops_none", { bpm: fmt(r.bpm || 0, 1) });
+      renderLoops();
+    } catch (e) { meta.textContent = ""; toast(e.message, true); }
+    finally { btn.disabled = false; }
   }
   function matchAudioDuration() {
     if (!aud.file || !aud.duration) return;
@@ -1280,6 +1320,11 @@ const Create = (() => {
     };
     audPl.addEventListener("play", () => { const tick = () => { if (!audPl.paused) { drawAudioWave(); audPlayRaf = requestAnimationFrame(tick); } }; audPlayRaf = requestAnimationFrame(tick); });
     audPl.addEventListener("pause", () => drawAudioWave());
+    if ($("c_aud_detect")) {
+      $("c_aud_detect").onclick = detectLoops;
+      const lm = parseFloat(localStorage.getItem("vs_loop_max"));
+      if (lm > 0) $("c_aud_loop_max").value = lm;
+    }
     if ($("c_aud_zin")) $("c_aud_zin").onclick = () => { if (aud.file) setAudZoom(audZoom * 2); };
     if ($("c_aud_zout")) $("c_aud_zout").onclick = () => { if (aud.file) setAudZoom(audZoom / 2); };
     if ($("c_aud_zfit")) $("c_aud_zfit").onclick = () => { if (aud.file) setAudZoom(1); };

@@ -372,6 +372,16 @@ details#j_gem{margin-top:8px}details#j_gem summary,.job details summary{cursor:p
 .aud-wave{display:block;width:100%;height:86px;cursor:grab;border-radius:5px;touch-action:none}
 .aud-wave.drag-edge{cursor:ew-resize}.aud-wave.dragging{cursor:grabbing}
 .aud-wave-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px}
+.aud-loops{margin-top:8px}
+.aud-loops-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.aud-loops-max{display:flex;align-items:center;gap:6px;font-size:12px;opacity:.85}
+.aud-loops-max input{width:64px}
+.aud-loops-list{display:flex;flex-direction:column;gap:3px;margin-top:6px;max-height:220px;overflow:auto}
+.aud-loop{display:grid;grid-template-columns:26px 1fr auto;gap:8px;align-items:center;text-align:left;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03);color:inherit;font-size:12px;cursor:pointer}
+.aud-loop:hover{border-color:rgba(245,158,11,.5)}
+.aud-loop.on{border-color:#f59e0b;background:rgba(245,158,11,.12)}
+.aud-loop .sc{font-weight:600;color:#f59e0b}
+.aud-loop .tags{opacity:.75;white-space:nowrap}
 .aud-tc{font:600 11px var(--mono);color:var(--acc)}
 
 /* ---- tooltips: small "?" next to labels, shared bubble */

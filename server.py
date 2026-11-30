@@ -12,6 +12,7 @@ import create
 import drafts
 import image_gen
 import img_library
+import loop_detector
 import tester
 
 UI_PORT = 8190
@@ -395,6 +396,12 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, drafts.save_upload(b.get("name"), b.get("data")))
             elif p == "/api/audio/info":
                 self.send(200, drafts.audio_info(b["file"]))
+            elif p == "/api/audio/extract-loops":
+                f = drafts.audio_path(b["file"])
+                res = loop_detector.detect_file(f, float(b.get("max_seconds") or 8.0), int(b.get("fps") or 24), int(b.get("top_n") or 12))
+                if b.get("export") and res["loops"]:
+                    res = dict(res, exported=loop_detector.export_loops(f, res["loops"], os.path.join(drafts.AUD, "loops")))
+                self.send(200, res)
             elif p == "/api/upload_audio":
                 self.send(200, drafts.save_audio_upload(b.get("name"), b.get("data")))
             elif p == "/api/library/delete":
