@@ -348,7 +348,7 @@ const Create = (() => {
       audLoops = r.loops || [];
       meta.textContent = audLoops.length ? t("a2v.loops_found", { n: audLoops.length, bpm: fmt(r.bpm, 1) }) : t("a2v.loops_none", { bpm: fmt(r.bpm || 0, 1) });
       renderLoops();
-    } catch (e) { meta.textContent = ""; toast(e.message, true); }
+    } catch (e) { meta.textContent = "⚠ " + e.message; toast(e.message, true); }
     finally { btn.disabled = false; }
   }
   function matchAudioDuration() {
