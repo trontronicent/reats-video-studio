@@ -109,6 +109,7 @@ const App = (() => {
     const eb = $("errbtn"); if (eb) { eb.hidden = !(s.errors_count > 0); $("errcnt").textContent = s.errors_count || 0; }
     if (s.lib_rev !== libRev) loadLib();
     if (typeof Images !== "undefined") Images.checkRev(s.img_lib_rev);
+    if (typeof AudioLib !== "undefined") AudioLib.checkRev(s.aud_lib_rev);
   }
   async function openErrors() {
     $("m_errors").hidden = false;
@@ -421,7 +422,7 @@ const App = (() => {
     document.querySelectorAll(".modal").forEach(m => m.addEventListener("mousedown", e => { if (e.target === m) m.hidden = true; }));
     if ($("m_keys_pin")) $("m_keys_pin").onclick = () => setKeysPinned(!keysPinned);
     if ($("m_cmp")) new MutationObserver(() => refreshPinnedKeys()).observe($("m_cmp"), { attributes: true, attributeFilter: ["hidden"] });
-    await Create.init(); await Images.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init();
+    await Create.init(); await Images.init(); if (typeof AudioLib !== "undefined") AudioLib.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init();
     pollStatus(); loadLib(); setTab("create"); refreshPinnedKeys();
     window.addEventListener("resize", () => (tab === "tester" ? Tester.redraw() : Create.redraw()));
   }

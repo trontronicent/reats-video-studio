@@ -331,6 +331,7 @@ const Create = (() => {
     const { s: cs, len: cl } = audRange();
     list.innerHTML = "";
     sorted.forEach((lp) => {
+      const row = document.createElement("div"); row.className = "aud-loop-row";
       const b = document.createElement("button");
       b.type = "button"; b.className = "aud-loop";
       if (Math.abs(lp.start - cs) < 0.002 && Math.abs(lp.length - cl) < 0.02) b.classList.add("on");
@@ -345,7 +346,17 @@ const Create = (() => {
         if (audZoom > 1.01 && (lp.start < audViewStart || lp.end > audViewStart + vDur)) audViewStart = Math.max(0, Math.min((aud.duration || 0) - vDur, lp.start - 0.1 * vDur));
         syncDerived(); persist(); scheduleCheck(); drawAudioWave(); renderLoops();
       };
-      list.appendChild(b);
+      const sv = document.createElement("button");
+      sv.type = "button"; sv.className = "btn sm ghost aud-loop-save"; sv.textContent = "💾"; sv.title = t("a2v.loop_save");
+      sv.onclick = async () => {
+        if (typeof AudioLib === "undefined") return;
+        sv.disabled = true;
+        const nm = `${(aud.name || aud.file).replace(/\.[a-z0-9]+$/i, "")} · ${tc(lp.start)} · ${lp.bars} ${t("a2v.bars")}`;
+        if (await AudioLib.saveLoop(aud.file, lp.start, lp.length, aud.bpm, nm)) sv.textContent = "✓";
+        sv.disabled = false;
+      };
+      row.append(b, sv);
+      list.appendChild(row);
     });
   }
   async function detectLoops() {

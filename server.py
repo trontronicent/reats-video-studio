@@ -7,6 +7,7 @@ import atexit, json, mimetypes, os, re, threading, time, traceback, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import advisor
+import audio_library
 import common as C
 import create
 import drafts
@@ -29,7 +30,7 @@ def status():
             "busy": C.BUSY["owner"], "now": time.time(), "vram_total": C.MON["vram_total"], "ram_total": C.MON["ram_total"],
             "gpu_ok": C.MON["gpu_ok"], "gpu_error": C.MON["gpu_error"],
             "sample": ({k: round(v, 2) for k, v in s.items()} if s else None),
-            "tester": tester.T["status"], "lib_rev": create.LIB["rev"], "img_lib_rev": img_library.STATE["rev"],
+            "tester": tester.T["status"], "lib_rev": create.LIB["rev"], "img_lib_rev": img_library.STATE["rev"], "aud_lib_rev": audio_library.STATE["rev"],
             "errors_count": len(C.ERRORS),
         }
 
@@ -77,6 +78,10 @@ def err_payload(e):
     return d
 
 
+AUDIO_MIME = {".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4", ".aac": "audio/aac",
+              ".wav": "audio/wav", ".mp3": "audio/mpeg"}       # Windows mimetypes reads the registry and gets some of these wrong
+
+
 def safe_join(base, rel):
     f = os.path.realpath(os.path.join(base, urllib.parse.unquote(rel)))
     return f if (f == base or f.startswith(base + os.sep)) and os.path.isfile(f) else None
@@ -108,7 +113,7 @@ class H(BaseHTTPRequestHandler):
     def send_file(self, f, immutable=False, head_only=False):
         """Static/media file with Range support (needed for seeking in <video>)."""
         size = os.path.getsize(f)
-        ctype = mimetypes.guess_type(f)[0] or "application/octet-stream"
+        ctype = AUDIO_MIME.get(os.path.splitext(f)[1].lower()) or mimetypes.guess_type(f)[0] or "application/octet-stream"
         if f.endswith(".js"):
             ctype = "text/javascript; charset=utf-8"
         elif f.endswith(".svg"):
@@ -172,6 +177,8 @@ class H(BaseHTTPRequestHandler):
             elif p.startswith("/imgthumb/"):
                 f = img_library.safe_thumb_path(urllib.parse.unquote(p[10:]))
                 self.send_file(f, immutable=True, head_only=True)
+            elif p.startswith("/audlib/"):
+                self.send_file(audio_library.safe_file_path(urllib.parse.unquote(p[8:])), immutable=True, head_only=True)
             elif p.startswith("/thumb/"):
                 f = safe_join(os.path.realpath(create.THUMBS), p[7:])
                 self.send_file(f, immutable=True, head_only=True) if f else self.send(404, b"")
@@ -190,6 +197,37 @@ class H(BaseHTTPRequestHandler):
         if not isinstance(obj, dict):
             raise C.Msg("err.bad_json", "Request body must be a JSON object")
         return obj
+
+    def _recv_to_file(self, dest, limit):
+        """Stream a raw request body (Content-Length required) to `dest` in 1 MB chunks. Returns bytes written."""
+        try:
+            n = int(self.headers.get("Content-Length") or -1)
+        except ValueError:
+            n = -1
+        if n <= 0:
+            self.close_connection = True
+            raise C.Msg("err.upload_length", "Upload needs a Content-Length header")
+        if n > limit:
+            self.close_connection = True
+            raise C.Msg("err.audio_lib_size", "Audio file is larger than {mb} MB", mb=limit // 2 ** 20)
+        left = n
+        try:
+            with open(dest, "wb") as fh:
+                while left > 0:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    left -= len(chunk)
+        except Exception:
+            self.close_connection = True
+            audio_library._rm(dest)
+            raise
+        if left:
+            self.close_connection = True
+            audio_library._rm(dest)
+            raise C.Msg("err.upload_incomplete", "Upload was interrupted")
+        return n
 
     def do_GET(self):
         p = urllib.parse.urlparse(self.path).path
@@ -212,6 +250,15 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, image_gen.options())
             elif p == "/api/images/state":
                 self.send(200, image_gen.state())
+            elif p == "/api/audio_lib/library":
+                self.send(200, audio_library.list_all())
+            elif p == "/api/audio/peaks":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                arr, dur = audio_library.peaks((q.get("id") or [""])[0], int((q.get("n") or [2000])[0]), (q.get("kind") or ["audio"])[0])
+                if (q.get("fmt") or [""])[0] == "json":
+                    self.send(200, {"n": len(arr) // 2, "duration": dur, "peaks": arr.tolist()})
+                else:
+                    self.send(200, arr.tobytes(), "application/octet-stream")
             elif p == "/api/images/library":
                 self.send(200, img_library.list_all())
             elif p == "/api/faceswap/status":
@@ -258,6 +305,8 @@ class H(BaseHTTPRequestHandler):
             elif p.startswith("/imglib/"):
                 f = img_library.safe_file_path(urllib.parse.unquote(p[8:]))
                 self.send_file(f, immutable=True)
+            elif p.startswith("/audlib/"):
+                self.send_file(audio_library.safe_file_path(urllib.parse.unquote(p[8:])), immutable=True)
             elif p.startswith("/imgthumb/"):
                 f = img_library.safe_thumb_path(urllib.parse.unquote(p[10:]))
                 self.send_file(f, immutable=True)
@@ -273,7 +322,7 @@ class H(BaseHTTPRequestHandler):
             else:
                 self.send(404, {"error": "not found"})
         except C.Msg as e:
-            self.send(404 if e.key in ("err.not_found", "err.image_missing", "err.audio_missing") else 400, err_payload(e))
+            self.send(404 if e.key in ("err.not_found", "err.image_missing", "err.audio_missing", "err.bad_audio") else 400, err_payload(e))
         except Exception as e:
             C.log("GET %s error: %s\n%s" % (p, e, traceback.format_exc()[-600:]))
             C.record_error("http", C.classify_error(e, "http"))
@@ -282,9 +331,33 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
         try:
+            if p == "/api/audio_lib/upload":         # raw body (no JSON / base64), streamed to disk
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                tmp = audio_library.upload_tmp_path()
+                self._recv_to_file(tmp, audio_library.MAX_UPLOAD)
+                self.send(200, {"item": audio_library.add_upload(tmp, (q.get("name") or ["audio"])[0], category=(q.get("category") or [""])[0])})
+                return
             b = self.body()
             if p == "/api/advisor":
                 self.send(200, advisor.recommend(b.get("aspect", "16:9"), int(b.get("fps", 24)), current=b.get("current")))
+            elif p == "/api/audio_lib/update":
+                self.send(200, {"item": audio_library.update_item(b["id"], name=b.get("name"), category=b.get("category"), tags=b.get("tags"), rating=b.get("rating"), bpm=b.get("bpm"))})
+            elif p == "/api/audio_lib/bulk":
+                if b.get("action") == "delete":
+                    n = audio_library.remove_many(b.get("ids") or [])
+                else:
+                    n = audio_library.bulk_update(b.get("ids") or [], category=b.get("category"), add_tags=b.get("add_tags"), rating=b.get("rating"))
+                self.send(200, {"ok": True, "count": n})
+            elif p == "/api/audio_lib/delete":
+                self.send(200, {"ok": True, "count": audio_library.remove_many(b["ids"] if "ids" in b else [b["id"]])})
+            elif p == "/api/audio_lib/extract":
+                self.send(200, {"item": audio_library.extract_from_video(b["video_id"])})
+            elif p == "/api/audio_lib/analyze":
+                self.send(200, {"item": audio_library.analyze(b["id"], force=bool(b.get("force")))})
+            elif p == "/api/audio_lib/import_drafts":
+                self.send(200, audio_library.import_drafts())
+            elif p == "/api/audio_lib/save_loop":
+                self.send(200, {"item": audio_library.save_loop(b["file"], b["start"], b["length"], bpm=b.get("bpm"), name=b.get("name", ""))})
             elif p == "/api/images/submit":
                 self.send(200, image_gen.submit(b))
             elif p == "/api/images/cancel":

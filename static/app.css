@@ -402,6 +402,17 @@ audio.aud-mini{height:28px;margin-top:6px;max-width:100%}
 .aud-loop.on{border-color:#f59e0b;background:rgba(245,158,11,.12)}
 .aud-loop .sc{font-weight:600;color:#f59e0b}
 .aud-loop .tags{opacity:.75;white-space:nowrap}
+.aud-loop-row{display:flex;gap:4px;align-items:stretch}
+.aud-loop-row .aud-loop{flex:1;min-width:0}
+.aud-loop-save{padding:2px 8px}
+.audthumb{background:linear-gradient(180deg,#14110d,#0b0a08)}
+.audthumb canvas.aud-wave{position:absolute;inset:26px 8px 8px 8px;width:calc(100% - 16px);height:calc(100% - 34px);display:block}
+canvas.aud-wave.err{opacity:.3}
+.aud-detail{display:flex;flex-direction:column;gap:12px}
+.aud-bigwave{background:#000;border-radius:8px;padding:8px;height:150px}
+.aud-bigwave canvas.aud-wave{width:100%;height:100%;display:block;cursor:pointer}
+.aud-player-slot audio{width:100%;height:36px}
+.ml_play.on{border-color:var(--acc);color:var(--acc)}
 .aud-tc{font:600 11px var(--mono);color:var(--acc)}
 
 /* ---- tooltips: small "?" next to labels, shared bubble */

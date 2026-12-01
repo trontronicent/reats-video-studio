@@ -457,7 +457,8 @@
         <div class="cardtools">
           <input id="ml_q" class="cardsearch" type="search" data-i18n-ph="ml.search_ph">
           <button class="btn sm" id="ml_upload_btn" data-i18n="img.upload_btn"></button>
-          <input type="file" id="ml_upload_file" accept="image/*" multiple hidden>
+          <input type="file" id="ml_upload_file" accept="image/*,audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus" multiple hidden>
+          <button class="btn sm ghost" id="ml_aud_import" data-i18n="aud.import_btn" data-i18n-title="aud.import_tip"></button>
           <button class="btn sm ghost" id="ml_bulk_toggle" data-i18n="img.select_mode"></button>
         </div>
       </div>
@@ -469,6 +470,7 @@
             <span class="chip on" data-t="all" data-i18n="ml.all"></span>
             <span class="chip" data-t="video" data-i18n="ml.type_videos"></span>
             <span class="chip" data-t="image" data-i18n="ml.type_images"></span>
+            <span class="chip" data-t="audio" data-i18n="ml.type_audio"></span>
           </div>
         </div>
         <div class="ml-frow">
@@ -484,6 +486,9 @@
             <span class="chip" data-s="upload" data-i18n="ml.src_up"></span>
             <span class="chip" data-s="faceswap" data-i18n="ml.src_fs"></span>
             <span class="chip" data-s="frame_grab" data-i18n="ml.src_frames"></span>
+            <span class="chip" data-s="extracted" data-i18n="ml.src_extracted"></span>
+            <span class="chip" data-s="loop" data-i18n="ml.src_loop"></span>
+            <span class="chip" data-s="draft_import" data-i18n="ml.src_draft"></span>
           </div>
         </div>
         <div class="ml-frow" id="ml_tag_row" hidden>
@@ -681,6 +686,13 @@
   </div>
 </div>
 
+<div class="modal" id="m_aud_detail" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="amd_title">Audio</b><span class="grow"></span><button class="icon" data-close="m_aud_detail">✕</button></div>
+    <div id="amd_body"></div>
+  </div>
+</div>
+
 <div class="modal" id="m_confirm" hidden>
   <div class="mbox" style="max-width:420px">
     <div class="mhead"><b id="m_conf_title"></b><button class="icon" data-close="m_confirm">✕</button></div>
@@ -694,6 +706,7 @@
 <script src="/static/fit.js"></script>
 <script src="/static/create.js"></script>
 <script src="/static/images.js"></script>
+<script src="/static/audio_lib.js"></script>
 <script src="/static/media.js"></script>
 <script src="/static/compare.js"></script>
 <script src="/static/tester.js"></script>

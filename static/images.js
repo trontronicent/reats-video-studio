@@ -722,23 +722,51 @@ const Images = (() => {
     const run = st.jobs.find(j => j.status === "running");
     const queued = st.jobs.filter(j => j.status === "queued");
     const recentErr = st.jobs.find(j => j.status === "error" && j.t1 && Date.now() / 1000 - j.t1 < 600);
-    if (!run && !queued.length && !recentErr) { box.innerHTML = ""; return; }
+    if (!run && !queued.length && !recentErr) { box.innerHTML = ""; box.dataset.sk = ""; return; }
+    if (box.dataset.sk !== "1") {
+      box.innerHTML = `<div class="job"><div class="row1"><div><b id="img_j_title">–</b> <span id="img_j_tag"></span></div>
+        <div><button class="btn sm" id="img_cancel">${t("job.cancel")}</button> <button class="btn sm ghost" id="img_cancel_all">${t("job.clear_queue")}</button></div></div>
+        <div class="prog" id="img_j_prog"><i style="width:0"></i></div><div class="kv" id="img_j_kv"></div><div class="qlist" id="img_j_q"></div><div id="img_j_err"></div></div>`;
+      box.dataset.sk = "1";
+      $("img_cancel").onclick = () => { const r = st && st.jobs.find(j => j.status === "running"); if (r) post("/api/images/cancel", { id: r.id }).catch(e => toast(e.message, true)); };
+      $("img_cancel_all").onclick = () => post("/api/images/cancel", { id: "queued" }).catch(e => toast(e.message, true));
+    }
     if (run) {
       const el = Math.max(0, Date.now() / 1000 - (run.t0 || Date.now() / 1000));
       const sub = run.img_idx ? ` · ${t("img.progress_sub", { i: run.img_idx, n: run.count, s: run.step, st: run.steps })}` : "";
-      box.innerHTML = `<div class="job"><div class="row1"><div><b>${esc(t(run.label || "img.phase_loading"))}</b> <span class="tag running">${t("job.s_running")}</span></div>
-        <button class="btn sm" id="img_cancel">${t("job.cancel")}</button></div>
-        <div class="prog${run.pct < 8 ? " ind" : ""}"><i style="width:${Math.min(100, run.pct || 0)}%"></i></div>
-        <div class="kv"><b>${esc(run.model)}</b> · ${run.w}×${run.h}${sub}${queued.length ? " · " + t("job.n_waiting", { n: queued.length }) : ""} · ${t("job.elapsed")} <b>${fmt(el, 0)} s</b> · ${t("job.peak")} VRAM <b>${fmt(run.vram_peak)}</b> / RAM <b>${fmt(run.ram_peak)}</b> GiB</div></div>`;
-      $("img_cancel").onclick = () => post("/api/images/cancel", { id: run.id }).catch(e => toast(e.message, true));
+      $("img_j_title").textContent = t(run.label || "img.phase_loading");
+      $("img_j_tag").innerHTML = `<span class="tag running">${t("job.s_running")}</span>`;
+      const prog = $("img_j_prog"); prog.hidden = false; prog.firstElementChild.style.width = `${Math.min(100, run.pct || 0)}%`; prog.classList.toggle("ind", (run.pct || 0) < 8);
+      $("img_j_kv").innerHTML = `<b>${esc(run.model)}</b> · ${run.w}×${run.h}${sub}${queued.length ? " · " + t("job.n_waiting", { n: queued.length }) : ""} · ${t("job.elapsed")} <b>${fmt(el, 0)} s</b> · ${t("job.peak")} VRAM <b>${fmt(run.vram_peak)}</b> / RAM <b>${fmt(run.ram_peak)}</b> GiB`;
+      $("img_cancel").hidden = false;
+      $("img_j_err").innerHTML = "";
     } else if (queued.length) {
-      box.innerHTML = `<div class="job"><div class="row1"><div><b>${t("img.queued_title", { n: queued.length })}</b> <span class="tag queued">${t("job.s_queued")}</span></div>
-        <button class="btn sm ghost" id="img_cancel_all">${t("job.clear_queue")}</button></div>
-        <div class="kv">${t("img.waiting_gpu")}</div></div>`;
-      $("img_cancel_all").onclick = () => post("/api/images/cancel", { id: "queued" }).catch(e => toast(e.message, true));
+      $("img_j_title").textContent = t("img.queued_title", { n: queued.length });
+      $("img_j_tag").innerHTML = `<span class="tag queued">${t("job.s_queued")}</span>`;
+      $("img_j_prog").hidden = true;
+      $("img_j_kv").textContent = t("img.waiting_gpu");
+      $("img_cancel").hidden = true;
+      $("img_j_err").innerHTML = "";
     } else if (recentErr) {
-      box.innerHTML = `<div class="job"><div class="row1"><div><b>${esc(recentErr.prompt.slice(0, 60))}</b> <span class="tag error">${t("job.s_error")}</span></div>
-        <span class="kv">${recentErr.w}×${recentErr.h} · ${fmt(recentErr.wall_s, 0)} s</span></div>${jobErrHtml(recentErr)}</div>`;
+      $("img_j_title").textContent = recentErr.prompt.slice(0, 60);
+      $("img_j_tag").innerHTML = `<span class="tag error">${t("job.s_error")}</span>`;
+      $("img_j_prog").hidden = true;
+      $("img_j_kv").textContent = `${recentErr.w}×${recentErr.h} · ${fmt(recentErr.wall_s, 0)} s`;
+      $("img_cancel").hidden = true;
+      $("img_j_err").innerHTML = jobErrHtml(recentErr);
+    }
+    $("img_cancel_all").hidden = !queued.length;
+    const qbox = $("img_j_q");
+    const order = queued.slice().reverse();
+    const qsig = JSON.stringify(order.map(j => [j.id, j.model, j.w, j.h, j.count, j.prompt]));
+    if (qbox.dataset.sig !== qsig) {
+      qbox.dataset.sig = qsig;
+      qbox.innerHTML = order.map((j, k) => `<div class="qrow" data-id="${j.id}"><b>${k + 1}</b><div class="qtx"><span><span class="tag qmode">${esc(j.model)}</span> ${esc(j.prompt.slice(0, 70))}</span><small>${j.w}×${j.h} · ${j.count}×</small></div>
+        <button class="btn sm ghost" data-a="del" title="${esc(t("q.remove"))}">✕</button></div>`).join("");
+      qbox.querySelectorAll(".qrow button").forEach(b => b.onclick = async () => {
+        try { await post("/api/images/cancel", { id: b.closest(".qrow").dataset.id }); clearTimeout(timer); poll(); }
+        catch (e) { toast(e.message, true); }
+      });
     }
   }
 
@@ -818,9 +846,12 @@ const Images = (() => {
       },
     };
     try {
+      const wasBusy = !!(st && (st.running || st.queued));
       await post("/api/images/submit", payload);
       clearTimeout(timer);
-      poll();
+      await poll();
+      if (wasBusy || (st && st.queued > 0)) toast(t("img.queued_toast", { n: (st && st.queued) || 1 }));
+      $("img_jobbox")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     } catch (e) {
       toast(e.message, true, e.hint || "");
     }
