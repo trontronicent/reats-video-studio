@@ -129,6 +129,7 @@ const EdStage = (() => {
       t = { x: g.t0.x + dx + sn.dx, y: g.t0.y + dy + sn.dy };
       guides(sn.gx, sn.gy);
     }
+    g.t = t;
     api().preview(q => { const c = M.clipOf(q, g.id); return !!c && M.setTransform(c, g.k, t); });
     EdInspector.tick(nowFrame());
     update();
@@ -140,7 +141,10 @@ const EdStage = (() => {
     guides(null, null);
     if (g.moved) {
       if (!keep) api().preview(() => true);               // back to the picture the drag started with
+      // a dragged corner of a title sets its font size: the zoom was only the live preview
+      else if (g.corner && g.t) api().preview(q => { const c = M.clipOf(q, g.id); if (!c) return false; M.setTransform(c, g.k, g.t); M.bakeTitle(q, c); return true; });
       api().endGesture(keep);
+      if (keep && g.corner) EdInspector.render();
     }
     EdInspector.tick(nowFrame());
     update();
@@ -156,7 +160,7 @@ const EdStage = (() => {
     const c0 = M.clipOf(api().proj(), id), g = c0 && geo(c0);
     if (!g) return;
     const k = local(c0, nowFrame());
-    api().commit(q => M.arrange(M.clipOf(q, id), g, q.settings.w, q.settings.h, k, op));
+    api().commit(q => { const c = M.clipOf(q, id), a = M.arrange(c, g, q.settings.w, q.settings.h, k, op), b = M.bakeTitle(q, c); return a || b; });
   }
   /** menu entries for a clip with a picture */
   function menu(id) {

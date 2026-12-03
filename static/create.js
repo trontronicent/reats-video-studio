@@ -143,7 +143,7 @@ const Create = (() => {
     $("c_audio").disabled = m === "a2v";
     if (m === "flf" || m === "cont" || (m === "a2v" && imgs.end.file)) $("c_upscale").checked = false;
     $("c_upscale").disabled = m === "flf" || m === "cont" || kfs.length > 0 || (m === "a2v" && !!imgs.end.file);
-    renderKf();
+    renderKf(); renderSlot();
     if (!silent) { persist(); scheduleCheck(); }
   }
   function setLenMode(m, silent) {
@@ -321,6 +321,7 @@ const Create = (() => {
       pl.removeAttribute("src"); pl.load();
       pl.hidden = true; clr.hidden = true; matchBtn.disabled = true; if ($("c_aud_set_dur")) $("c_aud_set_dur").disabled = true; wrap.hidden = true;
     }
+    renderSlot();
   }
   let audLoops = [];
   function renderLoops() {
@@ -719,6 +720,54 @@ const Create = (() => {
     onInput(); $("c_prompt").focus();
   }
 
+  /* ------------------------------------------------ video for a range of the editor timeline */
+  // `slot` = where the next generation belongs; it counts only while exactly its sound is loaded in audio -> video.
+  // Submitted jobs are remembered per browser, so the result also finds its place after a reload.
+  const LS_SLOT = "vs_a2v_slot", LS_PENDING = "vs_a2v_pending";
+  const readLs = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+  const writeLs = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
+  let slot = readLs(LS_SLOT, null), placing = false;
+  const slotActive = () => !!slot && mode === "a2v" && aud.file === slot.file;
+  function renderSlot() {
+    const box = $("c_slot"); if (!box) return;
+    box.hidden = !slotActive();
+    if (!box.hidden) $("c_slot_t").textContent = t("a2v.slot", { project: slot.name, range: slot.label });
+  }
+  function setSlot(s) { slot = s; writeLs(LS_SLOT, s); renderSlot(); }
+  async function fromTimeline(where, src) {
+    await post("/api/draft/snapshot", { data: cfg(), label: "before_load" }).catch(() => { });   // the previous setup stays in the history
+    await setCfg({ mode: "a2v", audio_file: src.audio, audio_start: 0, audio_end: src.sec, audio_bpm: src.bpm, image_start: src.image, image_end: "",
+      keyframes: [], width: src.width, height: src.height, fps: src.fps, seconds: src.sec, length_mode: "seconds" });
+    setSlot({ ...where, file: src.audio });
+    persist(); scheduleCheck(); $("c_prompt").focus(); toast(t("a2v.slot_ready"));
+  }
+  function remember(ids) {
+    if (slotActive() && ids && ids.length) writeLs(LS_PENDING, [...readLs(LS_PENDING, []), { ...slot, ids, t: Date.now() }]);
+  }
+  /** the first finished take of every remembered generation goes onto the timeline */
+  async function placePending() {
+    const lib = App.getLib();
+    if (placing || !st || !lib.length) return;
+    const todo = readLs(LS_PENDING, []);
+    if (!todo.length) return;
+    placing = true;
+    for (const e of todo) {
+      const hit = e.ids.find(id => lib.some(i => i.id === id));
+      const alive = e.ids.some(id => { const j = st.jobs.find(x => x.id === id); return j ? !["error", "cancelled"].includes(j.status) : !!(st.running || st.queued) || Date.now() - e.t < 20000; });   // young: `st` may predate the submit
+      if (!hit && alive) continue;
+      const drop = () => writeLs(LS_PENDING, readLs(LS_PENDING, []).filter(x => x.ids[0] !== e.ids[0]));
+      drop();                                                          // before placing: a second window must not do it too
+      if (!hit) continue;
+      try { await Editor.placeResult(e, hit); }
+      catch (err) {
+        const tries = (e.tries || 0) + 1;
+        if (tries < 3) writeLs(LS_PENDING, [...readLs(LS_PENDING, []), { ...e, tries }]);
+        else toast(t("ed.a2v_place_failed") + " " + err.message, true);
+      }
+    }
+    placing = false;
+  }
+
   /* ------------------------------------------------ Gemma preview (runs only the prompt enhancement) */
   let previewJob = null;
   async function enhPreview() {
@@ -868,7 +917,10 @@ const Create = (() => {
       }
       if (vidAud.gain) vidAud.gain.gain.value = act.volume;
     };
+    /** the second video only loads when looping needs it: one download and one decoder less per opened video */
+    const arm = () => { if (loopOn && !stb.getAttribute("src")) stb.src = url; };
     const primeStandby = () => {
+      arm();
       if (primed || !stb.isConnected) return;
       primed = true;
       stb.muted = true;
@@ -951,7 +1003,13 @@ const Create = (() => {
       }
       const prev = act, next = stb;
       const p = next.play();
+      let settled = false;
+      const restart = () => { swapping = false; try { prev.currentTime = 0; } catch { } prev.play().catch(() => { }); };
+      // a play() that never settles (decoder busy, tab in the background) must not freeze the loop for good
+      const guard = setTimeout(() => { if (settled) return; settled = true; next.pause(); restart(); }, 1500);
       const finish = () => {
+        if (settled) { if (next !== act) next.pause(); return; }
+        settled = true; clearTimeout(guard);
         next.classList.remove("vstandby"); next.classList.add("active");
         prev.classList.remove("active"); prev.classList.add("vstandby");
         prev.pause();
@@ -960,7 +1018,7 @@ const Create = (() => {
         swapping = false;
         tick();
       };
-      if (p && p.then) p.then(finish).catch(() => { swapping = false; prev.currentTime = 0; prev.play().catch(() => { }); });
+      if (p && p.then) p.then(finish).catch(() => { if (settled) return; settled = true; clearTimeout(guard); restart(); });
       else finish();
     };
     const tick = () => {
@@ -992,10 +1050,12 @@ const Create = (() => {
       });
       v.addEventListener("volumechange", () => { if (v === act) syncAudioState(); });
     });
+    arm();
     return {
       get active() { return act; },
       setLoop(on) {
         loopOn = !!on;
+        arm();
         if (loopOn && !act.paused) { primeStandby(); tick(); if (hasAudio) startMasterAudio(act.currentTime); }
         else if (!loopOn) { if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; } disableMasterAudio(); }
       },
@@ -1006,9 +1066,10 @@ const Create = (() => {
   function renderDetail() {
     const lib = App.getLib(), it = lib.find(i => i.id === selId), box = $("detail"), play = autoplay; autoplay = false;
     // Only rebuild when the data changed: rebuilding every poll would recreate <video> and restart playback.
-    // The rating is left out: it is updated in place (renderRate), so rating a video does not restart it.
+    // The rating is left out: it is updated in place (renderRate), so rating a video does not restart it. So is ffprobe: it arrives
+    // shortly after a video is opened for the first time (and bumps the library), which used to rebuild the player mid-load.
     const ch = it ? App.chain(it.id) : null;
-    const sig = it ? JSON.stringify({ ...it, rating: 0, chain: [ch.parts.map(p => p.id), ch.children.map(c => c.id)] }) : (lib.length ? "pick" : "empty");
+    const sig = it ? JSON.stringify({ ...it, rating: 0, ffprobe: undefined, chain: [ch.parts.map(p => p.id), ch.children.map(c => c.id)] }) : (lib.length ? "pick" : "empty");
     if (sig === detailSig) { renderRate(); return; } detailSig = sig;
     stopVidPingPong();
     box.querySelectorAll("video").forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); });
@@ -1084,7 +1145,7 @@ const Create = (() => {
     const bpmTxt = abpm > 0 ? (abpm % 1 === 0 ? String(abpm) : fmt(abpm, 1)) : "";
     box.innerHTML = `
     <div class="dhead">
-      <div class="player ${App.orient(it.w, it.h)}"><div class="vstage"><video class="active" controls playsinline preload="auto" src="${url}"></video><video class="vstandby" controls playsinline preload="auto" src="${url}"></video></div>
+      <div class="player ${App.orient(it.w, it.h)}"><div class="vstage"><video class="active" controls playsinline preload="auto"${it.thumb ? ` poster="/thumb/${it.id}.jpg"` : ""} src="${url}"></video><video class="vstandby" controls playsinline preload="auto"></video></div>
         <div class="pbar"><label class="tg slim" title="${esc(t("tip.detail.repeat"))}"><input type="checkbox" id="d_loop" ${App.prefs().loop ? "checked" : ""}><span class="sw"></span><span class="t">${t("detail.repeat")}</span></label>
           <span class="grow"></span><button class="btn sm" id="d_fr_start" title="${esc(t("tip.frame.to_start"))}">${t("frame.to_start")}</button><button class="btn sm ghost" id="d_fr_end" title="${esc(t("tip.frame.to_end"))}">${t("frame.to_end")}</button><button class="btn sm ghost" id="d_fr_lib" title="${esc(t("frame.to_lib_tip"))}">${t("frame.to_lib")}</button></div></div>
       <div style="min-width:0">
@@ -1093,7 +1154,7 @@ const Create = (() => {
         <div class="rate" id="d_rate"></div>${chainHtml(it, ch)}${upChain}
         <div class="acts">${ext ? "" : `<button class="btn pri" id="d_load" title="${esc(t("tip.detail.load_all"))}">${t("detail.load_all")}</button><button class="btn" id="d_prompt" title="${esc(t("tip.detail.only_prompt"))}">${t("detail.only_prompt")}</button><button class="btn" id="d_seed" title="${esc(t("tip.detail.take_seed"))}">${t("detail.take_seed")}</button>`}
           <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button><button class="btn" id="d_editor" title="${esc(t("send.editor_tip"))}">✂ ${esc(t("send.editor"))} ▾</button>
-          <a class="btn" href="${url}" download title="${esc(t("tip.detail.download"))}">${t("detail.download")}</a><button class="btn ghost danger sm" id="d_del" style="background:transparent;color:var(--err)" title="${esc(t("tip.detail.remove"))}">${t("detail.remove")}</button></div>
+          <a class="btn" href="${url}" download title="${esc(t("tip.detail.download"))}">${t("detail.download")}</a><button class="btn ghost danger" id="d_del" style="background:transparent;color:var(--err)" title="${esc(t("tip.detail.remove"))}">${t("detail.remove")}</button></div>
         <div class="d_meta_row">
           <select id="d_cat" title="${esc(t("img.category_lbl"))}">
             <option value="">${esc(t("ml.cat_none"))}</option>
@@ -1431,13 +1492,14 @@ const Create = (() => {
       }
       if (pendingSel && App.getLib().some(i => i.id === pendingSel)) { const id = pendingSel; pendingSel = null; App.select(id, true); }
       renderJobs(); checkPreview(); titleProgress(); goInfo();
+      placePending();
     } catch (e) { }
     clearTimeout(timer); timer = setTimeout(poll, st && (st.running || st.queued) ? 700 : 2500);
   }
   async function go() {
     const c = cfg(); if (!c.prompt.trim()) { toast(t("c.need_prompt"), true); return; }
     if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => { });   // for "job done" in a background tab
-    try { await flush(true); const r = await post("/api/create/submit", c); if (r.notes && r.notes.length) toast(r.notes.map(I18N.msg).join(" ")); clearTimeout(timer); poll(); }
+    try { await flush(true); const r = await post("/api/create/submit", c); remember(r.ids); if (r.notes && r.notes.length) toast(r.notes.map(I18N.msg).join(" ")); clearTimeout(timer); poll(); }
     catch (e) { toast(e.message, true); }
   }
 
@@ -1646,11 +1708,14 @@ const Create = (() => {
     };
     const endWaveDrag = () => { if (wDrag) { wDrag = null; waveCv.classList.remove("dragging"); persist(); scheduleCheck(); } };
     waveCv.onpointerup = endWaveDrag; waveCv.onpointercancel = endWaveDrag;
+    $("c_slot_x").onclick = () => setSlot(null);
     window.addEventListener("vs:lang", () => {
+      renderSlot();
       dstat(dkind); fillSource(); refreshCont(false); audMeta();
       for (const id of ["c_lora1", "c_lora2"]) fillSelect(id, O.loras, null, true);
       if (!O.loras.length) $("c_lorahint").textContent = t("c.no_loras");
       syncDerived(); renderKf(); renderLoops(); drawAudioWave(); scheduleCheck();
+      $("jobbox").dataset.sk = ""; renderJobs();                       // the job box is built once: rebuild it in the new language
       detailSig = ""; renderDetail();
     });
     const kfBlk = $("c_blk_kf");
@@ -1701,7 +1766,7 @@ const Create = (() => {
   }
 
   return {
-    init, cfg, redraw, activate: () => { redraw(); }, useGeneratedImage, continueFrom, fillGap,
+    init, cfg, redraw, activate: () => { redraw(); }, useGeneratedImage, continueFrom, fillGap, fromTimeline,
     /** gapless looping player for two stacked videos of the same file inside box .vstage (also used by the editor preview) */
     seamless: (box, url, it) => { stopVidPingPong(); return setupPingPongPlayer(box, true, url, it); }, stopSeamless: stopVidPingPong,
     select: id => { selId = id; renderDetail(); }, rated: id => { if (id === selId) renderRate(); }, libChanged: () => { fillSource(); if (selId && !App.getLib().some(i => i.id === selId)) selId = null; renderDetail(); },

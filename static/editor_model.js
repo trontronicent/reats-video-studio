@@ -296,7 +296,7 @@ const EdModel = (() => {
     const base = { src_in: 0, src_out: len, start, name: spec.name || "" };
     if (vKind === "video") {
       const c = { ...base, id: uid("c"), track: main, asset: { type: spec.type, id: spec.id }, fit: "fit" };
-      if (spec.type === "title") c.title = { text: spec.text || "", size: 12, color: "#ffffff", pos: "center", box: false };
+      if (spec.type === "title") c.title = { text: spec.text || "", size: TITLE_SIZES.l, color: "#ffffff", pos: "center", box: false, wrap: true };
       p.clips.push(c); ids.push(c.id);
       if (spec.type === "video" && spec.audio) {
         let at = findTrack(p, "audio", start, len);
@@ -340,6 +340,31 @@ const EdModel = (() => {
     }
     const ids = addAsset(p, spec, start, tid);
     return ids ? { ids, track: clipOf(p, ids[0]).track, start } : null;
+  }
+
+  // ---------------------------------------------------------------- generating a video for a stretch of the timeline
+  /** LTX length for `len` frames at project fps F: the nearest generation fps, frames 8n+1 rounded up (so the video
+      covers the range), at most 20 s / 481 frames. */
+  function ltxSlot(len, F) {
+    const fps = [24, 25, 48, 50].includes(F) ? F : F >= 49 ? 50 : F > 40 ? 48 : F >= 25 ? 25 : 24;
+    const s = len / F, maxSec = Math.min(20, 481 / fps);
+    const frames = Math.min(481, 8 * Math.max(1, Math.ceil((s * fps - 1) / 8 - 1e-9)) + 1);
+    return { fps, frames, sec: Math.min(20, frames / fps), maxSec, ok: s <= maxSec + 1e-9 };
+  }
+  /** generation size with the project's aspect: long side 768-1280, both sides on the 32 grid */
+  function ltxSize(w, h) {
+    const long = Math.max(w, h), k = Math.min(1280, Math.max(768, long)) / long;
+    return [w, h].map(v => Math.max(256, Math.round(v * k / 32 - 1e-6) * 32));            // ties go down, like Create's presets (1280x704)
+  }
+  /** put a generated picture over its range: on the top video track if it is free, shown and unlocked there, else on a
+      new one above. No sound (the timeline already plays it). Returns {ids, track, start}. */
+  function placeResult(p, spec, from) {
+    const start = Math.max(0, Math.round(from)), len = Math.max(1, Math.round(spec.len));
+    const top = p.tracks.find(t => t.kind === "video");
+    const tid = top && !top.lock && !top.mute && free(p, top.id, start, len) ? top.id : addTrack(p, "video");
+    const ids = addAsset(p, { ...spec, len, audio: false }, start, tid);
+    clipOf(p, ids[0]).fit = "fill";
+    return { ids, track: tid, start };
   }
 
   // ---------------------------------------------------------------- clipboard
@@ -688,6 +713,48 @@ const EdModel = (() => {
     }
     return ch;
   }
+  // ---------------------------------------------------------------- titles: `size` (% of the frame height) is the one number
+  const TITLE_SIZE = [1, 40], TITLE_SIZES = { s: 3.5, m: 5, l: 7, xl: 10 };
+  /** a fixed zoom on a title (dragged on the monitor, arranged from the menu) becomes its font size; the text stays where
+      it is. An animated zoom is left alone. */
+  function bakeTitle(p, c) {
+    if (!c.title || keysOf(c, "scale").length) return false;
+    const s = baseOf(c, "video", "scale");
+    if (s === 1) return false;
+    const W = p.settings.w, H = p.settings.h, old = c.title.size || 12;
+    const size = Math.max(TITLE_SIZE[0], Math.min(TITLE_SIZE[1], Math.round(old * s * 100) / 100)), rest = s * old / size;
+    // top and bottom titles sit at a margin: zooming about the frame centre moved them towards or away from it
+    const m = Math.round(Math.min(W, H) * 0.06), edge = c.title.pos === "top" ? m - H / 2 : c.title.pos === "bottom" ? H / 2 - m : 0;
+    const dy = Math.round((s - rest) * edge);
+    c.title = { ...c.title, size };
+    if (Math.abs(rest - 1) < 0.001) delete c.scale; else c.scale = Math.round(rest * 10000) / 10000;
+    if (dy) {
+      if (keysOf(c, "y").length) c.curves.y = c.curves.y.map(k => ({ ...k, v: k.v + dy }));
+      else { const y = Math.round(baseOf(c, "video", "y") + dy); if (y) c.y = y; else delete c.y; }
+    }
+    return true;
+  }
+  /** give every other title the look of title `id`: size, colour and box, with `place` also the position on the frame */
+  function styleTitles(p, id, place) {
+    const src = clipOf(p, id);
+    if (!src || !src.title) return 0;
+    bakeTitle(p, src);
+    let n = 0;
+    for (const c of p.clips) {
+      if (c === src || !c.title || (trackOf(p, c.track) || {}).lock) continue;
+      const before = JSON.stringify(c);
+      bakeTitle(p, c);
+      c.title = { ...c.title, size: src.title.size, color: src.title.color, box: src.title.box };
+      if (!keysOf(c, "scale").length) { if (src.scale != null && !keysOf(src, "scale").length) c.scale = src.scale; else delete c.scale; }
+      if (place) {
+        c.title.pos = src.title.pos;
+        for (const k of ["x", "y"]) if (!keysOf(c, k).length) { if (src[k] != null) c[k] = src[k]; else delete c[k]; }
+      }
+      if (JSON.stringify(c) !== before) n++;
+    }
+    return n;
+  }
+
   const PLACES = ["center", "tl", "tr", "bl", "br"];
   /** one-click arrangements. op: a PLACES entry, {size: factor}, "original" (1 source pixel = 1 frame pixel) or "reset" */
   function arrange(c, geo, W, H, k, op) {
@@ -757,8 +824,8 @@ const EdModel = (() => {
   return { dur, end, uid, clone, trackOf, clipOf, clipsOn, projectEnd, group, expand, free, overlapsAny, snapTo, edges,
     move, trim, split, remove, unlink, link, findTrack, addTrack, removeTrack, addAsset, loopRange, loopPos, segment, db2lin, panGains, envAt,
     XF, halves, win, anchor, prune, spans, cuts, nearestCut, edgeAt, transOf, addTransition, addAtEdge, removeTransition, setTransition, at, frozen,
-    isStill, PARAMS, EASES, BEZ_DEF, BEZ_Y, cpOf, clampCp, curveAt, keysOf, baseOf, valueAt, setKey, moveKey, insertKey, removeKey, clearCurve, shiftCurves,
+    isStill, TITLE_SIZE, TITLE_SIZES, bakeTitle, styleTitles, PARAMS, EASES, BEZ_DEF, BEZ_Y, cpOf, clampCp, curveAt, keysOf, baseOf, valueAt, setKey, moveKey, insertKey, removeKey, clearCurve, shiftCurves,
     fitRect, boxOf, inBox, transformAt, scaleAbout, dragFactor, snapBox, setParam, setTransform, arrange, PLACES,
-    trackEnd, kindOf, mainTrack, placeAsset, copy, paste, duplicate, gapAt, closeGap, slip, moveTrack, toggleMarker, editPoint, beats };
+    trackEnd, kindOf, mainTrack, placeAsset, ltxSlot, ltxSize, placeResult, copy, paste, duplicate, gapAt, closeGap, slip, moveTrack, toggleMarker, editPoint, beats };
 })();
 if (typeof module !== "undefined") module.exports = EdModel;

@@ -36,11 +36,11 @@ const EdSide = (() => {
       html = v.map(i => row("audio", i.id, "", `<span class="th-glyph">♪</span><em>${esc(AudioLib.durTxt(i.duration))}</em>`, i.name || i.file,
         `${fmt(i.duration, 1)} s${i.bpm ? " · " + Math.round(i.bpm) + " BPM" : ""}`, AudioLib.srcLabel(i.source), { cls: "aud", play: AudioLib.playingId() === i.id })).join("");
     } else {
-      const G = Editor.api.XF_GLYPH, exact = Editor.api.XF_EXACT;
+      const G = Editor.api.XF_GLYPH;
       const title = matches([t("ed.title")]) ? row("title", "title", "", `<span class="th-glyph">T</span>`, t("ed.title"), t("ed.title_sub"), "", { cls: "fx" }) : "";
       const xs = EdModel.XF.filter(k => matches([k, t("ed.xf_" + k)]));
       html = title + (xs.length ? `<div class="li-head lbl">${esc(t("ed.bin_xf"))}</div>` : "")
-        + xs.map(k => row("xf", k, "", `<span class="th-glyph">${G[k]}</span>`, t("ed.xf_" + k), t(exact.has(k) ? "ed.xf_exact" : "ed.xf_approx"), "", { cls: "fx" })).join("");
+        + xs.map(k => row("xf", k, "", `<span class="th-glyph">${G[k]}</span>`, t("ed.xf_" + k), "", "", { cls: "fx" })).join("");
       n = total = xs.length + (title ? 1 : 0);
     }
     $("libcount").textContent = n + (n !== total ? " / " + total : "");
@@ -115,6 +115,10 @@ const EdSide = (() => {
       }
       if (editing && el.classList.contains("li")) mark(el);
     });
+    // resting on an effect shows what it does
+    const xfRow = e => e.target.closest('.li[data-asset="xf"]');
+    lib.addEventListener("mouseover", e => { const el = xfRow(e); if (el && !el.contains(e.relatedTarget)) EdXfade.hover(el, el.dataset.id, t("ed.xf_" + el.dataset.id)); });
+    lib.addEventListener("mouseout", e => { const el = xfRow(e); if (el && !el.contains(e.relatedTarget)) EdXfade.hide(); });
     lib.addEventListener("dblclick", e => { const el = rowOf(e); if (editing && el && el.classList.contains("li") && !e.target.closest(".li-btn")) Editor.add(assetOf(el)); });
     lib.addEventListener("keydown", e => {
       const el = rowOf(e);

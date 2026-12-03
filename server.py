@@ -37,7 +37,7 @@ def status():
             "gpu_ok": C.MON["gpu_ok"], "gpu_error": C.MON["gpu_error"],
             "sample": ({k: round(v, 2) for k, v in s.items()} if s else None),
             "tester": tester.T["status"], "lib_rev": create.LIB["rev"], "img_lib_rev": img_library.STATE["rev"], "aud_lib_rev": audio_library.STATE["rev"],
-            "errors_count": len(C.ERRORS),
+            "errors_count": len(C.ERRORS), "version": C.VERSION,
         }
 
 
@@ -283,7 +283,7 @@ class H(BaseHTTPRequestHandler):
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 g = lambda k, d="": (q.get(k) or [d])[0]
                 w, h = editor._int(g("w"), 64, 3840, 1280), editor._int(g("h"), 64, 3840, 704)
-                png = editor_titles.png_bytes({"text": g("text"), "size": g("size", "12"), "color": g("color"), "pos": g("pos"), "box": g("box") == "1"}, w, h)
+                png = editor_titles.png_bytes({"text": g("text"), "size": g("size", "12"), "color": g("color"), "pos": g("pos"), "box": g("box") == "1", "wrap": g("wrap") == "1"}, w, h)
                 self.send(200, png, "image/png", {})
             elif p == "/api/audio_lib/library":
                 self.send(200, audio_library.list_all())
@@ -396,6 +396,8 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/editor/project/delete":
                 editor.delete(b["id"])
                 self.send(200, {"ok": True})
+            elif p == "/api/editor/a2v_source":
+                self.send(200, editor_export.a2v_source(b.get("project"), b.get("range"), b.get("fps"), b.get("frames")))
             elif p == "/api/editor/export":
                 self.send(200, editor_export.submit(b["id"], b.get("opts")))
             elif p == "/api/video/import/cancel":
@@ -603,5 +605,5 @@ if __name__ == "__main__":
     threading.Thread(target=editor_export.worker, daemon=True).start()
     threading.Thread(target=editor_proxy.worker, daemon=True).start()
     threading.Thread(target=video_import.worker, daemon=True).start()
-    print("Reat's Video Studio: http://127.0.0.1:%d" % UI_PORT, flush=True)
+    print("Reat's Video Studio %s: http://127.0.0.1:%d" % (C.VERSION, UI_PORT), flush=True)
     srv.serve_forever()

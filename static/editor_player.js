@@ -219,18 +219,36 @@ const EdPlayer = (() => {
   }
 
   // ---------------------------------------------------------------- video
+  const fails = new Map();       // url -> failed loads
+  const dead = v => !!v.dataset.dead && performance.now() > +v.dataset.dead;
+  /** back on screen (browser tab or studio tab): drop videos that came up empty, paint the others again */
+  function revive(back) {
+    if (playing || !canvas || !canvas.offsetParent) return;
+    fails.clear();
+    for (const map of [vids, spares]) for (const [id, v] of map) {
+      if (v.error || v.networkState === 3 || (back && v.readyState === 0)) { unload(v); map.delete(id); }
+      else if (back && !v.seeking) v.currentTime = v.currentTime;
+    }
+    draw();
+  }
   function makeVideo(url) {
     const v = document.createElement("video");
     v.muted = true; v.preload = "auto"; v.playsInline = true; v.crossOrigin = "anonymous";
     v.dataset.url = url; v.src = url;
     v.addEventListener("seeked", () => { if (!playing) draw(); });
     v.addEventListener("loadeddata", () => { if (!playing) draw(); });
+    v.addEventListener("error", () => {                           // replaced by a fresh element a moment later, a few times
+      const n = fails.get(url) || 0;
+      if (!v.getAttribute("src") || n >= 3) return;
+      fails.set(url, n + 1); v.dataset.dead = performance.now() + 700;
+      setTimeout(() => { if (!playing) draw(); }, 750);
+    });
     return v;
   }
   const unload = v => { v.pause(); v.removeAttribute("src"); v.load(); };
   function vidFor(c, url) {
     let v = vids.get(c.id);
-    if (!v || (v.dataset.url !== url && !playing)) {            // a proxy that finishes during playback waits for the next pause
+    if (!v || dead(v) || (v.dataset.url !== url && !playing)) {            // a proxy that finishes during playback waits for the next pause
       if (v) unload(v);
       v = makeVideo(url);
       vids.set(c.id, v);
@@ -255,7 +273,7 @@ const EdPlayer = (() => {
     for (const c of videoClipsAt(P(), loop[0])) {
       const url = videoUrlOf(c);
       let v = spares.get(c.id);
-      if (!v || v.dataset.url !== url) { if (v) unload(v); v = makeVideo(url); spares.set(c.id, v); }
+      if (!v || dead(v) || v.dataset.url !== url) { if (v) unload(v); v = makeVideo(url); spares.set(c.id, v); }
       const want = wantAt(c, loop[0], v);
       if (!v.seeking && Math.abs(v.currentTime - want) > 0.5 / fps()) v.currentTime = want;
     }
@@ -286,11 +304,11 @@ const EdPlayer = (() => {
     let stale = false;                                              // a video on screen has no frame yet
     const vts = p.tracks.filter(x => x.kind === "video" && !x.mute).reverse();
     /** draw clip c as it looks at timeline frame fr (fr may lie in a transition handle: clamp to the source) */
-    const paint = (c, dx, dy) => {
+    const paint = (c, dx, dy, into) => {
       const m = media(c.asset);
       const url = c.asset.type === "title" ? titleUrl(c) : m && (m.viewUrl || m.url);
       if (!url) return;
-      const k = fr - c.start, val = name => M.valueAt(c, "video", name, k), g = bg;
+      const k = fr - c.start, val = name => M.valueAt(c, "video", name, k), g = into || bg;
       /** draw a source with the clip's fit, transform and opacity: the fitted frame is scaled about the centre, then moved */
       const put = (src, sw, sh) => {
         const r = M.fitRect(c.fit, sw, sh, W, H), sc = val("scale"), px = W / p.settings.w;
@@ -343,40 +361,10 @@ const EdPlayer = (() => {
     for (const [id, v] of spares) if (!M.clipOf(p, id)) { unload(v); spares.delete(id); }
   }
 
-  /** preview of an xfade transition; types without a cheap canvas equivalent are shown as a dissolve. For an effect on
-      one clip a or b is null: that side shows what lies underneath (upper: not the base track) */
+  /** an xfade transition of the timeline, drawn like the export (EdXfade) */
   function transition(g, w, painter, W, H, upper) {
-    const { x, a, b } = w, q = Math.max(0, Math.min(1, w.prog));
-    const paint = (c, dx, dy) => { if (c) painter(c, dx, dy); };
-    /** `front` shows inside the shape, `back` everywhere - or only outside it when there is no front clip */
-    const reveal = (back, front, shape) => {
-      g.save();
-      if (!front) { g.beginPath(); g.rect(0, 0, W, H); shape(); g.clip("evenodd"); }
-      paint(back, 0, 0);
-      g.restore();
-      g.save(); g.beginPath(); shape(); g.clip(); paint(front, 0, 0); g.restore();
-    };
-    const rect = (rx, ry, rw, rh) => () => g.rect(rx, ry, rw, rh);
-    const circle = r => () => { r = Math.max(0.1, r); g.moveTo(W / 2 + r, H / 2); g.arc(W / 2, H / 2, r, 0, Math.PI * 2); };
-    const dip = x.type === "fadeblack" || x.type === "fadewhite";
-    switch (dip && upper && !(a && b) ? "fade" : x.type) {                 // a colour dip would hide the tracks underneath
-      case "fadeblack": case "fadewhite": {
-        const col = x.type === "fadeblack" ? "#000" : "#fff";
-        if (q < 0.5) { paint(a, 0, 0); g.globalAlpha = q * 2; } else { paint(b, 0, 0); g.globalAlpha = (1 - q) * 2; }
-        g.fillStyle = col; g.fillRect(0, 0, W, H); g.globalAlpha = 1; return;
-      }
-      case "wipeleft": reveal(a, b, rect(W * (1 - q), 0, W * q, H)); return;
-      case "wiperight": reveal(a, b, rect(0, 0, W * q, H)); return;
-      case "wipeup": reveal(a, b, rect(0, H * (1 - q), W, H * q)); return;
-      case "wipedown": reveal(a, b, rect(0, 0, W, H * q)); return;
-      case "slideleft": paint(a, -W * q, 0); paint(b, W * (1 - q), 0); return;
-      case "slideright": paint(a, W * q, 0); paint(b, -W * (1 - q), 0); return;
-      case "slideup": paint(a, 0, -H * q); paint(b, 0, H * (1 - q)); return;
-      case "slidedown": paint(a, 0, H * q); paint(b, 0, -H * (1 - q)); return;
-      case "circleopen": reveal(a, b, circle(Math.hypot(W, H) / 2 * q)); return;
-      case "circleclose": reveal(b, a, circle(Math.hypot(W, H) / 2 * (1 - q))); return;
-      default: g.globalAlpha = b ? 1 : 1 - q; paint(a, 0, 0); g.globalAlpha = q; paint(b, 0, 0); g.globalAlpha = 1;
-    }
+    const side = c => (c ? (ctx, dx, dy) => painter(c, dx, dy, ctx) : null);
+    EdXfade.draw(g, w.x.type, Math.max(0, Math.min(1, w.prog)), side(w.a), side(w.b), W, H, upper, playing);
   }
 
   /** peak levels 0..1 of the master (for the meter) */
@@ -393,6 +381,6 @@ const EdPlayer = (() => {
     vids.clear(); dropSpares();
   }
 
-  return { init, play, pause, toggle, seek, refresh, setLoop, draw, prefetch, levels, resize, release,
+  return { init, play, pause, toggle, seek, refresh, setLoop, draw, revive, prefetch, levels, resize, release,
     time: () => (playing ? now() : t), isPlaying: () => playing, isLoading: () => loading };
 })();

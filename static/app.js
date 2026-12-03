@@ -91,12 +91,14 @@ const App = (() => {
       else if (name === "editor") { if (typeof Editor !== "undefined") Editor.activate(); }
       else Create.activate();
     }
+    setTimeout(() => VHeal.check(), 0);
     refreshPinnedKeys();
   }
 
   /* ---- header: meters, server pill, server button */
   function renderStatus() {
     const s = status; if (!s) return;
+    if (s.version) $("app_ver").textContent = "v" + s.version;
     const sm = s.sample;
     if (sm) {
       $("m_vram").textContent = fmt(sm.vram) + " / " + fmt(s.vram_total, 0); $("m_ram").textContent = fmt(sm.ram) + " / " + fmt(s.ram_total, 0);
@@ -228,24 +230,32 @@ const App = (() => {
       setTab("create");
     });
     $("lib").querySelectorAll(".li, .lg").forEach(el => {
-      el.onmouseenter = () => { clearTimeout(hvTimer); hvTimer = setTimeout(() => showPv(el), 350); };
+      el.onmouseenter = () => hoverPreview(el, el.dataset.id || el.dataset.rep);
       el.onmouseleave = hidePv;
     });
   }
-  /* ---- hover preview: a larger muted, looping player next to the library row */
-  let hvTimer = null;
+  /* ---- hover preview: a larger muted, looping player next to the library row or media library card */
+  let hvTimer = null, hvEl = null;
+  function hoverPreview(el, id, card) { clearTimeout(hvTimer); hvEl = el; hvTimer = setTimeout(() => showPv(el, id, card), 350); }
+  /** the hovered element was rendered away: no mouseleave will come */
+  function dropPreview() { if (hvEl && !hvEl.isConnected) hidePv(); }
   const videoUrl = it => "/out/" + it.file.split("/").map(encodeURIComponent).join("/");
-  function showPv(el) {
+  function showPv(el, id, card) {
     if (Menu.isOpen()) return;
-    const it = lib.find(i => i.id === (el.dataset.id || el.dataset.rep)); if (!it || !el.isConnected) return;
+    const it = lib.find(i => i.id === id); if (!it || !el.isConnected) return;
     let box = $("hoverpv");
     if (!box) { box = document.createElement("div"); box.id = "hoverpv"; box.innerHTML = `<video muted loop playsinline autoplay></video><div class="kv"></div>`; document.body.appendChild(box); }
-    const w = it.h > it.w ? 210 : 340, h = Math.round(w * it.h / it.w), r = el.getBoundingClientRect(), side = $("lib").getBoundingClientRect();
-    Object.assign(box.style, { left: side.right + 10 + "px", top: Math.max(60, Math.min(window.innerHeight - h - 40, r.top)) + "px", width: w + "px" });
+    let w = it.h > it.w ? (card ? 320 : 210) : (card ? 540 : 340), h = Math.round(w * it.h / it.w);
+    const maxH = window.innerHeight - 110; if (h > maxH) { h = maxH; w = Math.round(h * it.w / it.h); }
+    // next to the sidebar for its rows; beside a card on whichever side has room
+    const r = (card || el).getBoundingClientRect();
+    let left = card ? r.right + 10 : $("lib").getBoundingClientRect().right + 10;
+    if (card && left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 10);
+    Object.assign(box.style, { left: left + "px", top: Math.max(60, Math.min(window.innerHeight - h - 40, r.top)) + "px", width: w + "px" });
     const v = box.querySelector("video"); v.style.height = h + "px";
     if (v.dataset.id !== it.id) { v.dataset.id = it.id; v.src = videoUrl(it); }
     v.play().catch(() => { });
-    box.querySelector(".kv").textContent = `${it.w}×${it.h} · ${fmt(it.sec, 1)} s · #${it.seed}`;
+    box.querySelector(".kv").textContent = `${it.w}×${it.h} · ${fmt(it.sec, 1)} s` + (it.seed !== "" && it.mode !== "upload" && it.mode !== "edit" ? " · #" + it.seed : "");
     box.hidden = false;
   }
   function hidePv() {
@@ -475,7 +485,8 @@ const App = (() => {
       const target = tab === "images" && $("img_q") ? $("img_q") : tab === "media" && $("ml_q") ? $("ml_q") : tab === "editor" ? $("side_q") : $("q");
       if (target) { target.focus(); target.select(); }
     });
-    $("lib").addEventListener("scroll", hidePv); $("lib").addEventListener("click", hidePv);
+    document.addEventListener("scroll", e => { if (hvEl && e.target.contains(hvEl)) hidePv(); }, true);
+    document.addEventListener("click", hidePv, true); document.addEventListener("contextmenu", hidePv, true);
     $("srvbtn").onclick = srvToggle;
     if ($("srvfree")) $("srvfree").onclick = srvFree;
     if ($("errbtn")) $("errbtn").onclick = openErrors;
@@ -555,6 +566,6 @@ const App = (() => {
   }
 
   return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, MODE, css, setTab, reloadLib: loadLib,
-    renderLib, setQuery, query: () => libQuery, libsChanged, hidePreview: hidePv, filtersActive: () => libFilter !== "all" || libOrient !== "all" || libRate !== "all",
+    renderLib, setQuery, query: () => libQuery, libsChanged, hidePreview: hidePv, hoverPreview, dropPreview, filtersActive: () => libFilter !== "all" || libOrient !== "all" || libRate !== "all",
     sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog, ask };
 })();

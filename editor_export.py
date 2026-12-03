@@ -464,6 +464,85 @@ def _decode(path):
     return joiner._audio(path)
 
 
+def _assets(p):
+    """Resolve every clip of the project (titles are painted into the cache)."""
+    s = p["settings"]
+    os.makedirs(CACHE, exist_ok=True)
+    assets = {}
+    for c in p["clips"]:
+        a = editor.resolve(c["asset"])
+        if a["kind"] == "title":
+            a = {"path": editor_titles.cache_file(c.get("title"), s["w"], s["h"], CACHE), "kind": "image", "dur": None, "audio": False}
+        assets[c["id"]] = a
+    return assets
+
+
+# ---------------------------------------------------------------- timeline range -> LTX audio-to-video
+A2V_FPS = (24, 25, 48, 50)
+
+
+def a2v_source(project, rng, fps, frames):
+    """Input files for generating a video to a stretch of the timeline: the mix of range `rng` (project frames) as a WAV
+    that lasts exactly `frames` / `fps` seconds (the LTX length, usually a little past the Out point) and, when a clip
+    is visible at the In point, that picture - rendered like the export, from the originals.
+    Returns {"audio": drafts audio info, "image": drafts image info or None}."""
+    import base64, io, wave
+    import numpy as np
+    import drafts
+    p = editor.normalize(project)
+    s = p["settings"]
+    F = s["fps"]
+    rng = _range(rng)
+    fps, frames = int(editor._num(fps, 1, 120, 0)), int(editor._num(frames, 0, 100000, 0))
+    if not rng or fps not in A2V_FPS or not 9 <= frames <= 481 or frames % 8 != 1:
+        raise Msg("err.ed_a2v_range", "This range cannot be used for video generation")
+    if editor.overlaps(p):
+        raise Msg("err.ed_overlap", "Clips overlap on a track")
+    a, b = rng
+    assets = _assets(p)
+    s0, n = int(round(a / F * SR)), int(round(frames / fps * SR))
+    part = mix(p, assets, _decode, a + frames / fps * F)[:, s0:s0 + n]
+    part = np.pad(part, ((0, 0), (0, n - part.shape[1])))
+    heard = part[:, :int(round((b - a) / F * SR))]
+    if not heard.size or float(np.abs(heard).max()) < 1e-4:
+        raise Msg("err.ed_a2v_silent", "There is nothing to hear in this range")
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        w.writeframes((np.clip(part, -1.0, 1.0).T * 32767).astype("<i2").tobytes())
+    audio = drafts.save_audio_upload("timeline.wav", "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode())
+    return {"audio": audio, "image": _still(p, assets, a)}
+
+
+def _still(p, assets, f):
+    """The picture at timeline frame f as a drafts image, or None when no clip is visible there."""
+    import base64
+    import drafts
+    shown = {t["id"] for t in p["tracks"] if t["kind"] == "video" and not t.get("mute")}
+    if not any(c["track"] in shown and c["start"] <= f < c["start"] + _dur(c) for c in p["clips"]):
+        return None
+    tag = uuid.uuid4().hex[:10]
+    gfile, out = os.path.join(CACHE, "still_%s.txt" % tag), os.path.join(CACHE, "still_%s.png" % tag)
+    try:
+        args, graph, _ = build(p, assets, editor.end_frame(p), [f, f + 1])
+        with open(gfile, "w", encoding="utf8") as fh:
+            fh.write(graph)
+        r = subprocess.run([C.find_bin("ffmpeg"), "-y", "-v", "error"] + args + ["-/filter_complex", gfile, "-map", "[vout]", "-frames:v", "1", out],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=C.NOWIN)
+        if r.returncode != 0 or not os.path.isfile(out):
+            raise Msg("err.ed_render", "Render failed: {m}", m=(r.stderr or "ffmpeg %d" % r.returncode)[-300:])
+        with open(out, "rb") as fh:
+            return drafts.save_upload("timeline.png", "data:image/png;base64," + base64.b64encode(fh.read()).decode())
+    finally:
+        for x in (gfile, out):
+            try:
+                os.remove(x)
+            except OSError:
+                pass
+
+
 def run(j):
     import numpy as np
     import create
@@ -472,13 +551,7 @@ def run(j):
         raise Msg("err.ed_overlap", "Clips overlap on a track")
     s = p["settings"]
     F = s["fps"]
-    os.makedirs(CACHE, exist_ok=True)
-    assets = {}
-    for c in p["clips"]:
-        a = editor.resolve(c["asset"])
-        if a["kind"] == "title":
-            a = {"path": editor_titles.cache_file(c.get("title"), s["w"], s["h"], CACHE), "kind": "image", "dur": None, "audio": False}
-        assets[c["id"]] = a
+    assets = _assets(p)
     T = editor.end_frame(p)
     if T <= 0:
         raise Msg("err.ed_empty", "The timeline is empty")

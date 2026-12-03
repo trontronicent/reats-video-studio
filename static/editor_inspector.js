@@ -62,13 +62,13 @@ const EdInspector = (() => {
   }
 
   function transition(box, p, x) {
-    const tr = M.trackOf(p, x.track), isV = tr.kind === "video", G = api().XF_GLYPH, exact = api().XF_EXACT;
+    const tr = M.trackOf(p, x.track), isV = tr.kind === "video", G = api().XF_GLYPH;
     const frz = M.frozen(p, x, api().lenOf);
     const one = !x.a || !x.b, upper = isV && tr !== p.tracks.filter(o => o.kind === "video" && !o.mute).pop();
     const note = !one ? "" : !isV ? t(x.a ? "ed.fx_audio_out" : "ed.fx_audio_in") : t(upper ? "ed.fx_hint_upper" : "ed.fx_hint")
       + (upper && (x.type === "fadeblack" || x.type === "fadewhite") ? " " + t("ed.fx_nodip") : "");
     box.innerHTML = `${head(t(!x.a ? "ed.fx_in" : !x.b ? "ed.fx_out" : "ed.transition") + " · " + tr.name)}
-      ${isV ? `<div class="ed-xfgrid">${M.XF.map(k => `<button class="ed-xf${k === x.type ? " on" : ""}" data-k="${k}" title="${esc(t("ed.xf_" + k))}${exact.has(k) ? "" : " · " + esc(t("ed.xf_approx"))}"><i>${G[k]}</i><span>${esc(t("ed.xf_" + k))}</span></button>`).join("")}</div>`
+      ${isV ? `<div class="ed-xfgrid">${M.XF.map(k => `<button class="ed-xf${k === x.type ? " on" : ""}" data-k="${k}" title="${esc(t("ed.xf_" + k))}"><i>${G[k]}</i><span>${esc(t("ed.xf_" + k))}</span></button>`).join("")}</div>`
         : one ? "" : `<p class="hint">${esc(t("ed.xf_audio_hint"))}</p>`}
       ${note ? `<p class="hint">${esc(note)}</p>` : ""}
       <label class="f">${esc(t("ed.xf_dur"))}</label>
@@ -76,6 +76,8 @@ const EdInspector = (() => {
       ${frz ? `<p class="hint ed-warn">⚠ ${esc(t("ed.xf_frozen", { n: frz }))}</p>` : ""}
       ${isV && x.link ? `<label class="tg slim ed-tg"><input type="checkbox" id="ed_x_aud" checked><span class="sw"></span><span class="t">${esc(t("ed.xf_with_audio"))}</span></label>` : ""}
       <div class="ed-ibtns"><button class="btn sm danger" id="ed_x_del">${esc(t(one ? "ed.fx_remove" : "ed.xf_remove"))}</button></div>`;
+    EdXfade.hide();
+    box.querySelectorAll(".ed-xf").forEach(b => { b.onmouseenter = () => EdXfade.hover(b, b.dataset.k, t("ed.xf_" + b.dataset.k)); b.onmouseleave = EdXfade.hide; });
     box.querySelectorAll(".ed-xf").forEach(b => b.onclick = () => { api().setLastXf(b.dataset.k); api().commit(q => M.setTransition(q, x.id, { type: b.dataset.k })); });
     $("ed_x_dur").onchange = () => api().commit(q => M.setTransition(q, x.id, { dur: Math.max(2, Math.round(+$("ed_x_dur").value * api().F())) }));
     if ($("ed_x_aud")) $("ed_x_aud").onchange = () => { if (!$("ed_x_aud").checked) api().commit(q => M.setTransition(q, x.id, { audio: false })); };
@@ -153,10 +155,12 @@ const EdInspector = (() => {
     box.innerHTML = `${head(t("ed.clip") + " · " + typ, (m.offline ? `<span class="ed-off">${esc(t("ed.offline"))}</span>` : "") + `<button class="icon sm" id="ed_c_more" title="${esc(t("ed.clip_menu"))}">⋯</button>`)}
       <input type="text" id="ed_c_name" value="${esc(c.name || "")}" placeholder="${esc(m.name || "")}">
       ${isTitle ? `<label class="f">${esc(t("ed.title_text"))}</label><textarea id="ed_t_text" rows="3" data-clip="${esc(c.id)}">${esc(x.text || "")}</textarea>
-        <div class="r2"><div><label class="f">${esc(t("ed.title_size"))}</label><input type="number" id="ed_t_size" min="3" max="40" step="1" value="${x.size || 12}"></div>
+        <div class="ed-tsizes">${Object.entries(M.TITLE_SIZES).map(([k, v]) => `<button type="button" class="btn sm${x.size === v && (c.scale == null || c.scale === 1) ? " on" : ""}" data-size="${v}" title="${v} %">${k.toUpperCase()}</button>`).join("")}</div>
+        <div class="r2"><div><label class="f">${esc(t("ed.title_size"))}</label><input type="number" id="ed_t_size" min="${M.TITLE_SIZE[0]}" max="${M.TITLE_SIZE[1]}" step="0.1" value="${x.size || 12}"></div>
         <div><label class="f">${esc(t("ed.title_color"))}</label><input type="color" id="ed_t_color" value="${esc(x.color || "#ffffff")}"></div></div>
         <label class="f">${esc(t("ed.title_pos"))}</label><select id="ed_t_pos">${["top", "center", "bottom"].map(v => `<option value="${v}" ${x.pos === v ? "selected" : ""}>${esc(t("ed.pos_" + v))}</option>`).join("")}</select>
-        <label class="tg slim ed-tg"><input type="checkbox" id="ed_t_box" ${x.box ? "checked" : ""}><span class="sw"></span><span class="t">${esc(t("ed.title_box"))}</span></label>` : ""}
+        <label class="tg slim ed-tg"><input type="checkbox" id="ed_t_box" ${x.box ? "checked" : ""}><span class="sw"></span><span class="t">${esc(t("ed.title_box"))}</span></label>
+        ${p.clips.filter(o => o.title).length > 1 ? `<div class="ed-ibtns"><button type="button" class="btn sm" id="ed_t_all" title="${esc(t("ed.title_all_tip"))}">${esc(t("ed.title_all"))} ▾</button></div>` : ""}` : ""}
       <dl class="props"><dt>${esc(t("ed.start"))}</dt><dd>${sec(c.start)} s</dd><dt>${esc(t("ed.length"))}</dt><dd>${sec(M.dur(c))} s · ${M.dur(c)} ${esc(t("c.frames_word"))}</dd>
         ${!M.isStill(c) ? `<dt>${esc(t("ed.source"))}</dt><dd>${sec(c.src_in)} – ${sec(c.src_out)} s</dd>` : ""}
         <dt>${esc(t("ed.track"))}</dt><dd>${esc(tr.name)}${c.link ? " · " + Icon("link") : ""}</dd>
@@ -185,7 +189,13 @@ const EdInspector = (() => {
       let timer = 0;
       $("ed_t_text").oninput = e => { clearTimeout(timer); const v = e.target.value; timer = setTimeout(() => set("text", v.slice(0, 500)), 350); };
       $("ed_t_text").onchange = e => { clearTimeout(timer); if (e.target.value !== (M.clipOf(api().proj(), c.id).title || {}).text) set("text", e.target.value.slice(0, 500)); };
-      $("ed_t_size").onchange = () => set("size", Math.max(3, Math.min(40, +$("ed_t_size").value || 12)));
+      const resize = v => upd((y, q) => { M.bakeTitle(q, y); y.title = { ...y.title, size: Math.max(M.TITLE_SIZE[0], Math.min(M.TITLE_SIZE[1], v)) }; });
+      $("ed_t_size").onchange = () => resize(+$("ed_t_size").value || M.TITLE_SIZES.l);
+      box.querySelectorAll(".ed-tsizes [data-size]").forEach(b => b.onclick = () => resize(+b.dataset.size));
+      if ($("ed_t_all")) $("ed_t_all").onclick = () => {
+        const all = place => { let n = 0; api().commit(q => { n = M.styleTitles(q, c.id, place); return n > 0; }); App.toast(t(n ? "ed.title_all_done" : "ed.title_all_same", { n })); };
+        Menu.at($("ed_t_all"), [{ label: t("ed.title_all_style"), icon: "A", run: () => all(false) }, { label: t("ed.title_all_place"), icon: "✛", run: () => all(true) }]);
+      };
       $("ed_t_color").onchange = () => set("color", $("ed_t_color").value);
       $("ed_t_pos").onchange = () => set("pos", $("ed_t_pos").value);
       $("ed_t_box").onchange = () => set("box", $("ed_t_box").checked);

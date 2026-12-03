@@ -17,6 +17,7 @@ const EdMenus = (() => {
   /** marker / range / playhead entries for a moment on the timeline */
   function timePoint(f) {
     const p = api().proj(), marked = (p.markers || []).find(m => Math.abs(m.t - f) <= Math.max(1, api().F() / 6));
+    const a2v = api().a2vCheck();
     return [
       { label: t("edm.playhead_here"), icon: "▼", run: () => api().seek(f) },
       marked ? { label: t("edm.marker_remove"), icon: "◇", run: () => api().marker(marked.t) }
@@ -30,6 +31,7 @@ const EdMenus = (() => {
       { label: t("edm.set_out"), icon: "⇥", kbd: "O", run: () => api().setOut(f) },
       p.range && { label: t("ed.range_clear"), icon: "✕", kbd: "X", run: () => api().setRange(null) },
       { label: t(p.range ? "ed.preview_range" : "ed.preview_all"), icon: "▶", kbd: "R", disabled: !p.clips.length, why: t("err.ed_empty"), run: () => api().previewRange() },
+      { label: t("edm.a2v"), icon: "✦", title: t("edm.a2v_tip"), disabled: !a2v.ok, why: a2v.why, run: () => api().rangeToA2v() },
     ];
   }
 

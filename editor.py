@@ -21,6 +21,7 @@ EASES = ("linear", "inout", "in", "out", "hold", "bezier")
 BEZ_DEF = (0.42, 0.0, 0.58, 1.0)
 BEZ_Y = (-10.0, 10.0)              # bezier handles may overshoot far; the parameter range still applies
 TITLE_POS = ("top", "center", "bottom")
+TITLE_SIZE = (1.0, 40.0)           # font size in percent of the frame height
 MAX_KEYS = 200
 IMAGE_DEF_S = 3.0
 # xfade transition names (video); audio cuts only know the equal-power crossfade
@@ -48,9 +49,15 @@ def _write(pid, data):
 def _read(pid):
     try:
         with open(_path(pid), encoding="utf8") as fh:
-            return json.load(fh)
+            p = json.load(fh)
     except (OSError, ValueError):
         raise Msg("err.ed_project_missing", "Project not found")
+    old = [c for c in p.get("clips") or [] if (c.get("asset") or {}).get("type") == "title" and not (c.get("title") or {}).get("wrap")]
+    if old:
+        import editor_titles                          # (it imports this module)
+        for c in old:
+            editor_titles.upgrade(c, p["settings"]["w"], p["settings"]["h"])
+    return p
 
 
 def new_project(name="", w=1280, h=704, fps=24):
@@ -159,7 +166,7 @@ def normalize(p):
 def _title(t):
     t = t if isinstance(t, dict) else {}
     col = str(t.get("color") or "")
-    return {"text": str(t.get("text") or "")[:500], "size": _num(t.get("size"), 3, 40, 12.0),
+    return {"text": str(t.get("text") or "")[:500], "size": _num(t.get("size"), *TITLE_SIZE, 12.0), "wrap": bool(t.get("wrap")),
             "color": col if re.fullmatch(r"#[0-9a-fA-F]{6}", col) else "#ffffff",
             "pos": t.get("pos") if t.get("pos") in TITLE_POS else "center", "box": bool(t.get("box"))}
 

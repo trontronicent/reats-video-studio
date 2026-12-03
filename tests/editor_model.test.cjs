@@ -387,3 +387,66 @@ test("arrangements: corners shrink a full picture, original size is pixel exact,
   M.arrange(c, geo, 320, 240, 0, "reset");
   assert.deepStrictEqual(c, { fit: "fit" });
 });
+
+test("ltxSlot rounds a range up to 8n+1 frames and knows the limit", () => {
+  assert.deepStrictEqual(M.ltxSlot(120, 24), { fps: 24, frames: 121, sec: 121 / 24, maxSec: 20, ok: true });
+  assert.strictEqual(M.ltxSlot(121, 24).frames, 121);
+  assert.strictEqual(M.ltxSlot(122, 24).frames, 129);
+  assert.strictEqual(M.ltxSlot(1, 24).frames, 9);
+  assert.deepStrictEqual([M.ltxSlot(480, 24).frames, M.ltxSlot(480, 24).sec, M.ltxSlot(480, 24).ok], [481, 20, true]);
+  assert.strictEqual(M.ltxSlot(481, 24).ok, false);
+  assert.deepStrictEqual([30, 29.97, 23.976, 60, 12, 48].map(f => M.ltxSlot(48, f).fps), [25, 25, 24, 50, 24, 48]);
+  assert.strictEqual(M.ltxSlot(500, 50).ok, false);               // 481 frames are 9.6 s there
+});
+
+test("ltxSize keeps the aspect on the 32 grid", () => {
+  assert.deepStrictEqual(M.ltxSize(704, 1280), [704, 1280]);
+  assert.deepStrictEqual(M.ltxSize(1920, 1080), [1280, 704]);       // the studio's 16:9 preset
+  assert.deepStrictEqual(M.ltxSize(1080, 1920), [704, 1280]);
+  assert.deepStrictEqual(M.ltxSize(320, 240), [768, 576]);
+});
+
+test("placeResult uses the top video track only when the picture is visible there, without sound", () => {
+  const p = proj();
+  const first = M.placeResult(p, { type: "video", id: "r", len: 48 }, 24);
+  assert.deepStrictEqual([first.ids.length, first.track, first.start], [1, "v1", 24]);
+  assert.strictEqual(M.clipOf(p, first.ids[0]).fit, "fill");
+  const second = M.placeResult(p, { type: "video", id: "r2", len: 48 }, 24);
+  assert.notStrictEqual(second.track, "v1");
+  assert.strictEqual(p.tracks[0].id, second.track);                // new track on top
+  assert.strictEqual(p.clips.filter(c => c.asset.type === "video_audio").length, 0);
+  p.tracks[0].mute = true;
+  assert.notStrictEqual(M.placeResult(p, { type: "video", id: "r3", len: 8 }, 200).track, second.track);
+  assert.ok(!M.overlapsAny(p));
+});
+
+test("titles: a fixed zoom becomes the font size and edge titles stay where they are", () => {
+  const p = { settings: { fps: 24, w: 1000, h: 2000 }, tracks: [{ id: "v1", kind: "video" }], clips: [], markers: [] };
+  const [id] = M.addAsset(p, { type: "title", id: "title", len: 48, text: "Hi" }, 0);
+  const c = M.clipOf(p, id);
+  assert.deepStrictEqual([c.title.size, c.title.wrap], [M.TITLE_SIZES.l, true]);
+  c.title.size = 10; c.title.pos = "top"; c.scale = 0.5;
+  assert.ok(M.bakeTitle(p, c));
+  assert.strictEqual(c.title.size, 5); assert.strictEqual(c.scale, undefined);
+  assert.strictEqual(c.y, 470);                       // margin 60: the zoom about the centre had moved it 470 px down
+  c.scale = 8; M.bakeTitle(p, c);                      // exactly the upper limit of the size
+  assert.deepStrictEqual([c.title.size, c.scale], [40, undefined]);
+  c.scale = 2; M.bakeTitle(p, c);                      // beyond it the zoom keeps the rest
+  assert.deepStrictEqual([c.title.size, c.scale], [40, 2]);
+  c.curves = { scale: [{ t: 0, v: 2, ease: "linear" }] };
+  assert.strictEqual(M.bakeTitle(p, c), false);        // an animated zoom stays an animation
+});
+
+test("titles: one look for all, optionally with the position", () => {
+  const p = { settings: { fps: 24, w: 1000, h: 2000 }, tracks: [{ id: "v1", kind: "video" }], clips: [], markers: [] };
+  const [a] = M.addAsset(p, { type: "title", id: "title", len: 24, text: "A" }, 0);
+  const [b] = M.addAsset(p, { type: "title", id: "title", len: 24, text: "B" }, 24);
+  const x = M.clipOf(p, a), y = M.clipOf(p, b);
+  Object.assign(x.title, { size: 4, color: "#ff0000", box: true, pos: "bottom" }); x.y = -20;
+  y.scale = 0.5;
+  assert.strictEqual(M.styleTitles(p, a, false), 1);
+  assert.deepStrictEqual([y.title.size, y.title.color, y.title.box, y.title.pos, y.title.text, y.scale, y.y], [4, "#ff0000", true, "center", "B", undefined, undefined]);
+  assert.strictEqual(M.styleTitles(p, a, true), 1);
+  assert.deepStrictEqual([y.title.pos, y.y], ["bottom", -20]);
+  assert.strictEqual(M.styleTitles(p, a, true), 0);
+});

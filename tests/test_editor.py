@@ -516,5 +516,126 @@ class ComposeRender(unittest.TestCase):
         self.assertAlmostEqual(int(f[0, 5, 5, 2]), 128, delta=8)
 
 
+class A2vSource(unittest.TestCase):
+    """Range of the timeline -> input files for LTX audio-to-video."""
+    def setUp(self):
+        import drafts, wave
+        self.drafts = drafts
+        self.tmp = tempfile.mkdtemp()
+        self.keep = (drafts.AUD, drafts.IMG, EX.CACHE, editor.resolve)
+        drafts.AUD, drafts.IMG, EX.CACHE = os.path.join(self.tmp, "a"), os.path.join(self.tmp, "i"), os.path.join(self.tmp, "c")
+        self.tone = os.path.join(self.tmp, "t.wav")
+        x = np.full((48000 * 4, 2), int(0.25 * 32767), dtype="<i2")
+        x[:48000] = 0                                                    # first second silent
+        with wave.open(self.tone, "wb") as w:
+            w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000); w.writeframes(x.tobytes())
+        self.pic = os.path.join(self.tmp, "p.png")
+        from PIL import Image
+        Image.new("RGB", (320, 240), (0, 0, 255)).save(self.pic)
+        editor.resolve = lambda a: {"path": self.pic, "kind": "image", "dur": None, "audio": False} if a["type"] == "image" \
+            else {"path": self.tone, "kind": "audio", "dur": 4.0, "audio": True}
+
+    def tearDown(self):
+        self.drafts.AUD, self.drafts.IMG, EX.CACHE, editor.resolve = self.keep
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def project(self):
+        return proj(clips=[{"id": "s", "track": "a1", "asset": {"type": "audio", "id": "t"}, "src_in": 0, "src_out": 96, "start": 0},
+                           {"id": "i", "track": "v1", "asset": {"type": "image", "id": "p"}, "src_in": 0, "src_out": 48, "start": 24}])
+
+    def samples(self, name):
+        import wave
+        with wave.open(os.path.join(self.drafts.AUD, name)) as w:
+            return np.frombuffer(w.readframes(w.getnframes()), dtype="<i2").reshape(-1, 2)
+
+    def test_audio_and_first_picture(self):
+        r = EX.a2v_source(self.project(), [24, 72], 24, 49)
+        x = self.samples(r["audio"]["file"])
+        self.assertEqual(len(x), round(49 / 24 * 48000))
+        self.assertAlmostEqual(int(x[10, 0]), int(0.25 * 32767), delta=40)     # starts at the In point, not at 0
+        from PIL import Image
+        im = Image.open(os.path.join(self.drafts.IMG, r["image"]["file"])).convert("RGB")
+        self.assertEqual(im.size, (320, 240))
+        self.assertGreater(im.getpixel((160, 120))[2], 200)
+
+    def test_pads_past_the_end_and_skips_empty_picture(self):
+        r = EX.a2v_source(self.project(), [72, 96], 25, 33)
+        x = self.samples(r["audio"]["file"])
+        self.assertEqual(len(x), round(33 / 25 * 48000))
+        self.assertEqual(int(np.abs(x[-100:]).max()), 0)
+        self.assertIsNone(r["image"])
+
+    def test_rejects_silence_and_bad_lengths(self):
+        for rng, fps, n, key in (([0, 24], 24, 25, "err.ed_a2v_silent"), ([24, 48], 24, 24, "err.ed_a2v_range"),
+                                 ([48, 48], 24, 25, "err.ed_a2v_range"), ([24, 48], 30, 25, "err.ed_a2v_range")):
+            with self.assertRaises(C.Msg) as e:
+                EX.a2v_source(self.project(), rng, fps, n)
+            self.assertEqual(e.exception.key, key)
+
+
+class Titles(unittest.TestCase):
+    """The size of a title is the height of its text; old titles are converted without changing their look."""
+    W, H = 1088, 1920
+    LONG = "with my forehead on the glass"
+
+    def box(self, title, w=W, h=H):
+        import editor_titles
+        return editor_titles.render(title, w, h).getbbox()
+
+    def test_same_size_same_height_and_long_text_wraps(self):
+        short = self.box({"text": "Hg", "size": 8, "wrap": True})
+        long = self.box({"text": self.LONG, "size": 8, "wrap": True})
+        two = self.box({"text": "Hg\nHg", "size": 8, "wrap": True})
+        self.assertLessEqual(long[2] - long[0], self.W)
+        self.assertGreater(long[3] - long[1], 1.8 * (short[3] - short[1]))          # more lines, not smaller letters
+        self.assertGreater(two[3] - two[1], 1.8 * (short[3] - short[1]))
+        word = self.box({"text": "x" * 80, "size": 8, "wrap": True})
+        self.assertTrue(word[0] >= 0 and word[2] <= self.W)
+
+    def shown(self, clip):
+        """where the text appears: the picture zoomed about the frame centre, then moved by y"""
+        b, s, y = self.box(clip["title"]), clip.get("scale", 1.0), clip.get("y", 0)
+        return [self.W / 2 + s * (b[0] - self.W / 2), self.H / 2 + y + s * (b[1] - self.H / 2),
+                self.W / 2 + s * (b[2] - self.W / 2), self.H / 2 + y + s * (b[3] - self.H / 2)]
+
+    def test_upgrade_keeps_the_look(self):
+        import editor_titles
+        for pos in ("top", "center", "bottom"):
+            for text, scale in (("fell asleep", 0.5087), (self.LONG, None), ("fell asleep", None), ("Hi", 1.5)):
+                clip = {"asset": {"type": "title"}, "title": {"text": text, "size": 12, "pos": pos}, "y": -105}
+                if scale:
+                    clip["scale"] = scale
+                before = self.shown(clip)
+                self.assertTrue(editor_titles.upgrade(clip, self.W, self.H))
+                self.assertTrue(clip["title"]["wrap"])
+                self.assertNotIn("scale", clip, (pos, text, scale))
+                for a, b in zip(before, self.shown(clip)):
+                    self.assertAlmostEqual(a, b, delta=6, msg=(pos, text, scale, before, self.shown(clip)))
+                self.assertFalse(editor_titles.upgrade(clip, self.W, self.H))
+
+    def test_upgrade_keeps_an_animated_zoom(self):
+        import editor_titles
+        clip = {"asset": {"type": "title"}, "title": {"text": self.LONG, "size": 12}, "curves": {"scale": [{"t": 0, "v": 0.5}]}}
+        editor_titles.upgrade(clip, self.W, self.H)
+        self.assertLess(clip["title"]["size"], 5)
+        self.assertEqual(clip["curves"]["scale"][0]["v"], 0.5)
+
+    def test_stored_projects_are_converted_when_read(self):
+        old, tmp = editor.DIR, tempfile.mkdtemp()
+        editor.DIR = tmp
+        try:
+            p = editor.create("t", {"w": self.W, "h": self.H, "fps": 24})
+            p["clips"] = [{"id": "t1", "track": "v1", "asset": {"type": "title", "id": "title"}, "src_in": 0, "src_out": 24, "start": 0,
+                           "scale": 0.5, "title": {"text": "fell asleep", "size": 12}}]
+            editor.save(p, force=True)
+            c = editor.get(p["id"])["clips"][0]
+            self.assertTrue(c["title"]["wrap"])
+            self.assertNotIn("scale", c)
+            self.assertLess(c["title"]["size"], 6)
+        finally:
+            editor.DIR = old
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

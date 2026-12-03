@@ -146,6 +146,7 @@ const MediaLib = (() => {
     $("ml_count").textContent = list.length + (list.length !== total ? " / " + total : "");
     if (!list.length) {
       gal.innerHTML = `<div class="empty">${esc(total ? t("lib.nothing_found") : t("ml.empty"))}</div>`;
+      App.dropPreview();
       return;
     }
 
@@ -176,7 +177,7 @@ const MediaLib = (() => {
             ${tagsHtml}
             <div class="imgacts">
               <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("detail.keep"))}">${fav ? "★" : "☆"}</button>
-              <button class="btn sm${inCmp ? " rk on" : ""} ml_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓" : "+"} ${esc(t("ml.cmp_short"))}</button>
+              <button class="btn sm${inCmp ? " rk on" : ""} ml_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓" : "+"}<span>&nbsp;${esc(t("ml.cmp_short"))}</span></button>
               <button class="btn sm ml_open" title="${esc(t("ml.open_studio"))}">${esc(t("ml.studio_short"))}</button>
               ${cardMenuBtns}
             </div>
@@ -224,6 +225,7 @@ const MediaLib = (() => {
       </div>`;
     }).join("")}</div>`;
 
+    App.dropPreview();
     gal.querySelectorAll(".imgcard").forEach(card => {
       const kind = card.dataset.kind, id = card.dataset.id, key = card.dataset.key;
       card.onclick = e => {
@@ -262,6 +264,9 @@ const MediaLib = (() => {
       };
 
       if (kind === "video") {
+        const thumb = card.querySelector(".imgthumb");
+        thumb.onmouseenter = () => { if (!bulkMode) App.hoverPreview(thumb, id, card); };
+        thumb.onmouseleave = App.hidePreview;
         const cmpBtn = card.querySelector(".ml_cmp");
         if (cmpBtn) cmpBtn.onclick = e => { e.stopPropagation(); Compare.toggle(id); renderGallery(); };
         const openBtn = card.querySelector(".ml_open");
@@ -299,7 +304,7 @@ const MediaLib = (() => {
 
     body.innerHTML = `<div class="imddetails">
       <div style="background:#000;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;max-height:66vh">
-        <video controls preload="metadata" src="${url}" style="max-width:100%;max-height:66vh;outline:none"></video>
+        <video controls preload="metadata"${it.thumb ? ` poster="/thumb/${it.id}.jpg"` : ""} src="${url}" style="max-width:100%;max-height:66vh;outline:none"></video>
       </div>
       <div style="display:flex;flex-direction:column;gap:8px">
         <label class="f">${esc(t("img.name_lbl"))}</label>

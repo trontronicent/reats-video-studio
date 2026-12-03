@@ -15,6 +15,11 @@ OUT = os.path.realpath(os.path.join(COMFY, "output"))
 INP = os.path.realpath(os.path.join(COMFY, "input"))
 RESULTS = os.path.join(HERE, "results")
 STATIC = os.path.join(HERE, "static")
+try:
+    with open(os.path.join(HERE, "VERSION"), encoding="utf-8-sig") as _f:
+        VERSION = _f.read().strip()          # raised only when the owner says so
+except OSError:
+    VERSION = ""                             # a missing label must not keep the studio from starting
 G = 2 ** 30
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CLIENT_ID = uuid.uuid4().hex

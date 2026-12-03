@@ -11,8 +11,6 @@ const Editor = (() => {
   const XF_GLYPH = { fade: "◐", dissolve: "░", fadeblack: "■", fadewhite: "□", wipeleft: "⇤", wiperight: "⇥", wipeup: "⤒", wipedown: "⤓",
     slideleft: "⟵", slideright: "⟶", slideup: "↑", slidedown: "↓", circleopen: "◯", circleclose: "◉", radial: "◔", smoothleft: "≺",
     smoothright: "≻", pixelize: "▦", zoomin: "⊕", hblur: "≋" };
-  const XF_EXACT = new Set(["fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown",
-    "slideleft", "slideright", "slideup", "slidedown"]);           // previewed like the export
 
   let proj = null, rev = 0, list = [];
   let sel = [], undo = [], redo = [], gest = null, selTrans = null, lastXf = "fade", board = null;
@@ -54,7 +52,7 @@ const Editor = (() => {
   function titleUrl(c) {
     const x = c.title || {}, s = proj.settings;
     if (!(x.text || "").trim()) return null;
-    return "/api/editor/title.png?" + new URLSearchParams({ text: x.text, size: x.size, color: x.color, pos: x.pos, box: x.box ? "1" : "0", w: s.w, h: s.h });
+    return "/api/editor/title.png?" + new URLSearchParams({ text: x.text, size: x.size, color: x.color, pos: x.pos, box: x.box ? "1" : "0", wrap: x.wrap ? "1" : "0", w: s.w, h: s.h });
   }
   const F = () => proj.settings.fps;
   function lenOf(a) {
@@ -512,6 +510,73 @@ const Editor = (() => {
     } catch (e) { toast(e.message, true); }
   }
 
+  // ---------------------------------------------------------------- video for a range (LTX audio -> video)
+  /** can the in/out range be handed to audio -> video? {ok, why, slot} */
+  function a2vCheck() {
+    const r = proj && proj.range;
+    if (!r) return { ok: false, why: t("ed.a2v_norange") };
+    const slot = M.ltxSlot(r[1] - r[0], F());
+    if (!slot.ok) return { ok: false, why: t("ed.a2v_long", { s: fmt(slot.maxSec, 1) }), slot };
+    if (!proj.clips.some(c => M.trackOf(proj, c.track).kind === "audio" && c.start < r[1] && M.end(c) > r[0])) return { ok: false, why: t("ed.a2v_nosound"), slot };
+    return { ok: true, slot };
+  }
+  /** render the sound (and the first picture) of the range and set up Create with it; the result comes back by itself */
+  async function rangeToA2v() {
+    const chk = a2vCheck();
+    if (!chk.ok) { toast(chk.why, true); return; }
+    const [a, b] = proj.range, s = chk.slot;
+    try {
+      EdPlayer.pause(); toast(t("ed.a2v_busy"));
+      const r = await post("/api/editor/a2v_source", { project: proj, range: [a, b], fps: s.fps, frames: s.frames });
+      const tempo = proj.clips.filter(c => M.trackOf(proj, c.track).kind === "audio" && c.start < b && M.end(c) > a)
+        .map(c => media(c.asset).bpm).find(v => v > 20);
+      const [w, h] = M.ltxSize(proj.settings.w, proj.settings.h);
+      App.setTab("create");
+      await Create.fromTimeline({ pid: proj.id, name: proj.name, from: a, to: b, F: F(), label: `${clock(a)} – ${clock(b)}` },
+        { audio: r.audio.file, image: r.image ? r.image.file : "", bpm: tempo || 0, fps: s.fps, sec: s.sec, width: w, height: h });
+    } catch (e) { toast(e.message, true); }
+  }
+  /** a generated video (library id) for a remembered range `slot` = {pid, from, to, F}: lay it over that range.
+      Returns false when the project is gone; throws when saving failed (worth another try). */
+  async function placeResult(slot, id) {
+    await ready(); await mediaLibs();
+    const it = vidLib().find(x => x.id === id);
+    if (!it) throw new Error(t("ed.a2v_place_failed"));
+    let fps = slot.F;
+    const apply = p => {
+      fps = p.settings.fps;
+      const k = p.settings.fps / slot.F;                                            // the project fps may have changed since
+      // Create may start later in the range's audio (start time, picked loop): the picture belongs there
+      const off = Math.round(((it.inputs && it.inputs.audio && it.inputs.audio.start) || 0) * p.settings.fps);
+      const dur = Math.floor(it.frames / it.fps * p.settings.fps + 1e-6), left = Math.round((slot.to - slot.from) * k) - off;
+      const len = Math.max(1, left > 0 ? Math.min(left, dur) : dur);
+      return M.placeResult(p, { type: "video", id, len, name: it.title || "" }, Math.round(slot.from * k) + off);
+    };
+    await loadList();
+    if (!list.some(x => x.id === slot.pid)) { toast(t("ed.a2v_gone"), true); return false; }
+    let res, name, track;
+    if (proj && proj.id === slot.pid) {
+      if (!active && !dirty && !saving) {                                            // somebody else may have saved in the meantime
+        const cur = await get("/api/editor/project?id=" + encodeURIComponent(proj.id));
+        if (cur.rev !== rev) adopt(cur);
+      }
+      res = commit(apply); name = proj.name; track = M.trackOf(proj, res.track).name;
+      redraw(); await flush();
+    } else {
+      const other = await get("/api/editor/project?id=" + encodeURIComponent(slot.pid));
+      res = apply(other); name = other.name; track = M.trackOf(other, res.track).name;
+      const r = await post("/api/editor/project/save", { project: other, base_rev: other.rev });
+      if (r.conflict) throw new Error(t("ed.conflict"));
+    }
+    const goThere = async () => {
+      App.setTab("editor"); await ready();
+      if (proj.id !== slot.pid) await open(slot.pid);
+      setTimeout(() => { EdPlayer.seek(res.start); if (M.clipOf(proj, res.ids[0])) { setSel(res.ids.slice()); show(res.ids[0]); } }, 150);
+    };
+    toast(t("ed.a2v_placed", { project: name, track, at: EdTimeline.tc(res.start, fps, true) }), false, null, { label: t("send.open"), run: goThere });
+    return true;
+  }
+
   // ---------------------------------------------------------------- track headers
   function renderHeads() {
     const box = $("ed_heads");
@@ -851,7 +916,7 @@ const Editor = (() => {
   function deactivate() { if (!active) return; active = false; EdPlayer.pause(); flush(); }
 
   return {
-    init, activate, deactivate, preload, insert, add, send, addTitle, importFiles,
+    init, activate, deactivate, preload, insert, add, send, addTitle, importFiles, placeResult,
     libChanged: () => { beatCache = null; if (proj) { EdTimeline.draw(); if (active) EdInspector.render(); } },
     isActive: () => active,
     tracks: kind => (proj ? proj.tracks.filter(x => x.kind === kind) : []),
@@ -866,11 +931,11 @@ const Editor = (() => {
       proj: () => proj, F, media, lenOf, commit, redraw, setSel, selection: () => sel, selClips, selTrans: () => selTrans,
       selectTransition: id => host.selectTransition(id), time: () => here(), seek: f => { EdPlayer.pause(); EdPlayer.seek(f); },
       preview: fn => host.preview(fn), base: () => host.base(), endGesture: started => host.endGesture(started),
-      applyTransition, transitionAt, effectOn, setLastXf: k => { lastXf = k; }, XF_GLYPH, XF_EXACT, FPS,
+      applyTransition, transitionAt, effectOn, setLastXf: k => { lastXf = k; }, XF_GLYPH, FPS,
       del, split, toggleLink, copySel, cutSel, paste, duplicate, hasClipboard: () => !!board,
       titleUrl, dragAsset: () => dragAsset, dropOnMonitor,
       marker, setIn, setOut, setRange, previewRange, setFps, resizeScreen, beats,
-      frameToImages, monitorToImages, fillGap, renameTrack, removeTrack,
+      frameToImages, monitorToImages, fillGap, a2vCheck, rangeToA2v, renameTrack, removeTrack,
       createProject: create, renameProject, duplicateProject, deleteProject,
     },
   };
