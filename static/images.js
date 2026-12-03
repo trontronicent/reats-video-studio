@@ -673,7 +673,7 @@ const Images = (() => {
     const picked = new Set(cfg.selected || []);
 
     body.innerHTML = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-      <input id="imp_q" type="search" value="" placeholder="${esc(t("img.search_ph"))}" style="max-width:220px;padding:5px 10px;font-size:12px">
+      <input id="imp_q" type="search" value="" placeholder="${esc(t("img.search_ph"))}" style="max-width:220px;height:var(--ctl);padding:0 10px;font-size:12px">
       <div class="chips" id="imp_cats" style="padding:0">
         <span class="chip${pCat === "all" ? " on" : ""}" data-c="all">${t("lib.f_all")}</span>
         ${cats.map(c => `<span class="chip${pCat === c.id ? " on" : ""}" data-c="${esc(c.id)}">${esc(catName(c))}</span>`).join("")}

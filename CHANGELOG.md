@@ -13,6 +13,7 @@ First numbered version. Everything built so far:
 - **Media Library:** videos, images and audio with categories, tags, ratings and compare; video and music import; SeedVR2 upscaling.
 - **Video editor:** timeline with tracks, transitions, effects, curves, titles, free picture placement, proxies and export.
 - **Range → Audio → Video:** generate a clip for a timeline range from its own sound.
+- **Consistent controls:** buttons, fields and pills follow two heights (34 px regular, 28 px in compact rows); the mode pill in the video details is full size again.
 
 Added since the version number was introduced:
 
