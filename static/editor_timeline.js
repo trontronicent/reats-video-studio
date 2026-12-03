@@ -70,14 +70,16 @@ const EdTimeline = (() => {
     const ruler = y < top() + RULER;
     return { x, y, f: x2f(x), track: l && !ruler ? l.t : null, ruler };
   }
-  /** transition box geometry in a lane: lower 60 % of the lane across [cut-L, cut+R) */
+  /** transition box geometry in a lane: lower 60 % of the lane across [cut-L, cut+R). `one` marks an effect on a single
+      clip ("in" | "out"): it lies inside that clip and `cut` is the clip's edge */
   function tbox(x, l) {
-    const b = M.clipOf(P(), x.b);
-    if (!b) return null;
-    const [Lf, Rf] = M.halves(x.dur);
-    const x0 = f2x(b.start - Lf), x1 = f2x(b.start + Rf);
+    const t = M.anchor(P(), x);
+    if (t === null) return null;
+    const [Lf, Rf] = M.win(x), one = !x.a ? "in" : !x.b ? "out" : null;
+    let x0 = f2x(t - Lf), x1 = f2x(t + Rf);
+    if (x1 - x0 < 8) { if (one === "out") x0 = x1 - 8; else x1 = x0 + 8; }
     const top = l.y + Math.round(l.h * 0.4);
-    return { x0, x1: Math.max(x1, x0 + 8), y0: top, y1: l.y + l.h - 4, cut: f2x(b.start) };
+    return { x0, x1, y0: top, y1: l.y + l.h - 4, cut: f2x(t), one };
   }
   function hit(e) {
     const L = locate(e);
@@ -86,8 +88,11 @@ const EdTimeline = (() => {
     for (const x of P().transitions || []) {
       if (x.track !== L.track.id) continue;
       const bx = tbox(x, lane);
-      if (bx && L.x >= bx.x0 - 4 && L.x <= bx.x1 + 4 && L.y >= bx.y0 && L.y <= bx.y1)
-        return { ...L, trans: x, tedge: L.x - bx.x0 < 6 ? "l" : bx.x1 - L.x < 6 ? "r" : null };
+      if (!bx || L.x < bx.x0 - 4 || L.x > bx.x1 + 4 || L.y < bx.y0 || L.y > bx.y1) continue;
+      // the outer edge of an effect is the clip's own edge: that stays free for trimming
+      const own = Math.min(EDGE, (bx.x1 - bx.x0) / 3);
+      if ((bx.one === "in" && L.x - bx.x0 < own) || (bx.one === "out" && bx.x1 - L.x < own)) continue;
+      return { ...L, trans: x, tedge: bx.one !== "in" && L.x - bx.x0 < 6 ? "l" : bx.one !== "out" && bx.x1 - L.x < 6 ? "r" : null };
     }
     const c = P().clips.find(c => c.track === L.track.id && f2x(c.start) <= L.x && f2x(M.end(c)) >= L.x);
     if (!c) return L;
@@ -185,12 +190,12 @@ const EdTimeline = (() => {
       host.seek(c0.start + t);
       return;
     }
-    if (drag.kind === "xdur") {                                         // symmetric: the edge distance to the cut is half the duration
+    if (drag.kind === "xdur") {                                         // between clips symmetric: the edge distance to the cut is half the duration
       if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
       drag.started = true;
-      const x0 = M.transOf(host.base(), drag.id), b = x0 && M.clipOf(host.base(), x0.b);
-      if (!b) return;
-      const d = Math.max(2, Math.round(2 * Math.abs(L.f - b.start)));
+      const x0 = M.transOf(host.base(), drag.id), t = x0 ? M.anchor(host.base(), x0) : null;
+      if (t === null) return;
+      const d = Math.max(2, Math.round(!x0.a ? L.f - t : !x0.b ? t - L.f : 2 * Math.abs(L.f - t)));
       host.preview(p => M.setTransition(p, drag.id, { dur: d }));
       return;
     }
@@ -413,9 +418,14 @@ const EdTimeline = (() => {
     // drop indicator
     const da = host.dragAsset();
     if (dropAt && dropAt.track && da && da.transition) {
-      const cut = M.nearestCut(p, dropAt.track.id, dropAt.f, 24 / ppf);
       const l = ls.find(l => l.t.id === dropAt.track.id);
-      if (cut) { g.fillStyle = C.acc; g.fillRect(f2x(cut.t) - 2, l.y, 4, l.h); }
+      const e = M.edgeAt(p, dropAt.track.id, Math.round(dropAt.f), Math.round(fps()));
+      if (e) {                                                          // where it will land: on the cut, or inside the one clip
+        const cut = M.cuts(p, dropAt.track.id).some(k => k.t === e.t), half = f2x(fps() / 2) - f2x(0);
+        g.fillStyle = C.acc;
+        g.globalAlpha = .3; g.fillRect(f2x(e.t) - (cut ? half / 2 : e.side === "out" ? half : 0), l.y, half, l.h); g.globalAlpha = 1;
+        g.fillRect(f2x(e.t) - 2, l.y, 4, l.h);
+      }
     } else if (dropAt && dropAt.track) {
       const l = ls.find(l => l.t.id === dropAt.track.id);
       g.fillStyle = C.acc; g.globalAlpha = .35; g.fillRect(f2x(Math.max(0, Math.round(dropAt.f))), l.y, 3, l.h); g.globalAlpha = 1;
@@ -468,17 +478,24 @@ const EdTimeline = (() => {
       for (let xx = bx.x0 - h; xx < bx.x1; xx += 9) { g.beginPath(); g.moveTo(xx, bx.y1); g.lineTo(xx + h, bx.y0); g.stroke(); }
     }
     g.strokeStyle = sel ? C.acc : hov ? C.text : "rgba(245,158,61,.75)"; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(bx.x0 + 3, bx.y0 + 3); g.lineTo(bx.x1 - 3, bx.y1 - 3); g.moveTo(bx.x0 + 3, bx.y1 - 3); g.lineTo(bx.x1 - 3, bx.y0 + 3); g.stroke();
+    g.beginPath();
+    if (!bx.one) { g.moveTo(bx.x0 + 3, bx.y0 + 3); g.lineTo(bx.x1 - 3, bx.y1 - 3); g.moveTo(bx.x0 + 3, bx.y1 - 3); g.lineTo(bx.x1 - 3, bx.y0 + 3); }
+    else {                                                              // an effect: one ramp, up for in and down for out
+      const [low, high] = bx.one === "in" ? [bx.x0 + 3, bx.x1 - 3] : [bx.x1 - 3, bx.x0 + 3];
+      g.moveTo(low, bx.y1 - 3); g.lineTo(high, bx.y0 + 3); g.lineTo(high, bx.y1 - 3); g.closePath();
+      g.fillStyle = "rgba(245,158,61,.18)"; g.fill();
+    }
+    g.stroke();
     if (w > 70) {
       g.fillStyle = C.text; g.font = "600 9.5px " + css("--mono"); g.textBaseline = "middle";
-      const lbl = host.transLabel(x), tw = g.measureText(lbl).width + 8;
-      g.fillStyle = "rgba(10,9,8,.85)"; g.fillRect(bx.cut - tw / 2, bx.y0 + h / 2 - 7, tw, 14);
-      g.fillStyle = sel ? C.acc : C.text; g.fillText(lbl, bx.cut - tw / 2 + 4, bx.y0 + h / 2);
+      const lbl = host.transLabel(x), tw = g.measureText(lbl).width + 8, mid = bx.one ? (bx.x0 + bx.x1) / 2 : bx.cut;
+      g.fillStyle = "rgba(10,9,8,.85)"; g.fillRect(mid - tw / 2, bx.y0 + h / 2 - 7, tw, 14);
+      g.fillStyle = sel ? C.acc : C.text; g.fillText(lbl, mid - tw / 2 + 4, bx.y0 + h / 2);
     }
     g.restore();
     g.strokeStyle = sel ? C.acc : hov ? C.mut : "rgba(245,158,61,.55)"; g.lineWidth = sel ? 2 : 1;
     g.beginPath(); g.roundRect ? g.roundRect(bx.x0 + .5, bx.y0 + .5, w - 1, h - 1, 4) : g.rect(bx.x0 + .5, bx.y0 + .5, w - 1, h - 1); g.stroke();
-    if (sel) { g.fillStyle = C.acc; g.fillRect(bx.x0, bx.y0 + h / 2 - 6, 3, 12); g.fillRect(bx.x1 - 3, bx.y0 + h / 2 - 6, 3, 12); }
+    if (sel) { g.fillStyle = C.acc; if (bx.one !== "in") g.fillRect(bx.x0, bx.y0 + h / 2 - 6, 3, 12); if (bx.one !== "out") g.fillRect(bx.x1 - 3, bx.y0 + h / 2 - 6, 3, 12); }
   }
 
   function drawClip(c, tr, x, y, w, h, selected, hov, C) {

@@ -329,7 +329,7 @@ const App = (() => {
           [t("keys.ctrl_d"), t("ed.duplicate_clips")],
           [t("keys.ctrl_z"), t("keys.ed_undo")],
           [t("keys.ctrl_l"), t("keys.ed_link")],
-          ["T", t("ed.transition")],
+          ["T", t("ed.xf_menu")],
           ["M", t("keys.ed_marker")],
           ["K", t("keys.ed_curves")],
           ["I / O / X", t("keys.ed_range")],
@@ -343,6 +343,9 @@ const App = (() => {
         items: [
           [t("keys.right_click"), t("keys.ed_menu")],
           [t("keys.dbl_click"), t("keys.ed_add")],
+          [t("keys.drag"), t("keys.ed_place")],
+          [t("keys.shift_drag"), t("keys.ed_nosnap")],
+          [t("keys.alt_corner"), t("keys.ed_center")],
           [t("keys.alt_drag"), t("keys.ed_slip")],
           [t("keys.alt_click"), t("keys.ed_keydel")],
           [t("keys.ctrl_wheel"), t("keys.ed_zoom")],

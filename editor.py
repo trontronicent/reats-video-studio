@@ -134,10 +134,11 @@ def normalize(p):
     clip_ids = {c["id"] for c in out["clips"]}
     for x in (p.get("transitions") or [])[:2000]:
         tr = x.get("track")
-        if tr not in tkind or x.get("a") not in clip_ids or x.get("b") not in clip_ids:
+        a, b = x.get("a") or None, x.get("b") or None      # one of them may be missing: a one-sided effect
+        if tr not in tkind or not (a or b) or (a and a not in clip_ids) or (b and b not in clip_ids):
             continue
         typ = x.get("type") if tkind[tr] == "video" and x.get("type") in XF_TYPES else ("fade" if tkind[tr] == "video" else AUDIO_XF)
-        t = {"id": str(x.get("id") or "")[:32] or uuid.uuid4().hex[:8], "track": tr, "a": x["a"], "b": x["b"], "type": typ,
+        t = {"id": str(x.get("id") or "")[:32] or uuid.uuid4().hex[:8], "track": tr, "a": a, "b": b, "type": typ,
              "dur": _int(x.get("dur"), 2, MAX_FRAMES, 12)}
         if x.get("link") and re.fullmatch(r"[A-Za-z0-9_]{1,32}", str(x["link"])):
             t["link"] = str(x["link"])
@@ -247,29 +248,50 @@ def halves(d):
     return left, d - left
 
 
+def window(x):
+    """(L, R): frames before and after the anchor. Between two clips centred on the cut; with one clip only (a or b None)
+    an effect inside that clip: in from its start, or out up to its end."""
+    if not x.get("a"):
+        return 0, x["dur"]
+    if not x.get("b"):
+        return x["dur"], 0
+    return halves(x["dur"])
+
+
 def prune(project):
-    """Valid transitions only: both clips exist on the transition's track and touch (end(a) == start(b)), one per cut,
-    duration clamped so neighbouring transitions never overlap inside a clip. Same rules as EdModel.prune."""
+    """Valid transitions only: clips exist on the transition's track and touch (end(a) == start(b)), one per clip side,
+    duration clamped so neighbouring transitions never overlap inside a clip. One-sided effects follow their clip to
+    another track. Same rules as EdModel.prune."""
     clips = {c["id"]: c for c in project["clips"]}
     end = lambda c: c["start"] + c["src_out"] - c["src_in"]
     cand = []
     for x in project.get("transitions") or []:
-        a, b = clips.get(x.get("a")), clips.get(x.get("b"))
-        if a and b and a["track"] == x["track"] == b["track"] and end(a) == b["start"]:
-            cand.append((b["start"], x))
-    keep, used_a, used_b = [], set(), set()
-    for _, x in sorted(cand, key=lambda t: (t[0], t[1]["track"])):
-        if x["a"] in used_a or x["b"] in used_b:
+        ia, ib = x.get("a"), x.get("b")
+        a, b = clips.get(ia) if ia else None, clips.get(ib) if ib else None
+        if not (ia or ib) or (ia and not a) or (ib and not b):
             continue
-        a, b = clips[x["a"]], clips[x["b"]]
-        inc = next((y for y in keep if y["b"] == a["id"]), None)
-        room_a = (a["src_out"] - a["src_in"]) - (halves(inc["dur"])[1] if inc else 0)
-        d = min(int(x["dur"]), 2 * room_a, 2 * (b["src_out"] - b["src_in"]))
+        if a and b and not (a["track"] == x["track"] == b["track"] and end(a) == b["start"]):
+            continue
+        cand.append((b["start"] if b else end(a), (b or a)["track"], x, a, b))
+    keep, used_a, used_b = [], set(), set()
+    for _, track, x, a, b in sorted(cand, key=lambda t: (t[0], t[1])):
+        if (a and a["id"] in used_a) or (b and b["id"] in used_b):
+            continue
+        d = int(x["dur"])
+        if a:
+            inc = next((y for y in keep if y["b"] == a["id"]), None)
+            room = (a["src_out"] - a["src_in"]) - (window(inc)[1] if inc else 0)
+            d = min(d, 2 * room if b else room)
+        if b:
+            n = b["src_out"] - b["src_in"]
+            d = min(d, 2 * n if a else n)
         if d < 2:
             continue
-        keep.append(dict(x, dur=d))
-        used_a.add(x["a"])
-        used_b.add(x["b"])
+        keep.append(dict(x, track=track, a=a["id"] if a else None, b=b["id"] if b else None, dur=d))
+        if a:
+            used_a.add(a["id"])
+        if b:
+            used_b.add(b["id"])
     return keep
 
 
@@ -277,7 +299,7 @@ def spans(project):
     """clip id -> {pre, post, tin, tout}: frames a clip shows before its start / after its end because of transitions."""
     out = {c["id"]: {"pre": 0, "post": 0, "tin": None, "tout": None} for c in project["clips"]}
     for x in project.get("transitions") or []:
-        left, right = halves(x["dur"])
+        left, right = window(x)
         if x["a"] in out:
             out[x["a"]].update(post=right, tout=x)
         if x["b"] in out:

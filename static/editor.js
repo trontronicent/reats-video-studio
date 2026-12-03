@@ -12,7 +12,7 @@ const Editor = (() => {
     slideleft: "⟵", slideright: "⟶", slideup: "↑", slidedown: "↓", circleopen: "◯", circleclose: "◉", radial: "◔", smoothleft: "≺",
     smoothright: "≻", pixelize: "▦", zoomin: "⊕", hblur: "≋" };
   const XF_EXACT = new Set(["fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown",
-    "slideleft", "slideright", "slideup", "slidedown", "circleopen", "circleclose"]);           // previewed like the export
+    "slideleft", "slideright", "slideup", "slidedown"]);           // previewed like the export
 
   let proj = null, rev = 0, list = [];
   let sel = [], undo = [], redo = [], gest = null, selTrans = null, lastXf = "fade", board = null;
@@ -73,14 +73,14 @@ const Editor = (() => {
 
   // ---------------------------------------------------------------- state / undo
   const snapshot = () => M.clone(proj);
-  function redraw() { EdTimeline.draw(); EdInspector.render(); EdCurves.draw(); renderTools(); }
+  function redraw() { EdTimeline.draw(); EdInspector.render(); EdCurves.draw(); renderTools(); EdStage.update(); }
   function changed(opts) {
     dirty = true; beatCache = null;
     EdTimeline.draw(); renderHeads(); EdInspector.render(); renderTime(); renderRange();
     if (active) { EdPlayer.prefetch(); syncProxies(); }
     EdPlayer.refresh();
     if (!(opts && opts.noSave)) scheduleSave();
-    renderUndo(); renderTools();
+    renderUndo(); renderTools(); EdStage.update();
   }
   /** buttons that need a selection or at least one clip are greyed out without it */
   function renderTools() {
@@ -132,7 +132,7 @@ const Editor = (() => {
     base() { if (!gest) gest = snapshot(); return gest; },
     preview(fn) {
       const tmp = M.clone(host.base());
-      if (fn(tmp)) { M.prune(tmp); proj = tmp; beatCache = null; EdTimeline.draw(); renderTime(); EdPlayer.draw(); if (selTrans) EdInspector.render(); }
+      if (fn(tmp)) { M.prune(tmp); proj = tmp; beatCache = null; EdTimeline.draw(); renderTime(); EdPlayer.draw(); if (selTrans) EdInspector.render(); EdStage.update(); }
     },
     endGesture(started) {
       const sig = p => JSON.stringify([p.clips, p.transitions]);
@@ -156,25 +156,31 @@ const Editor = (() => {
     keyTip: k => t("ed.key_tip", { name: t("ed.p_" + k.name), v: fmt(k.v, k.name === "x" || k.name === "y" ? 0 : 2) }),
   };
 
-  // ---------------------------------------------------------------- transitions
-  /** put a transition on the cut nearest to frame f (default: playhead) - on `track`, else on the selected clips' tracks,
-      else on any video track, else on any audio track; within one second */
-  function applyTransition(type, track, f) {
+  // ---------------------------------------------------------------- transitions and effects
+  /** apply a type (null: the last one used) at a clip edge: between two clips where they touch, else as an effect on the
+      one clip. The edge is meant by `clipId` (dropped on the picture), else by frame f on `track` (dropped on the
+      timeline), else by the selected clips, else by what lies at the playhead; of a clip, the nearer edge counts */
+  function applyTransition(type, track, f, clipId) {
     if (!proj) return;
     const fr = f == null ? Math.round(EdPlayer.time()) : f, tol = Math.round(F());
-    const order = track ? [track] : [...new Set([...selClips().map(c => c.track),
-      ...proj.tracks.filter(x => x.kind === "video").map(x => x.id), ...proj.tracks.filter(x => x.kind === "audio").map(x => x.id)])];
-    let cut = null, tid = null;
-    for (const id of order) { const c = M.nearestCut(proj, id, fr, tol); if (c && (!cut || Math.abs(c.t - fr) < Math.abs(cut.t - fr))) { cut = c; tid = id; } if (cut && track) break; }
-    if (!cut) { toast(t("ed.no_cut"), true); return; }
-    transitionAt(tid, cut.t, type);
+    const open = tid => !M.trackOf(proj, tid).lock, video = e => M.trackOf(proj, e.clip.track).kind === "video";
+    const nearer = c => { const side = fr - c.start < M.end(c) - fr ? "in" : "out"; return { clip: c, side, d: Math.abs(fr - (side === "in" ? c.start : M.end(c))) }; };
+    const pick = list => (list.some(video) ? list.filter(video) : list).sort((a, b) => a.d - b.d)[0];
+    let e = null;
+    if (clipId) e = nearer(M.clipOf(proj, clipId));
+    else if (track) e = M.edgeAt(proj, track, fr, tol);
+    else e = pick(selClips().filter(c => open(c.track)).map(nearer)) || pick(proj.tracks.filter(x => open(x.id) && !x.mute).map(x => M.edgeAt(proj, x.id, fr, tol)).filter(Boolean));
+    if (!e) toast(t("ed.no_cut"), true);
+    else if (!open(e.clip.track)) toast(t("send.locked"), true);
+    else effectOn(e.clip.id, e.side, type);
   }
-  function transitionAt(tid, cutFrame, type) {
-    const d = Math.max(2, Math.round(F() * 0.5));
-    const id = commit(p => M.addTransition(p, tid, cutFrame, type || lastXf, d));
+  const xfLength = () => Math.max(2, Math.round(F() * 0.5));
+  function added(id, type) {
     if (id) { if (type) lastXf = type; host.selectTransition(id); }
     else toast(t("ed.no_cut"), true);
   }
+  const effectOn = (cid, side, type) => added(commit(p => M.addAtEdge(p, cid, side, type || lastXf, xfLength())), type);
+  const transitionAt = (tid, cutFrame, type) => added(commit(p => M.addTransition(p, tid, cutFrame, type || lastXf, xfLength())), type);
 
   // ---------------------------------------------------------------- files from the explorer
   /** upload files into their libraries; with `at` ({f, track}) each clip lands on the timeline when ready, one after another */
@@ -187,7 +193,7 @@ const Editor = (() => {
     let cursor = at ? at.f : null;
     const place = a => {
       if (!at || !proj) return;
-      const ids = insert(a, cursor, at.track);
+      const ids = at.pos ? overlay(a, at.pos, cursor) : insert(a, cursor, at.track);
       const c = ids && M.clipOf(proj, ids[0]);
       if (c) cursor = M.end(c);
     };
@@ -319,6 +325,34 @@ const Editor = (() => {
       return M.addAsset(p, spec, at, tid);
     });
     if (ids) { setSel(ids); show(ids[0]); const el = $("ed_t_text"); if (el) { el.focus(); el.select(); } }
+  }
+  /** dropped onto the monitor: on top of what is there, centred on the drop point. pos: {x, y, scale} in project pixels */
+  function overlay(a, pos, f) {
+    if (!proj) return null;
+    const at = f == null ? Math.round(EdPlayer.time()) : f;
+    const ids = commit(p => {
+      const first = !p.clips.length;
+      adoptFormat(p, a);
+      const spec = specOf(a, p);
+      if (!spec) return null;
+      const vs = p.tracks.filter(x => x.kind === "video");
+      const base = first && a.type !== "title";                               // an empty project starts on the base track
+      const tid = base ? vs[vs.length - 1].id : vs.length > 1 && !vs[0].lock && M.free(p, vs[0].id, at, spec.len) ? vs[0].id : M.addTrack(p, "video");
+      const made = M.addAsset(p, spec, at, tid);
+      if (!base && a.type !== "title") {
+        const c = M.clipOf(p, made[0]);
+        M.setTransform(c, 0, { scale: pos.scale, x: pos.x - p.settings.w / 2, y: pos.y - p.settings.h / 2 });
+      }
+      return made;
+    });
+    if (ids && ids.length) { resizeScreen(); setSel([ids[0]]); show(ids[0]); }
+    return ids;
+  }
+  function dropOnMonitor(a, pos) {
+    dragAsset = null;
+    if (a.transition) applyTransition(a.transition, null, null, pos.clip);
+    else if (a.type === "title") addTitle();
+    else overlay(a, pos);
   }
   /** double-click / ＋ in the sidebar */
   function add(a) {
@@ -577,6 +611,7 @@ const Editor = (() => {
     cv.style.width = w + "px"; cv.style.height = h + "px";
     const dpr = Math.min(2, window.devicePixelRatio || 1), cap = Math.min(1, proj.settings.w / (w * dpr));
     EdPlayer.resize(Math.round(w * dpr * cap), Math.round(h * dpr * cap));
+    EdStage.update();
   }
   function renderTime(f) {
     if (!proj) return;
@@ -586,11 +621,13 @@ const Editor = (() => {
     $("ed_tc_total").textContent = tc(M.projectEnd(proj));
     EdInspector.tick(Math.round(fr));
     EdCurves.draw();
+    EdStage.update();
   }
   function renderPlay() {
     $("ed_play").textContent = EdPlayer.isLoading() ? "…" : EdPlayer.isPlaying() ? "⏸" : "▶";
     cancelAnimationFrame(meterRaf);
     if (EdPlayer.isPlaying()) meterLoop(); else setMeter([0, 0]);
+    EdStage.update();
   }
   function meterLoop() { setMeter(EdPlayer.levels()); meterRaf = requestAnimationFrame(meterLoop); }
   function setMeter(lv) {
@@ -723,7 +760,8 @@ const Editor = (() => {
     EdProxy.init(() => { EdTimeline.draw(); EdPlayer.draw(); });
     EdSide.init();
     Menu.bind($("ed_heads"), e => { const h = e.target.closest(".ed-head"); return h ? EdMenus.track(h.dataset.id) : EdMenus.tracks(); });
-    Menu.bind($("ed_screen_box"), () => EdMenus.monitor());
+    EdStage.init($("ed_screen_box"), $("ed_screen"));
+    Menu.bind($("ed_screen_box"), e => { const id = EdStage.hit(e.clientX, e.clientY); return id ? EdMenus.clipAt(id) : EdMenus.monitor(); });
     $("ed_proj").onchange = () => open($("ed_proj").value);
     $("ed_new").onclick = create;
     $("ed_more").onclick = () => Menu.at($("ed_more"), EdMenus.project());
@@ -828,8 +866,9 @@ const Editor = (() => {
       proj: () => proj, F, media, lenOf, commit, redraw, setSel, selection: () => sel, selClips, selTrans: () => selTrans,
       selectTransition: id => host.selectTransition(id), time: () => here(), seek: f => { EdPlayer.pause(); EdPlayer.seek(f); },
       preview: fn => host.preview(fn), base: () => host.base(), endGesture: started => host.endGesture(started),
-      applyTransition, transitionAt, setLastXf: k => { lastXf = k; }, XF_GLYPH, XF_EXACT, FPS,
+      applyTransition, transitionAt, effectOn, setLastXf: k => { lastXf = k; }, XF_GLYPH, XF_EXACT, FPS,
       del, split, toggleLink, copySel, cutSel, paste, duplicate, hasClipboard: () => !!board,
+      titleUrl, dragAsset: () => dragAsset, dropOnMonitor,
       marker, setIn, setOut, setRange, previewRange, setFps, resizeScreen, beats,
       frameToImages, monitorToImages, fillGap, renameTrack, removeTrack,
       createProject: create, renameProject, duplicateProject, deleteProject,

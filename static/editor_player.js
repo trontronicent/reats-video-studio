@@ -246,7 +246,7 @@ const EdPlayer = (() => {
     for (const tr of p.tracks) {
       if (tr.kind !== "video" || tr.mute) continue;
       const w = M.at(p, tr.id, fr);
-      if (w) for (const c of w.clip ? [w.clip] : [w.a, w.b]) if (videoUrlOf(c)) out.push(c);
+      if (w) for (const c of w.clip ? [w.clip] : [w.a, w.b]) if (c && videoUrlOf(c)) out.push(c);
     }
     return out;
   }
@@ -273,12 +273,6 @@ const EdPlayer = (() => {
     if (!im) { im = new Image(); im.onload = () => { if (!playing) draw(); }; im.src = url; imgs.set(url, im); }
     return im;
   }
-  function rect(fit, sw, sh, W, H) {
-    if (fit === "stretch" || !sw || !sh) return [0, 0, W, H];
-    const k = fit === "fill" ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh);
-    const w = sw * k, h = sh * k;
-    return [(W - w) / 2, (H - h) / 2, w, h];
-  }
 
   function draw(f) {
     if (!canvas || !P() || !canvas.offsetParent) return;             // hidden tab: load and draw nothing
@@ -299,7 +293,7 @@ const EdPlayer = (() => {
       const k = fr - c.start, val = name => M.valueAt(c, "video", name, k), g = bg;
       /** draw a source with the clip's fit, transform and opacity: the fitted frame is scaled about the centre, then moved */
       const put = (src, sw, sh) => {
-        const r = rect(c.fit, sw, sh, W, H), sc = val("scale"), px = W / p.settings.w;
+        const r = M.fitRect(c.fit, sw, sh, W, H), sc = val("scale"), px = W / p.settings.w;
         g.save();
         g.globalAlpha *= Math.max(0, Math.min(1, val("opacity")));
         g.translate(dx + W / 2 + val("x") * px, dy + H / 2 + val("y") * px);
@@ -331,7 +325,7 @@ const EdPlayer = (() => {
       const w = M.at(p, tr.id, fr);
       if (!w) continue;
       if (w.clip) { paint(w.clip, 0, 0); continue; }
-      transition(bg, w, paint, W, H);
+      transition(bg, w, paint, W, H, tr !== vts[0]);
     }
     // while playing, keep the last picture for a moment instead of flashing the background
     if (!stale) staleSince = 0; else if (!staleSince) staleSince = performance.now();
@@ -349,32 +343,39 @@ const EdPlayer = (() => {
     for (const [id, v] of spares) if (!M.clipOf(p, id)) { unload(v); spares.delete(id); }
   }
 
-  /** preview of an xfade transition; types without a cheap canvas equivalent are shown as a dissolve */
-  function transition(g, w, paint, W, H) {
+  /** preview of an xfade transition; types without a cheap canvas equivalent are shown as a dissolve. For an effect on
+      one clip a or b is null: that side shows what lies underneath (upper: not the base track) */
+  function transition(g, w, painter, W, H, upper) {
     const { x, a, b } = w, q = Math.max(0, Math.min(1, w.prog));
-    const clipRect = (rx, ry, rw, rh, fn) => { g.save(); g.beginPath(); g.rect(rx, ry, rw, rh); g.clip(); fn(); g.restore(); };
-    switch (x.type) {
+    const paint = (c, dx, dy) => { if (c) painter(c, dx, dy); };
+    /** `front` shows inside the shape, `back` everywhere - or only outside it when there is no front clip */
+    const reveal = (back, front, shape) => {
+      g.save();
+      if (!front) { g.beginPath(); g.rect(0, 0, W, H); shape(); g.clip("evenodd"); }
+      paint(back, 0, 0);
+      g.restore();
+      g.save(); g.beginPath(); shape(); g.clip(); paint(front, 0, 0); g.restore();
+    };
+    const rect = (rx, ry, rw, rh) => () => g.rect(rx, ry, rw, rh);
+    const circle = r => () => { r = Math.max(0.1, r); g.moveTo(W / 2 + r, H / 2); g.arc(W / 2, H / 2, r, 0, Math.PI * 2); };
+    const dip = x.type === "fadeblack" || x.type === "fadewhite";
+    switch (dip && upper && !(a && b) ? "fade" : x.type) {                 // a colour dip would hide the tracks underneath
       case "fadeblack": case "fadewhite": {
         const col = x.type === "fadeblack" ? "#000" : "#fff";
         if (q < 0.5) { paint(a, 0, 0); g.globalAlpha = q * 2; } else { paint(b, 0, 0); g.globalAlpha = (1 - q) * 2; }
         g.fillStyle = col; g.fillRect(0, 0, W, H); g.globalAlpha = 1; return;
       }
-      case "wipeleft": paint(a, 0, 0); clipRect(W * (1 - q), 0, W * q, H, () => paint(b, 0, 0)); return;
-      case "wiperight": paint(a, 0, 0); clipRect(0, 0, W * q, H, () => paint(b, 0, 0)); return;
-      case "wipeup": paint(a, 0, 0); clipRect(0, H * (1 - q), W, H * q, () => paint(b, 0, 0)); return;
-      case "wipedown": paint(a, 0, 0); clipRect(0, 0, W, H * q, () => paint(b, 0, 0)); return;
+      case "wipeleft": reveal(a, b, rect(W * (1 - q), 0, W * q, H)); return;
+      case "wiperight": reveal(a, b, rect(0, 0, W * q, H)); return;
+      case "wipeup": reveal(a, b, rect(0, H * (1 - q), W, H * q)); return;
+      case "wipedown": reveal(a, b, rect(0, 0, W, H * q)); return;
       case "slideleft": paint(a, -W * q, 0); paint(b, W * (1 - q), 0); return;
       case "slideright": paint(a, W * q, 0); paint(b, -W * (1 - q), 0); return;
       case "slideup": paint(a, 0, -H * q); paint(b, 0, H * (1 - q)); return;
       case "slidedown": paint(a, 0, H * q); paint(b, 0, -H * (1 - q)); return;
-      case "circleopen": case "circleclose": {
-        const r = Math.hypot(W, H) / 2 * (x.type === "circleopen" ? q : 1 - q);
-        const [inner, outer] = x.type === "circleopen" ? [b, a] : [a, b];
-        paint(outer, 0, 0);
-        g.save(); g.beginPath(); g.arc(W / 2, H / 2, Math.max(0.1, r), 0, Math.PI * 2); g.clip(); paint(inner, 0, 0); g.restore();
-        return;
-      }
-      default: paint(a, 0, 0); g.globalAlpha = q; paint(b, 0, 0); g.globalAlpha = 1;
+      case "circleopen": reveal(a, b, circle(Math.hypot(W, H) / 2 * q)); return;
+      case "circleclose": reveal(b, a, circle(Math.hypot(W, H) / 2 * (1 - q))); return;
+      default: g.globalAlpha = b ? 1 : 1 - q; paint(a, 0, 0); g.globalAlpha = q; paint(b, 0, 0); g.globalAlpha = 1;
     }
   }
 

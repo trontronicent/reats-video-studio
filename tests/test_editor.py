@@ -331,6 +331,24 @@ class Curves(unittest.TestCase):
         self.assertAlmostEqual(float(out[0, int(EX.SR * 1.75)]), 0.5 * np.sqrt(2), places=4)
 
 
+class OneSidedEffects(unittest.TestCase):
+    def test_server_keeps_effects_with_one_clip(self):
+        clips = [{"id": "a", "track": "v1", "asset": {"type": "image", "id": "a"}, "src_in": 0, "src_out": 20, "start": 0}]
+        p = proj(clips=clips, transitions=[
+            {"id": "i", "track": "v1", "a": None, "b": "a", "type": "fade", "dur": 12},
+            {"id": "o", "track": "v1", "a": "a", "b": None, "type": "wipeup", "dur": 40},
+            {"id": "n", "track": "v1", "a": None, "b": None, "type": "fade", "dur": 4},
+            {"id": "g", "track": "v1", "a": "gone", "b": None, "type": "fade", "dur": 4}])
+        self.assertEqual([(x["id"], x["a"], x["b"], x["dur"]) for x in p["transitions"]], [("i", None, "a", 12), ("o", "a", None, 8)])
+        sp = editor.spans(p)["a"]
+        self.assertEqual((sp["pre"], sp["post"], sp["tin"]["id"], sp["tout"]["id"]), (0, 0, "i", "o"))
+        k = np.array([0, 6, 12, 16])
+        g = EX.envelope(p["clips"][0], k, sp)
+        self.assertAlmostEqual(g[0], 0)
+        self.assertAlmostEqual(g[1], np.sin(np.pi / 4))
+        self.assertAlmostEqual(g[3], np.cos(np.pi / 4))
+
+
 class ComposeRender(unittest.TestCase):
     """Transforms, opacity keyframes, titles and ranges really rendered and checked pixel by pixel."""
 
@@ -359,6 +377,69 @@ class ComposeRender(unittest.TestCase):
 
     def clip(self, cid, tr="v1", n=24, start=0, typ="video", **kw):
         return dict({"id": cid, "track": tr, "asset": {"type": typ, "id": cid}, "src_in": 0, "src_out": n, "start": start}, **kw)
+
+    def test_transparent_image_on_base_track_shows_background(self):
+        from PIL import Image
+        png = os.path.join(self.tmp, "half.png")
+        im = Image.new("RGBA", (320, 240), (0, 0, 0, 0))
+        im.paste((255, 0, 0, 255), (0, 0, 160, 240))
+        im.save(png)
+        p = proj(clips=[self.clip("a", n=6, typ="image")])
+        p["settings"]["bg"] = "#000080"
+        f = self.frames(p, {"a": {"path": png, "kind": "image"}})
+        self.assertGreater(f[0, 120, 40, 0], 230)
+        self.assertAlmostEqual(int(f[0, 120, 280, 2]), 128, delta=8)
+
+    def test_effects_on_a_single_clip_against_the_background(self):
+        p = proj(clips=[self.clip("a", n=48)])
+        p["settings"]["bg"] = "#000080"
+        p["transitions"] = [{"id": "i", "track": "v1", "a": None, "b": "a", "type": "fade", "dur": 12},
+                            {"id": "o", "track": "v1", "a": "a", "b": None, "type": "wipeleft", "dur": 12}]
+        f = self.frames(p, {"a": {"path": self.red, "kind": "video"}}).astype(int)
+        self.assertEqual(len(f), 48)
+        self.assertAlmostEqual(f[0, 120, 160, 2], 128, delta=10)          # starts as the background
+        self.assertLess(f[0, 120, 160, 0], 12)
+        self.assertAlmostEqual(f[6, 120, 160, 0], 127, delta=14)
+        self.assertGreater(f[24, 120, 160, 0], 240)
+        self.assertGreater(f[42, 120, 20, 0], 230)                        # wipe: left still red, right already background
+        self.assertLess(f[42, 120, 300, 0], 20)
+        self.assertLess(f[47, 120, 40, 0], 60)
+
+    def test_effects_on_an_upper_track_uncover_the_tracks_below(self):
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=48), self.clip("top", "v2", n=48)])
+        p["transitions"] = [{"id": "i", "track": "v2", "a": None, "b": "top", "type": "fade", "dur": 12},
+                            {"id": "o", "track": "v2", "a": "top", "b": None, "type": "fadeblack", "dur": 12}]
+        f = self.frames(p, {"base": {"path": self.blue, "kind": "video"}, "top": {"path": self.red, "kind": "video"}}).astype(int)
+        self.assertEqual(len(f), 48)
+        self.assertGreater(f[0, 120, 160, 2], 235)                        # only the base at first
+        self.assertLess(f[0, 120, 160, 0], 20)
+        mid = f[6, 120, 160]
+        self.assertAlmostEqual(mid[0], 127, delta=20)
+        self.assertAlmostEqual(mid[2], 127, delta=20)
+        self.assertGreater(f[24, 120, 160, 0], 240)
+        mid = f[42, 120, 160]                                             # "fade to black" on top is a plain fade
+        self.assertGreater(mid[0] + mid[2], 225)
+
+    def test_slide_and_wipe_effects_on_an_upper_track(self):
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=48), self.clip("top", "v2", n=48)])
+        p["transitions"] = [{"id": "i", "track": "v2", "a": None, "b": "top", "type": "slideleft", "dur": 12},
+                            {"id": "o", "track": "v2", "a": "top", "b": None, "type": "wiperight", "dur": 12}]
+        f = self.frames(p, {"base": {"path": self.blue, "kind": "video"}, "top": {"path": self.red, "kind": "video"}}).astype(int)
+        self.assertGreater(f[6, 120, 20, 2], 235)                         # sliding in from the right
+        self.assertGreater(f[6, 120, 300, 0], 235)
+        self.assertGreater(f[42, 120, 300, 0] + f[42, 120, 20, 0], 230)   # one side red, the other base
+        self.assertGreater(f[42, 120, 300, 2] + f[42, 120, 20, 2], 230)
+
+    def test_effect_in_a_range_render_cut_short(self):
+        p = proj(clips=[self.clip("a", n=48)])
+        p["transitions"] = [{"id": "o", "track": "v1", "a": "a", "b": None, "type": "fade", "dur": 24}]
+        f = self.frames(p, {"a": {"path": self.red, "kind": "video"}}, (30, 36)).astype(int)
+        self.assertEqual(len(f), 6)
+        self.assertAlmostEqual(f[0, 120, 160, 0], 191, delta=16)          # a quarter into the fade-out
+        f = self.frames(p, {"a": {"path": self.red, "kind": "video"}}, (0, 6)).astype(int)
+        self.assertGreater(f[:, 120, 160, 0].min(), 240)                  # the fade-out begins later: not part of it
 
     def test_opacity_curve_on_base(self):
         p = proj(clips=[self.clip("a", curves={"opacity": [{"t": 0, "v": 0}, {"t": 20, "v": 1}]})])

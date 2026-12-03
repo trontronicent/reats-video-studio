@@ -133,9 +133,70 @@ test("split keeps a transition on the right piece; frozen frames are reported", 
   assert.ok(!M.addTransition(p, "v1", 3, "fade", 10));      // no cut there
 });
 
+test("an effect needs no second clip: fade in or out at a free edge, with the linked sound", () => {
+  const p = proj();
+  const [v, a] = M.addAsset(p, { type: "video", id: "v", len: 48, audio: true }, 24);
+  const i = M.addAtEdge(p, v, "in", "wipeleft", 12), o = M.addAtEdge(p, v, "out", "fade", 24);
+  assert.ok(i && o);
+  const on = tid => p.transitions.filter(x => x.track === tid).map(x => [x.a, x.b, x.type, x.dur]);
+  assert.deepStrictEqual(on("v1"), [[null, v, "wipeleft", 12], [v, null, "fade", 24]]);
+  assert.deepStrictEqual(on("a1"), [[null, a, "crossfade", 12], [a, null, "crossfade", 24]]);
+  const sp = M.spans(p);
+  assert.deepStrictEqual([sp[v].pre, sp[v].post], [0, 0]);               // nothing outside the clip
+  assert.strictEqual(M.at(p, "v1", 23), null);
+  const w = M.at(p, "v1", 30);
+  assert.deepStrictEqual([w.a, w.b.id, w.prog], [null, v, 0.5]);
+  assert.strictEqual(M.at(p, "v1", 60).b, null);
+  const A = M.clipOf(p, a);
+  const gains = [0, 6, 12, 24, 36, 47.99].map(k => Math.round(M.envAt(A, k, sp[a]) * 1000) / 1000);
+  assert.deepStrictEqual(gains, [0, 0.707, 1, 1, 0.707, 0.001]);
+  M.addAtEdge(p, v, "in", "fade", 30);                                   // same edge again: retyped, not doubled
+  assert.deepStrictEqual([p.transitions.length, M.transOf(p, i).type, M.transOf(p, i).dur], [4, "fade", 30]);
+  M.removeTransition(p, o);
+  assert.strictEqual(p.transitions.length, 2);
+});
+
+test("effects follow their clip and share the room inside it", () => {
+  const p = proj();
+  p.tracks.unshift({ id: "v2", kind: "video" });
+  const [c] = M.addAsset(p, { type: "image", id: "i", len: 20 }, 0, "v1");
+  M.addAtEdge(p, c, "in", "fade", 12);
+  const o = M.addAtEdge(p, c, "out", "fade", 40);
+  assert.strictEqual(M.transOf(p, o).dur, 8);                            // 20 frames, 12 taken by the fade-in
+  M.clipOf(p, c).track = "v2"; M.clipOf(p, c).start = 100; M.prune(p);
+  assert.deepStrictEqual(p.transitions.map(x => x.track), ["v2", "v2"]);
+  const copy = M.paste(p, M.copy(p, [c]), 200);
+  assert.strictEqual(p.transitions.filter(x => x.a === copy[0] || x.b === copy[0]).length, 2);
+  M.split(p, [c], 110); M.prune(p);
+  assert.strictEqual(M.clipOf(p, M.transOf(p, o).a).start, 110);         // the fade-out moved to the right piece
+});
+
+test("a cut replaces the effects on its two sides; an edge with a neighbour gets a real transition", () => {
+  const p = proj();
+  const [a] = M.addAsset(p, { type: "image", id: "i", len: 24 }, 0);
+  const [b] = M.addAsset(p, { type: "image", id: "i", len: 24 }, 40);
+  M.addAtEdge(p, a, "out", "fade", 8); M.addAtEdge(p, b, "in", "fade", 8);
+  M.clipOf(p, b).start = 24; M.prune(p);
+  assert.strictEqual(p.transitions.length, 2);                           // fade out, then fade in: both stay
+  const id = M.addAtEdge(p, b, "in", "dissolve", 10);
+  assert.deepStrictEqual(p.transitions.map(x => [x.id, x.a, x.b]), [[id, a, b]]);
+  const [s] = M.addAsset(p, { type: "image", id: "i", len: 12 }, 100), [u] = M.addAsset(p, { type: "image", id: "i", len: 24 }, 130);
+  M.addAtEdge(p, s, "in", "fade", 12); M.addAtEdge(p, u, "in", "fade", 8);
+  M.clipOf(p, u).start = 112; M.prune(p);
+  const kept = JSON.stringify(p.transitions);
+  assert.strictEqual(M.addAtEdge(p, u, "in", "dissolve", 10), null);     // no room at this cut ...
+  assert.strictEqual(JSON.stringify(p.transitions), kept);               // ... so nothing is replaced
+  M.remove(p, [s, u]); M.prune(p);
+  const e = M.edgeAt(p, "v1", 22, 24);
+  assert.deepStrictEqual([e.clip.id, e.side, e.t], [a, "out", 24]);
+  assert.strictEqual(M.edgeAt(p, "v1", 3, 24).side, "in");
+  assert.strictEqual(M.edgeAt(p, "v1", 60, 24).side, "out");             // behind the last clip
+  assert.strictEqual(M.edgeAt(p, "v1", 90, 24), null);
+});
+
 test("crossfade envelope equals the export maths", () => {
   const c = { src_in: 24, src_out: 72, gain_db: 0 };
-  const sp = { pre: 0, post: 12, tin: null, tout: { dur: 24 } };
+  const sp = { pre: 0, post: 12, tin: null, tout: { a: "a", b: "b", dur: 24 } };
   const v = [-1, 0, 36, 48, 59.99, 60].map(k => Math.round(M.envAt(c, k, sp) * 1e4) / 1e4);
   assert.deepStrictEqual(v, [0, 1, 1, Math.round(Math.cos(Math.PI / 4) * 1e4) / 1e4, 0.0007, 0]);
 });
@@ -275,4 +336,54 @@ test("loop playback: range, wrapping playhead and clipping of what sounds", () =
   assert.deepStrictEqual(M.segment(c, sp, 0, Infinity), { k0: 0, k1: 40, at: 8 });
   assert.strictEqual(M.segment(c, sp, 48, 60), null);
   assert.deepStrictEqual(M.segment(c, { pre: 3, post: 3 }, 6, 50), { k0: -2, k1: 42, at: 0 });
+});
+
+test("picture box follows fit, scale and position; titles use their painted part", () => {
+  const c = { fit: "fit", src_in: 0, src_out: 24 };
+  assert.deepStrictEqual(M.boxOf(c, { sw: 400, sh: 200 }, 320, 240, 0), { cx: 160, cy: 120, w: 320, h: 160 });
+  const d = { fit: "fill", scale: 0.5, x: 10, y: -20 };
+  assert.deepStrictEqual(M.boxOf(d, { sw: 400, sh: 200 }, 320, 240, 0), { cx: 170, cy: 100, w: 160, h: 120 });
+  assert.deepStrictEqual(M.boxOf({ fit: "fit", scale: 2 }, { sw: 320, sh: 240, inner: [0.5, 0.5, 0.25, 0.25] }, 320, 240, 0), { cx: 240, cy: 180, w: 160, h: 120 });
+  assert.ok(M.inBox({ cx: 10, cy: 10, w: 4, h: 4 }, 12, 8) && !M.inBox({ cx: 10, cy: 10, w: 4, h: 4 }, 13, 10));
+});
+
+test("corner scaling keeps the opposite corner where it is", () => {
+  const c = { fit: "fit", scale: 0.5, x: 30, y: 10 }, geo = { sw: 320, sh: 240 };
+  const b = M.boxOf(c, geo, 320, 240, 0), anchor = { x: b.cx - b.w / 2, y: b.cy - b.h / 2 }, pull = { x: b.cx + b.w / 2, y: b.cy + b.h / 2 };
+  const f = M.dragFactor(anchor, pull, { x: pull.x + b.w, y: pull.y + b.h });
+  assert.ok(Math.abs(f - 2) < 1e-9);
+  const n = M.boxOf({ fit: "fit", ...M.scaleAbout(M.transformAt(c, 0), 320, 240, anchor, f) }, geo, 320, 240, 0);
+  assert.ok(Math.abs(n.cx - n.w / 2 - anchor.x) < 1e-9 && Math.abs(n.cy - n.h / 2 - anchor.y) < 1e-9);
+  assert.strictEqual(M.scaleAbout({ scale: 1, x: 0, y: 0 }, 320, 240, anchor, 1000).scale, 8);   // limited like the curve
+});
+
+test("snapping pulls edges and centre onto the frame", () => {
+  const s = M.snapBox({ cx: 52, cy: 117, w: 100, h: 50 }, 320, 240, 6);
+  assert.deepStrictEqual(s, { dx: -2, dy: 3, gx: 0, gy: 120 });
+  assert.deepStrictEqual(M.snapBox({ cx: 90, cy: 60, w: 20, h: 20 }, 320, 240, 6), { dx: 0, dy: 0, gx: null, gy: null });
+});
+
+test("moving writes static values, or keys where the parameter is animated", () => {
+  const c = { fit: "fit", curves: { x: [{ t: 0, v: 0, ease: "linear" }] } };
+  assert.ok(M.setTransform(c, 12, { x: 40.4, y: 7, scale: 1 }));
+  assert.deepStrictEqual(c.curves.x.map(k => [k.t, k.v]), [[0, 0], [12, 40]]);
+  assert.strictEqual(c.y, 7);
+  assert.ok(!("x" in c) && !("scale" in c));
+  assert.ok(M.setTransform(c, 12, { y: 0 }));
+  assert.ok(!("y" in c));                                    // back at the default: nothing stored
+  assert.ok(!M.setTransform(c, 12, { x: 40, y: 0 }));
+});
+
+test("arrangements: corners shrink a full picture, original size is pixel exact, reset clears", () => {
+  const geo = { sw: 400, sh: 200 }, c = { fit: "fit" };
+  M.arrange(c, geo, 320, 240, 0, "br");
+  let b = M.boxOf(c, geo, 320, 240, 0);
+  assert.ok(b.w <= 320 * 0.4 + 0.1 && Math.abs(b.cx + b.w / 2 - (320 - 10)) <= 1 && Math.abs(b.cy + b.h / 2 - (240 - 10)) <= 1);
+  M.arrange(c, geo, 320, 240, 0, "center");
+  b = M.boxOf(c, geo, 320, 240, 0);
+  assert.ok(Math.abs(b.cx - 160) <= 1 && Math.abs(b.cy - 120) <= 1);
+  M.arrange(c, geo, 320, 240, 0, "original");
+  assert.ok(Math.abs(M.boxOf(c, geo, 320, 240, 0).w - 400) < 0.1);
+  M.arrange(c, geo, 320, 240, 0, "reset");
+  assert.deepStrictEqual(c, { fit: "fit" });
 });

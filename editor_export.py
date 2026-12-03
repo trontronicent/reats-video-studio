@@ -86,8 +86,8 @@ def curve_expr(keys, var, rng=None):
 
 
 def needs_compose(c):
-    """True when a video clip has to be drawn onto a canvas: titles (transparent picture), transform or opacity."""
-    if c.get("asset", {}).get("type") == "title":
+    """True when a video clip has to be drawn onto a canvas: titles and images (they may be transparent), transform or opacity."""
+    if c.get("asset", {}).get("type") in ("title", "image"):
         return True
     if any(c.get(k) is not None and c[k] != d for k, d in editor.STATIC_PARAMS.items()):
         return True
@@ -136,6 +136,38 @@ def _compose(c, head, lab, pre, take, W, H, F, fx, fmt, tb, bg):
             % (lab, lab, pos[0], pos[1], take, fmt, tb, lab)]
 
 
+def _effects(lines, lab, ein, eout, n, W, H, F, fx, fmt, tb, bg):
+    """One-sided effects: the xfade of clip segment `lab` (n frames) from / to nothing, so its length stays. On the base
+    track nothing is the background colour (bg); on an upper track (bg None) a fully transparent copy of the clip itself,
+    which keeps the colours while it fades and lets wipes and slides uncover the tracks below. -> new label"""
+    todo = [(k, x) for k, x in (("in", ein), ("out", eout)) if x]
+    blanks = {}
+    if bg is None:
+        main = lab + "_m"
+        lines.append("[%s]split=%d[%s]%s" % (lab, len(todo) + 1, main, "".join("[%s_%s0]" % (lab, k) for k, _ in todo)))
+        for k, x in todo:
+            first = 0 if k == "in" else n - x["dur"]
+            blanks[k] = "%s_%s" % (lab, k)
+            lines.append("[%s_%s0]trim=start_frame=%d:end_frame=%d,setpts=PTS-STARTPTS,lutyuv=a=0,settb=%s[%s]"
+                         % (lab, k, first, first + x["dur"], tb, blanks[k]))
+        lab = main
+    else:
+        for k, x in todo:
+            blanks[k] = "%s_%s" % (lab, k)
+            lines.append("color=c=%s:s=%dx%d:r=%s:d=%.6f,format=%s,trim=end_frame=%d,setsar=1,settb=%s[%s]"
+                         % (bg, W, H, fx, (x["dur"] + 1) / F, fmt, x["dur"], tb, blanks[k]))
+    for k, x in todo:
+        typ = x["type"]
+        if bg is None and typ in ("fadeblack", "fadewhite"):
+            typ = "fade"                                    # a colour dip would black out the tracks underneath
+        pair = (blanks[k], lab) if k == "in" else (lab, blanks[k])
+        out = "%s_x%s" % (lab, k)
+        lines.append("[%s][%s]xfade=transition=%s:duration=%.6f:offset=%.6f,settb=%s[%s]"
+                     % (pair[0], pair[1], typ, x["dur"] / F, 0 if k == "in" else (n - x["dur"]) / F, tb, out))
+        lab = out
+    return lab
+
+
 def build(project, assets, total=None, rng=None):
     """-> (input_args, graph_text, total_frames). `assets` maps clip id -> resolved asset ({path, kind}).
     `rng` = (a, b) renders only timeline frames [a, b); the clips are built as for the whole timeline up to b and then cut."""
@@ -156,7 +188,10 @@ def build(project, assets, total=None, rng=None):
         if alpha and not clips:
             continue
         sp = editor.spans(project)
-        xin = {x["b"]: x for x in project.get("transitions") or [] if x["track"] == tr["id"]}
+        mine = [x for x in project.get("transitions") or [] if x["track"] == tr["id"]]
+        xin = {x["b"]: x for x in mine if x.get("a") and x.get("b")}
+        fx_in = {x["b"]: x for x in mine if not x.get("a")}          # effects on one clip: against nothing
+        fx_out = {x["a"]: x for x in mine if not x.get("b")}
         segs, pos = [], 0
         for c in clips:
             if c["start"] >= T:
@@ -164,7 +199,12 @@ def build(project, assets, total=None, rng=None):
             if c["start"] > pos:
                 segs.append({"kind": "gap", "n": c["start"] - pos})
             n = min(_dur(c), T - c["start"])
-            segs.append({"kind": "clip", "c": c, "n": n})
+            ein, eout = fx_in.get(c["id"]), fx_out.get(c["id"])
+            if eout and c["start"] + _dur(c) - eout["dur"] >= T:
+                eout = None                                      # begins behind what is rendered
+            # an effect is timed against the whole clip: where it reaches past T, build all of it and cut afterwards
+            full = _dur(c) if eout or (ein and ein["dur"] > n) else n
+            segs.append({"kind": "clip", "c": c, "n": full, "cut": n, "ein": ein, "eout": eout})
             pos = c["start"] + n
         if pos < T:
             segs.append({"kind": "gap", "n": T - pos})
@@ -199,6 +239,12 @@ def build(project, assets, total=None, rng=None):
                 else:
                     lines.append("%s,format=%s,%s,setsar=1,format=%s,settb=%s[%s]" % (head, fmt, _scale(c.get("fit", "fit"), W, H, alpha), fmt, tb, lab))
                 seglen = n + pre + post
+                if sg["ein"] or sg["eout"]:
+                    lab = _effects(lines, lab, sg["ein"], sg["eout"], seglen, W, H, F, fx, fmt, tb, None if alpha else s.get("bg", "#000000").replace("#", "0x"))
+                    if sg["cut"] < n:
+                        seglen = sg["cut"] + pre + post
+                        lines.append("[%s]trim=end_frame=%d,settb=%s[%s_c]" % (lab, seglen, tb, lab))
+                        lab += "_c"
             if cur is None:
                 cur, curlen = lab, seglen
                 continue
@@ -287,11 +333,11 @@ def envelope(c, k, sp):
         m = body & (k > d - fo)
         g[m] *= (d - k[m]) / fo
     if sp.get("tin"):
-        left, right = editor.halves(sp["tin"]["dur"])
+        left, right = editor.window(sp["tin"])
         m = k < right
         g[m] *= np.sin(np.clip((k[m] + left) / sp["tin"]["dur"], 0, 1) * np.pi / 2)
     if sp.get("tout"):
-        left, right = editor.halves(sp["tout"]["dur"])
+        left, right = editor.window(sp["tout"])
         m = k >= d - left
         g[m] *= np.cos(np.clip((k[m] - (d - left)) / sp["tout"]["dur"], 0, 1) * np.pi / 2)
     g[(k < -sp.get("pre", 0)) | (k >= d + sp.get("post", 0))] = 0

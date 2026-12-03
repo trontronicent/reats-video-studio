@@ -349,7 +349,7 @@ const EdModel = (() => {
     if (!cs.length) return null;
     const t0 = Math.min(...cs.map(c => c.start)), set = new Set(cs.map(c => c.id));
     return clone({ len: Math.max(...cs.map(end)) - t0, clips: cs.map(c => ({ ...c, start: c.start - t0, kind: trackOf(p, c.track).kind })),
-      transitions: (p.transitions || []).filter(x => set.has(x.a) && set.has(x.b)) });
+      transitions: (p.transitions || []).filter(x => (x.a || x.b) && (!x.a || set.has(x.a)) && (!x.b || set.has(x.b))) });
   }
   /** insert a clipboard at frame `at`. Clips of one source track stay together: on the preferred track, else their own,
       else any free one of the same kind, else a new one. Returns the new ids. */
@@ -374,7 +374,8 @@ const EdModel = (() => {
     }
     for (const x of board.transitions || []) {
       p.transitions = p.transitions || [];
-      p.transitions.push({ ...x, id: uid("t"), track: clipOf(p, map[x.a]).track, a: map[x.a], b: map[x.b],
+      const a = x.a ? map[x.a] : null, b = x.b ? map[x.b] : null;
+      p.transitions.push({ ...x, id: uid("t"), track: clipOf(p, a || b).track, a, b,
         ...(x.link ? { link: links[x.link] = links[x.link] || uid("X") } : {}) });
     }
     prune(p);
@@ -456,24 +457,43 @@ const EdModel = (() => {
     return [...out].sort((a, b) => a - b);
   }
 
-  // ---------------------------------------------------------------- transitions (centred on the cut, see editor.prune)
+  // ---------------------------------------------------------------- transitions and effects (see editor.prune)
   const XF = ["fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright",
     "slideup", "slidedown", "circleopen", "circleclose", "radial", "smoothleft", "smoothright", "pixelize", "zoomin", "hblur"];
   const halves = d => { const L = Math.floor(d / 2); return [L, d - L]; };
-  /** keep only valid transitions (clips touch on the transition's track, one per cut, no overlap inside a clip) - same rules as editor.prune */
+  /** [L, R]: frames of x before and after its anchor. Between two clips it is centred on the cut. With one clip only
+      (a or b null) it is an effect inside that clip: in from its start, or out up to its end. */
+  const win = x => (!x.a ? [0, x.dur] : !x.b ? [x.dur, 0] : halves(x.dur));
+  /** timeline frame the window of x hangs on: the start of clip b, else the end of clip a */
+  function anchor(p, x) {
+    const c = clipOf(p, x.b || x.a);
+    return !c ? null : x.b ? c.start : end(c);
+  }
+  /** keep only valid transitions: clips touch on the transition's track, one per clip side, no overlap inside a clip.
+      One-sided effects follow their clip to another track. Same rules as editor.prune */
   function prune(p) {
     const xs = p.transitions || [];
-    const cand = xs.map(x => ({ x, a: clipOf(p, x.a), b: clipOf(p, x.b) }))
-      .filter(o => o.a && o.b && o.a.track === o.x.track && o.b.track === o.x.track && end(o.a) === o.b.start)
-      .sort((u, v) => u.b.start - v.b.start || (u.x.track < v.x.track ? -1 : 1));
+    const cand = [];
+    for (const x of xs) {
+      const a = x.a ? clipOf(p, x.a) : null, b = x.b ? clipOf(p, x.b) : null;
+      if ((!x.a && !x.b) || (x.a && !a) || (x.b && !b)) continue;
+      if (a && b && (a.track !== x.track || b.track !== x.track || end(a) !== b.start)) continue;
+      cand.push({ x, a, b, t: b ? b.start : end(a), track: (b || a).track });
+    }
+    cand.sort((u, v) => u.t - v.t || (u.track < v.track ? -1 : u.track > v.track ? 1 : 0));
     const keep = [], ua = new Set(), ub = new Set();
-    for (const { x, a, b } of cand) {
-      if (ua.has(x.a) || ub.has(x.b)) continue;
-      const inc = keep.find(y => y.b === a.id);
-      const roomA = dur(a) - (inc ? halves(inc.dur)[1] : 0);
-      const d = Math.min(Math.round(x.dur), 2 * roomA, 2 * dur(b));
+    for (const { x, a, b, track } of cand) {
+      if ((a && ua.has(a.id)) || (b && ub.has(b.id))) continue;
+      let d = Math.round(x.dur);
+      if (a) {
+        const inc = keep.find(y => y.b === a.id), room = dur(a) - (inc ? win(inc)[1] : 0);
+        d = Math.min(d, b ? 2 * room : room);
+      }
+      if (b) d = Math.min(d, a ? 2 * dur(b) : dur(b));
       if (d < 2) continue;
-      keep.push({ ...x, dur: d }); ua.add(x.a); ub.add(x.b);
+      keep.push({ ...x, track, a: a ? a.id : null, b: b ? b.id : null, dur: d });
+      if (a) ua.add(a.id);
+      if (b) ub.add(b.id);
     }
     const changed = JSON.stringify(keep) !== JSON.stringify(xs);
     p.transitions = keep;
@@ -484,7 +504,7 @@ const EdModel = (() => {
     const o = {};
     for (const c of p.clips) o[c.id] = { pre: 0, post: 0, tin: null, tout: null };
     for (const x of p.transitions || []) {
-      const [L, R] = halves(x.dur);
+      const [L, R] = win(x);
       if (o[x.a]) Object.assign(o[x.a], { post: R, tout: x });
       if (o[x.b]) Object.assign(o[x.b], { pre: L, tin: x });
     }
@@ -508,9 +528,40 @@ const EdModel = (() => {
     const tr = trackOf(p, tid);
     if (!tr || tr.lock) return null;
     const c = cuts(p, tid).find(x => x.t === cut);
-    if (!c) return null;
+    return c ? putTransition(p, tr, c.a, c.b, type, d) : null;
+  }
+  /** at one edge of a clip (side "in" | "out"): between the two clips where it touches a neighbour, else a one-sided effect */
+  function addAtEdge(p, cid, side, type, d) {
+    const c = clipOf(p, cid), tr = c && trackOf(p, c.track);
+    if (!tr || tr.lock) return null;
+    const cut = cuts(p, c.track).find(k => k.t === (side === "in" ? c.start : end(c)));
+    if (cut) return putTransition(p, tr, cut.a, cut.b, type, d);
+    return putTransition(p, tr, side === "in" ? null : c, side === "in" ? c : null, type, d);
+  }
+  /** the clip edge meant by frame f on a track: the nearer edge of the clip under f, else the nearest edge within tol */
+  function edgeAt(p, tid, f, tol) {
+    const cs = clipsOn(p, tid), under = cs.find(c => c.start <= f && end(c) > f);
+    let best = null;
+    for (const c of under ? [under] : cs) for (const [side, t] of [["in", c.start], ["out", end(c)]]) {
+      const d = Math.abs(t - f);
+      if ((under || d <= tol) && (!best || d < best.d)) best = { clip: c, side, t, d };
+    }
+    return best;
+  }
+  /** one transition per clip side: free the end of clip a and the start of clip b. On a video track the linked sound goes
+      too; on an audio track only the sound is replaced and its picture partner stays. */
+  function clearSides(p, tr, a, b) {
+    for (const y of (p.transitions || []).filter(y => (a && y.a === a.id) || (b && y.b === b.id))) {
+      if (tr.kind === "video") { removeTransition(p, y.id); continue; }
+      p.transitions = p.transitions.filter(z => z.id !== y.id);
+      if (y.link) for (const z of p.transitions) if (z.link === y.link) delete z.link;
+    }
+  }
+  function putTransition(p, tr, a, b, type, d) {
+    if (dur(a || b) < 2) return null;
     p.transitions = p.transitions || [];
-    let x = p.transitions.find(y => y.a === c.a.id && y.b === c.b.id);
+    const ida = a ? a.id : null, idb = b ? b.id : null;
+    let x = p.transitions.find(y => (y.a || null) === ida && (y.b || null) === idb);
     const typ = tr.kind === "video" ? (XF.includes(type) ? type : "fade") : "crossfade";
     if (x) {
       if (tr.kind === "video" && type) x.type = typ;
@@ -518,17 +569,23 @@ const EdModel = (() => {
       prune(p);
       return x.id;
     }
-    x = { id: uid("t"), track: tid, a: c.a.id, b: c.b.id, type: typ, dur: d || 12 };
+    const before = p.transitions.map(y => ({ ...y }));
+    clearSides(p, tr, a, b);
+    x = { id: uid("t"), track: tr.id, a: ida, b: idb, type: typ, dur: d || 12 };
     p.transitions.push(x);
-    if (tr.kind === "video" && c.a.link && c.b.link) {
-      const pa = group(p, c.a).find(o => o.id !== c.a.id), pb = group(p, c.b).find(o => o.id !== c.b.id);
-      if (pa && pb && pa.track === pb.track && end(pa) === pb.start && !p.transitions.some(y => y.a === pa.id)) {
+    if (tr.kind === "video") {                                          // the linked sound follows: same clips, same edges
+      const sound = c => (c && c.link ? group(p, c).find(o => o.id !== c.id && trackOf(p, o.track).kind === "audio") : null);
+      const pa = sound(a), pb = sound(b), one = pa || pb;
+      const fits = (!a || (pa && end(pa) === end(a))) && (!b || (pb && pb.start === b.start)) && (!pa || !pb || (pa.track === pb.track && end(pa) === pb.start));
+      if (one && fits && !trackOf(p, one.track).lock && !p.transitions.some(y => (pa && y.a === pa.id) || (pb && y.b === pb.id))) {
         x.link = uid("X");
-        p.transitions.push({ id: uid("t"), track: pa.track, a: pa.id, b: pb.id, type: "crossfade", dur: x.dur, link: x.link });
+        p.transitions.push({ id: uid("t"), track: one.track, a: pa ? pa.id : null, b: pb ? pb.id : null, type: "crossfade", dur: x.dur, link: x.link });
       }
     }
     prune(p);
-    return transOf(p, x.id) ? x.id : null;
+    if (transOf(p, x.id)) return x.id;
+    p.transitions = before;                                             // no room for it: nothing gets replaced
+    return null;
   }
   function removeTransition(p, id) {
     const x = transOf(p, id);
@@ -551,14 +608,14 @@ const EdModel = (() => {
     prune(p);
     return true;
   }
-  /** what a track shows at frame f: {clip} or, inside a transition, {x, a, b, prog 0..1} */
+  /** what a track shows at frame f: {clip} or, inside a transition, {x, a, b, prog 0..1} (a or b null for an effect) */
   function at(p, tid, f) {
     for (const x of p.transitions || []) {
       if (x.track !== tid) continue;
-      const b = clipOf(p, x.b);
-      if (!b) continue;
-      const [L, R] = halves(x.dur);
-      if (f >= b.start - L && f < b.start + R) return { x, a: clipOf(p, x.a), b, prog: (f - (b.start - L)) / x.dur };
+      const t = anchor(p, x);
+      if (t === null) continue;
+      const [L, R] = win(x);
+      if (f >= t - L && f < t + R) return { x, a: (x.a && clipOf(p, x.a)) || null, b: (x.b && clipOf(p, x.b)) || null, prog: (f - (t - L)) / x.dur };
     }
     const c = p.clips.find(x => x.track === tid && x.start <= f && end(x) > f);
     return c ? { clip: c } : null;
@@ -571,6 +628,86 @@ const EdModel = (() => {
     const fa = isStill(a) ? 0 : Math.max(0, R - Math.max(0, (lenOf ? lenOf(a.asset) : Infinity) - a.src_out));
     const fb = isStill(b) ? 0 : Math.max(0, L - b.src_in);
     return Math.max(fa, fb);
+  }
+
+  // ---------------------------------------------------------------- picture geometry (monitor, project pixels)
+  /** [x, y, w, h] of a sw x sh source inside the W x H frame (same rules as the export's scale filter) */
+  function fitRect(fit, sw, sh, W, H) {
+    if (fit === "stretch" || !sw || !sh) return [0, 0, W, H];
+    const k = fit === "fill" ? Math.max(W / sw, H / sh) : Math.min(W / sw, H / sh);
+    const w = sw * k, h = sh * k;
+    return [(W - w) / 2, (H - h) / 2, w, h];
+  }
+  /** geo: {sw, sh, inner?} - source size; `inner` [x, y, w, h] as fractions limits the box to the painted part (titles) */
+  function innerRect(c, geo, W, H) {
+    const r = c.fit === "fill" ? [0, 0, W, H] : fitRect(c.fit, geo.sw, geo.sh, W, H), i = geo.inner;   // "fill" is cropped to the frame
+    return i ? [r[0] + i[0] * r[2], r[1] + i[1] * r[3], i[2] * r[2], i[3] * r[3]] : r;
+  }
+  const transformAt = (c, k) => ({ x: valueAt(c, "video", "x", k), y: valueAt(c, "video", "y", k), scale: valueAt(c, "video", "scale", k) });
+  /** where clip c is seen at clip-relative frame k: centre and size. The frame is scaled about its centre, then moved. */
+  function boxOf(c, geo, W, H, k) {
+    const t = transformAt(c, k), r = innerRect(c, geo, W, H);
+    return { cx: W / 2 + t.x + t.scale * (r[0] + r[2] / 2 - W / 2), cy: H / 2 + t.y + t.scale * (r[1] + r[3] / 2 - H / 2), w: r[2] * t.scale, h: r[3] * t.scale };
+  }
+  const inBox = (b, x, y) => Math.abs(x - b.cx) <= b.w / 2 && Math.abs(y - b.cy) <= b.h / 2;
+  /** transform after scaling transform t by factor f while the point `a` stays where it is */
+  function scaleAbout(t, W, H, a, f) {
+    const s = clampP("video", "scale", t.scale * f), g = s / t.scale;
+    return { scale: s, x: a.x + (W / 2 + t.x - a.x) * g - W / 2, y: a.y + (H / 2 + t.y - a.y) * g - H / 2 };
+  }
+  /** scale factor for a corner that started at `from` and is dragged to `to`, measured along the diagonal from the anchor */
+  function dragFactor(a, from, to) {
+    const dx = from.x - a.x, dy = from.y - a.y, n = dx * dx + dy * dy;
+    return n ? Math.max(0.001, ((to.x - a.x) * dx + (to.y - a.y) * dy) / n) : 1;
+  }
+  /** pull box edges or centre onto frame edges or centre; -> {dx, dy, gx, gy} (g*: the guide that caught, else null) */
+  function snapBox(b, W, H, tol) {
+    const one = (c, size, full) => {
+      let best = null;
+      for (const g of [0, full / 2, full]) for (const p of [c - size / 2, c, c + size / 2]) if (Math.abs(g - p) <= tol && (!best || Math.abs(g - p) < Math.abs(best.d))) best = { d: g - p, g };
+      return best || { d: 0, g: null };
+    };
+    const x = one(b.cx, b.w, W), y = one(b.cy, b.h, H);
+    return { dx: x.d, dy: y.d, gx: x.g, gy: y.g };
+  }
+  /** static value, or a key at clip-relative frame k as soon as the parameter is animated (volume always uses keys) */
+  function setParam(c, kind, name, k, v) {
+    v = clampP(kind, name, v);
+    if (keysOf(c, name).length || name === "volume") return setKey(c, kind, name, k, v);
+    if (name !== "pan" && v === PARAMS[kind][name].def) delete c[name]; else c[name] = v;
+    return true;
+  }
+  /** write the given parts of a transform; parameters that keep their value are not touched */
+  function setTransform(c, k, t) {
+    let ch = false;
+    for (const name of ["x", "y", "scale"]) {
+      if (t[name] == null) continue;
+      const v = clampP("video", name, name === "scale" ? Math.round(t[name] * 10000) / 10000 : Math.round(t[name]) || 0);
+      if (v === valueAt(c, "video", name, k)) continue;
+      setParam(c, "video", name, k, v); ch = true;
+    }
+    return ch;
+  }
+  const PLACES = ["center", "tl", "tr", "bl", "br"];
+  /** one-click arrangements. op: a PLACES entry, {size: factor}, "original" (1 source pixel = 1 frame pixel) or "reset" */
+  function arrange(c, geo, W, H, k, op) {
+    if (op === "reset") return setTransform(c, k, { x: 0, y: 0, scale: 1 });
+    const before = boxOf(c, geo, W, H, k), t = transformAt(c, k), r = innerRect(c, geo, W, H);
+    let scale = t.scale;
+    if (op === "original") {
+      const fk = c.fit === "fill" ? Math.max(W / geo.sw, H / geo.sh) : Math.min(W / geo.sw, H / geo.sh);
+      scale = 1 / fk;
+    } else if (op.size) scale = op.size;
+    else if (op !== "center" && (before.w > W * 0.7 || before.h > H * 0.7)) scale = t.scale * Math.min(W * 0.4 / before.w, H * 0.4 / before.h);   // a corner needs a small picture
+    scale = clampP("video", "scale", scale);
+    const w = r[2] * scale, h = r[3] * scale, m = Math.round(Math.min(W, H) * 0.04);
+    let cx = before.cx, cy = before.cy;
+    if (op === "center") { cx = W / 2; cy = H / 2; }
+    else if (typeof op === "string" && op !== "original") {
+      cx = op[1] === "l" ? m + w / 2 : W - m - w / 2;
+      cy = op[0] === "t" ? m + h / 2 : H - m - h / 2;
+    }
+    return setTransform(c, k, { scale, x: cx - W / 2 - scale * (r[0] + r[2] / 2 - W / 2), y: cy - H / 2 - scale * (r[1] + r[3] / 2 - H / 2) });
   }
 
   // ---------------------------------------------------------------- loop playback
@@ -612,15 +749,16 @@ const EdModel = (() => {
       if (c.fade_out > 0 && k > d - c.fade_out) g *= (d - k) / c.fade_out;
     }
     const cl = v => Math.max(0, Math.min(1, v));
-    if (sp.tin) { const [L, R] = halves(sp.tin.dur); if (k < R) g *= Math.sin(cl((k + L) / sp.tin.dur) * Math.PI / 2); }
-    if (sp.tout) { const [L] = halves(sp.tout.dur); if (k >= d - L) g *= Math.cos(cl((k - (d - L)) / sp.tout.dur) * Math.PI / 2); }
+    if (sp.tin) { const [L, R] = win(sp.tin); if (k < R) g *= Math.sin(cl((k + L) / sp.tin.dur) * Math.PI / 2); }
+    if (sp.tout) { const [L] = win(sp.tout); if (k >= d - L) g *= Math.cos(cl((k - (d - L)) / sp.tout.dur) * Math.PI / 2); }
     return g;
   }
 
   return { dur, end, uid, clone, trackOf, clipOf, clipsOn, projectEnd, group, expand, free, overlapsAny, snapTo, edges,
     move, trim, split, remove, unlink, link, findTrack, addTrack, removeTrack, addAsset, loopRange, loopPos, segment, db2lin, panGains, envAt,
-    XF, halves, prune, spans, cuts, nearestCut, transOf, addTransition, removeTransition, setTransition, at, frozen,
+    XF, halves, win, anchor, prune, spans, cuts, nearestCut, edgeAt, transOf, addTransition, addAtEdge, removeTransition, setTransition, at, frozen,
     isStill, PARAMS, EASES, BEZ_DEF, BEZ_Y, cpOf, clampCp, curveAt, keysOf, baseOf, valueAt, setKey, moveKey, insertKey, removeKey, clearCurve, shiftCurves,
+    fitRect, boxOf, inBox, transformAt, scaleAbout, dragFactor, snapBox, setParam, setTransform, arrange, PLACES,
     trackEnd, kindOf, mainTrack, placeAsset, copy, paste, duplicate, gapAt, closeGap, slip, moveTrack, toggleMarker, editPoint, beats };
 })();
 if (typeof module !== "undefined") module.exports = EdModel;

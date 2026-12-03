@@ -57,7 +57,6 @@ const EdMenus = (() => {
     const sel = api().selClips().length ? api().selection() : [id];
     const at = f == null ? api().time() : f, now = api().time();
     const splitAt = now > c.start && now < M.end(c) ? now : at;
-    const cutStart = M.cuts(p, c.track).find(x => x.b.id === id), cutEnd = M.cuts(p, c.track).find(x => x.a.id === id);
     const upd = fn => api().commit(q => { const y = M.clipOf(q, id); if (!y) return false; fn(y, q); return true; });
     const F = api().F(), k = Math.max(0, Math.min(M.dur(c) - 1, at - c.start));
     const others = p.tracks.filter(x => x.kind === tr.kind && x.id !== c.track);
@@ -74,10 +73,11 @@ const EdMenus = (() => {
       sep,
       { label: t("edm.curves"), icon: "∿", kbd: "K", run: () => EdCurves.open(id) },
       c.link || sel.length === 2 ? { label: t(c.link ? "ed.unlink" : "ed.link"), icon: "svg:link", kbd: "Ctrl+L", run: () => api().toggleLink() } : null,
-      { label: t("ed.transition"), icon: "⧖", disabled: !cutStart && !cutEnd, why: t("ed.no_cut"), items: () => [
-        cutStart && { label: t("edm.xf_start"), icon: "⇤", run: () => api().transitionAt(c.track, cutStart.t) },
-        cutEnd && { label: t("edm.xf_end"), icon: "⇥", run: () => api().transitionAt(c.track, cutEnd.t) },
+      { label: t("ed.xf_menu"), icon: "⧖", disabled: !!M.trackOf(p, c.track).lock, why: t("send.locked"), items: () => [
+        { label: t("edm.xf_start"), icon: "⇤", run: () => api().effectOn(id, "in") },
+        { label: t("edm.xf_end"), icon: "⇥", run: () => api().effectOn(id, "out") },
       ] },
+      !isA && { label: t("ed.place"), icon: "✛", items: () => EdStage.menu(id) },
       !isA && c.asset.type !== "title" && { label: t("ed.fit"), icon: "⛶", items: () => ["fit", "fill", "stretch"].map(v => ({ label: t("fit.m_" + v), checked: (c.fit || "fit") === v, run: () => upd(y => { y.fit = v; }) })) },
       isA && { label: t("edm.fades"), icon: "◢", items: () => [0.25, 0.5, 1, 2].flatMap(s => [
         { label: t("edm.fade_in_s", { s: App.fmt(s, 2) }), run: () => upd(y => { y.fade_in = Math.min(M.dur(y), Math.round(s * F)); }) },
@@ -106,11 +106,12 @@ const EdMenus = (() => {
 
   function transition(id) {
     const p = api().proj(), x = M.transOf(p, id), isV = M.trackOf(p, x.track).kind === "video", F = api().F();
-    return { title: t("ed.transition"), items: [
+    const one = !x.a || !x.b;
+    return { title: t(!x.a ? "ed.fx_in" : !x.b ? "ed.fx_out" : "ed.transition"), items: [
       isV && { label: t("edm.xf_type"), icon: api().XF_GLYPH[x.type], items: () => M.XF.map(k => ({ label: t("ed.xf_" + k), icon: api().XF_GLYPH[k], checked: k === x.type, run: () => { api().setLastXf(k); api().commit(q => M.setTransition(q, id, { type: k })); } })) },
       { label: t("ed.xf_dur"), icon: "↔", items: () => [0.25, 0.5, 1, 1.5, 2].map(s => ({ label: App.fmt(s, 2) + " s", checked: x.dur === Math.round(s * F), run: () => api().commit(q => M.setTransition(q, id, { dur: Math.max(2, Math.round(s * F)) })) })) },
       sep,
-      { label: t("ed.xf_remove"), icon: "svg:trash", kbd: t("edm.k_del"), danger: true, run: () => { api().selectTransition(id); api().del(false); } },
+      { label: t(one ? "ed.fx_remove" : "ed.xf_remove"), icon: "svg:trash", kbd: t("edm.k_del"), danger: true, run: () => { api().selectTransition(id); api().del(false); } },
     ] };
   }
 
@@ -160,5 +161,5 @@ const EdMenus = (() => {
     { label: t("ed.delete_project"), icon: "svg:trash", danger: true, run: () => api().deleteProject() },
   ];
 
-  return { timeline, clip: id => clipItems(id), track, tracks, monitor, project };
+  return { timeline, clip: id => clipItems(id), clipAt: id => clip(id), track, tracks, monitor, project };
 })();

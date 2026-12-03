@@ -64,14 +64,18 @@ const EdInspector = (() => {
   function transition(box, p, x) {
     const tr = M.trackOf(p, x.track), isV = tr.kind === "video", G = api().XF_GLYPH, exact = api().XF_EXACT;
     const frz = M.frozen(p, x, api().lenOf);
-    box.innerHTML = `${head(t("ed.transition") + " · " + tr.name)}
+    const one = !x.a || !x.b, upper = isV && tr !== p.tracks.filter(o => o.kind === "video" && !o.mute).pop();
+    const note = !one ? "" : !isV ? t(x.a ? "ed.fx_audio_out" : "ed.fx_audio_in") : t(upper ? "ed.fx_hint_upper" : "ed.fx_hint")
+      + (upper && (x.type === "fadeblack" || x.type === "fadewhite") ? " " + t("ed.fx_nodip") : "");
+    box.innerHTML = `${head(t(!x.a ? "ed.fx_in" : !x.b ? "ed.fx_out" : "ed.transition") + " · " + tr.name)}
       ${isV ? `<div class="ed-xfgrid">${M.XF.map(k => `<button class="ed-xf${k === x.type ? " on" : ""}" data-k="${k}" title="${esc(t("ed.xf_" + k))}${exact.has(k) ? "" : " · " + esc(t("ed.xf_approx"))}"><i>${G[k]}</i><span>${esc(t("ed.xf_" + k))}</span></button>`).join("")}</div>`
-        : `<p class="hint">${esc(t("ed.xf_audio_hint"))}</p>`}
+        : one ? "" : `<p class="hint">${esc(t("ed.xf_audio_hint"))}</p>`}
+      ${note ? `<p class="hint">${esc(note)}</p>` : ""}
       <label class="f">${esc(t("ed.xf_dur"))}</label>
       <input type="number" id="ed_x_dur" min="0.1" step="0.05" value="${fmt(x.dur / api().F(), 2)}">
       ${frz ? `<p class="hint ed-warn">⚠ ${esc(t("ed.xf_frozen", { n: frz }))}</p>` : ""}
       ${isV && x.link ? `<label class="tg slim ed-tg"><input type="checkbox" id="ed_x_aud" checked><span class="sw"></span><span class="t">${esc(t("ed.xf_with_audio"))}</span></label>` : ""}
-      <div class="ed-ibtns"><button class="btn sm danger" id="ed_x_del">${esc(t("ed.xf_remove"))}</button></div>`;
+      <div class="ed-ibtns"><button class="btn sm danger" id="ed_x_del">${esc(t(one ? "ed.fx_remove" : "ed.xf_remove"))}</button></div>`;
     box.querySelectorAll(".ed-xf").forEach(b => b.onclick = () => { api().setLastXf(b.dataset.k); api().commit(q => M.setTransition(q, x.id, { type: b.dataset.k })); });
     $("ed_x_dur").onchange = () => api().commit(q => M.setTransition(q, x.id, { dur: Math.max(2, Math.round(+$("ed_x_dur").value * api().F())) }));
     if ($("ed_x_aud")) $("ed_x_aud").onchange = () => { if (!$("ed_x_aud").checked) api().commit(q => M.setTransition(q, x.id, { audio: false })); };
@@ -106,11 +110,7 @@ const EdInspector = (() => {
       input.onchange = () => {
         if (input.value === "") return;
         const v = Math.max(M.PARAMS[kind][name].min, Math.min(M.PARAMS[kind][name].max, +input.value));
-        edit(x => {
-          if (M.keysOf(x, name).length || name === "volume") return M.setKey(x, kind, name, localTime(x), v);
-          if (name !== "pan" && v === M.PARAMS[kind][name].def) delete x[name]; else x[name] = v;
-          return true;
-        });
+        edit(x => M.setParam(x, kind, name, localTime(x), v));
       };
       row.querySelectorAll("button").forEach(b => b.onclick = () => {
         const x = cur(), k = localTime(x), keys = M.keysOf(x, name), a = b.dataset.a;
@@ -168,6 +168,8 @@ const EdInspector = (() => {
         <div class="r2"><div><label class="f">${esc(t("ed.fade_in"))}</label><input type="number" id="ed_c_fi" min="0" step="0.1" value="${fmt(c.fade_in / F, 2)}"></div>
         <div><label class="f">${esc(t("ed.fade_out"))}</label><input type="number" id="ed_c_fo" min="0" step="0.1" value="${fmt(c.fade_out / F, 2)}"></div></div>` : ""}
       ${animRows(c, tr.kind)}
+      ${isA ? "" : `<div class="ed-ibtns ed-place"><button class="btn sm" id="ed_c_place">${esc(t("ed.place"))} ▾</button>
+        <button class="btn sm ghost" id="ed_c_preset">↺ ${esc(t("ed.place_reset"))}</button></div><p class="hint">${esc(t("ed.stage_hint"))}</p>`}
       <div class="ed-ibtns">${c.link ? `<button class="btn sm" id="ed_c_unlink">${esc(t("ed.unlink"))}</button>` : ""}
         <button class="btn sm danger" id="ed_c_del">${esc(t("ed.delete"))}</button></div>`;
     const upd = fn => api().commit(q => { const y = M.clipOf(q, c.id); if (!y) return false; fn(y, q); return true; });
@@ -196,6 +198,10 @@ const EdInspector = (() => {
     }
     if ($("ed_c_unlink")) $("ed_c_unlink").onclick = () => api().commit(q => M.unlink(q, [c.id]));
     $("ed_c_del").onclick = () => api().del(false);
+    if ($("ed_c_place")) {
+      $("ed_c_place").onclick = () => Menu.at($("ed_c_place"), EdStage.menu(c.id));
+      $("ed_c_preset").onclick = () => EdStage.arrange(c.id, "reset");
+    }
     wireAnim(box, c, tr.kind);
   }
 
