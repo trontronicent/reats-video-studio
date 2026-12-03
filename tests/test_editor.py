@@ -1,0 +1,439 @@
+r"""Editor backend: project store, normalisation, filter graph, numpy mix and a tiny real render.
+Run:  venv\Scripts\python.exe -I video_studio\tests\test_editor.py"""
+import json, os, shutil, subprocess, sys, tempfile, unittest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, HERE)
+
+import numpy as np
+
+import common as C
+import editor
+import editor_export as EX
+
+
+def proj(**kw):
+    p = editor.new_project("T", 320, 240, 24)
+    p.update(kw)
+    return editor.normalize(p)
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self._dir, editor.DIR = editor.DIR, self.tmp
+
+    def tearDown(self):
+        editor.DIR = self._dir
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_crud_and_conflict(self):
+        p = editor.create("Mein Schnitt", {"w": 1281, "h": 704, "fps": 25})
+        self.assertEqual((p["settings"]["w"], p["settings"]["fps"], p["rev"]), (1280, 25, 1))
+        self.assertEqual([x["id"] for x in editor.list_projects()], [p["id"]])
+        p["name"] = "Neu"
+        r = editor.save(p, base_rev=1)
+        self.assertEqual(r["rev"], 2)
+        stale = editor.save(dict(p, name="Alt"), base_rev=1)
+        self.assertTrue(stale["conflict"])
+        self.assertEqual(stale["project"]["name"], "Neu")
+        d = editor.duplicate(p["id"])
+        self.assertNotEqual(d["id"], p["id"])
+        editor.rename(d["id"], "Kopie")
+        self.assertEqual(editor.get(d["id"])["name"], "Kopie")
+        editor.delete(p["id"])
+        self.assertEqual(len(editor.list_projects()), 1)
+
+    def test_bad_ids(self):
+        for bad in ("../x", "p_zz", "", None):
+            with self.assertRaises(C.Msg):
+                editor.get(bad)
+
+
+class Normalize(unittest.TestCase):
+    def test_clamps_and_drops(self):
+        p = editor.normalize({"id": "p_000000000000", "settings": {"w": 99999, "h": 3, "fps": 23.9},
+                              "tracks": [{"id": "v1", "kind": "video"}, {"id": "v1", "kind": "video"}, {"id": "a1", "kind": "audio", "gain_db": 99},
+                                         {"id": "x", "kind": "nope"}],
+                              "clips": [{"id": "c1", "track": "v1", "asset": {"type": "video", "id": "v"}, "src_in": 10, "src_out": 5, "start": -4},
+                                        {"id": "c2", "track": "v1", "asset": {"type": "audio", "id": "a"}},          # wrong kind for track
+                                        {"id": "c3", "track": "a1", "asset": {"type": "audio", "id": "a"}, "src_in": 0, "src_out": 48, "fade_in": 500}]})
+        s = p["settings"]
+        self.assertEqual((s["w"], s["h"], s["fps"]), (3840, 64, 23.976))
+        self.assertEqual([t["id"] for t in p["tracks"]], ["v1", "a1"])
+        self.assertEqual(p["tracks"][1]["gain_db"], 12)
+        self.assertEqual([c["id"] for c in p["clips"]], ["c1", "c3"])
+        c1 = p["clips"][0]
+        self.assertEqual((c1["src_in"], c1["src_out"], c1["start"]), (10, 11, 0))
+        self.assertEqual(p["clips"][1]["fade_in"], 48)
+
+    def test_overlaps_and_end(self):
+        p = proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 24, "start": 0},
+                        {"id": "b", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 24, "start": 20}])
+        self.assertEqual(editor.overlaps(p), [("v1", "a", "b")])
+        self.assertEqual(editor.end_frame(p), 44)
+
+
+class Graph(unittest.TestCase):
+    def test_gaps_tracks_and_overlay(self):
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}, {"id": "a1", "kind": "audio"}],
+                 clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 12, "src_out": 36, "start": 24},
+                        {"id": "b", "track": "v2", "asset": {"type": "image", "id": "y"}, "src_in": 0, "src_out": 24, "start": 0, "fit": "fill"}])
+        assets = {"a": {"path": "a.mp4", "kind": "video"}, "b": {"path": "b.png", "kind": "image"}}
+        args, g, T = EX.build(p, assets)
+        self.assertEqual(T, 48)
+        self.assertEqual(args, ["-ss", "0.500000", "-t", "1.083333", "-i", "a.mp4", "-loop", "1", "-framerate", "24", "-t", "1.083333", "-i", "b.png"])
+        self.assertIn("color=c=0x000000:s=320x240:r=24:d=1.041667,format=yuv420p,trim=end_frame=24,setsar=1,settb=1/24[t0s0]", g)
+        self.assertIn("[0:v]setpts=PTS-STARTPTS,fps=24,trim=end_frame=24,", g)
+        self.assertIn("[t0s0][t0s1]concat=n=2:v=1:a=0,settb=1/24[t0j0]", g)
+        self.assertIn("crop=320:240", g)                          # fill
+        self.assertIn("color=c=black@0", g)                       # transparent gap on the upper track
+        self.assertIn("[trk0][trk1]overlay=0:0", g)
+        self.assertTrue(g.rstrip().endswith("[vout]"))
+        self.assertEqual(EX.build(p, assets), (args, g, T))       # deterministic
+
+    def test_muted_and_empty(self):
+        p = proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 10, "start": 0}])
+        p["tracks"][0]["mute"] = True
+        args, g, T = EX.build(p, {"a": {"path": "a.mp4", "kind": "video"}})
+        self.assertEqual(args, [])
+        self.assertIn("[trk0]format=yuv420p[vout]", g)
+        with self.assertRaises(C.Msg):
+            EX.build(proj(), {})
+
+    def test_transition_handles_and_offsets(self):
+        # A uses source 0..48 of a 60-frame clip (12 frames of handle), B starts at source 0 (no handle -> frozen frames)
+        p = proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 48, "start": 0},
+                        {"id": "b", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 48, "start": 48}],
+                 transitions=[{"id": "t", "track": "v1", "a": "a", "b": "b", "type": "wipeleft", "dur": 12}])
+        assets = {k: {"path": k + ".mp4", "kind": "video", "dur": 2.5} for k in "ab"}
+        args, g, T = EX.build(p, assets)
+        self.assertEqual(T, 96)
+        self.assertIn("trim=end_frame=54,", g)                                   # A: 48 + 6 real handle frames
+        self.assertIn("trim=end_frame=48,setpts=PTS-STARTPTS,tpad=start=6:stop=0:start_mode=clone", g)   # B: 6 frozen frames
+        self.assertIn("xfade=transition=wipeleft:duration=0.500000:offset=1.750000", g)                    # (54 - 12) / 24
+        self.assertEqual(args[:2], ["-ss", "0.000000"])
+
+    def test_fractional_fps(self):
+        self.assertEqual(EX.fps_expr(23.976), "24000/1001")
+        self.assertEqual(EX.fps_expr(25), "25")
+
+
+class Transitions(unittest.TestCase):
+    def clips(self):
+        return [{"id": "a", "track": "v1", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 10, "start": 0},
+                {"id": "b", "track": "v1", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 10, "start": 10},
+                {"id": "c", "track": "v1", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 10, "start": 20}]
+
+    def test_prune(self):
+        x = lambda i, a, b, d, tr="v1": {"id": i, "track": tr, "a": a, "b": b, "type": "fade", "dur": d}
+        p = proj(clips=self.clips(), transitions=[x("1", "a", "b", 8), x("2", "b", "c", 40), x("3", "a", "c", 4), x("4", "a", "b", 4)])
+        self.assertEqual([(t["id"], t["dur"]) for t in p["transitions"]], [("1", 8), ("2", 12)])    # b keeps 6 frames after 1 took 4
+        big = proj(clips=self.clips(), transitions=[x("1", "a", "b", 40), x("2", "b", "c", 40)])
+        self.assertEqual([(t["id"], t["dur"]) for t in big["transitions"]], [("1", 20)])         # 1 uses all of b: no room for 2
+        q = proj(clips=self.clips(), transitions=[x("1", "a", "gone", 6), {"id": "z", "track": "v1", "a": "a", "b": "b", "type": "bogus", "dur": 6}])
+        self.assertEqual([(t["id"], t["type"]) for t in q["transitions"]], [("z", "fade")])
+        p["clips"][1]["start"] = 11                                                              # gap -> transition gone
+        self.assertEqual([t["id"] for t in editor.prune(p)], [])
+
+    def test_equal_power_crossfade(self):
+        clip = lambda cid, st: {"id": cid, "track": "a1", "asset": {"type": "audio", "id": "s"}, "src_in": 24, "src_out": 72, "start": st}
+        p = proj(tracks=[{"id": "a1", "kind": "audio"}], clips=[clip("x", 0), clip("y", 48)],
+                 transitions=[{"id": "t", "track": "a1", "a": "x", "b": "y", "type": "crossfade", "dur": 24}])
+        src = np.ones((2, EX.SR * 4), dtype=np.float32)
+        out = EX.mix(p, {"x": {"path": "s"}, "y": {"path": "s"}}, lambda _p: src, editor.end_frame(p))
+        sr = EX.SR
+        self.assertAlmostEqual(float(out[0, int(sr * 2.0)]), np.cos(np.pi / 4) + np.sin(np.pi / 4), places=3)   # middle of the cut
+        self.assertAlmostEqual(float(out[0, int(sr * 0.25)]), 1.0, places=5)
+        self.assertAlmostEqual(float(out[0, int(sr * 3.0)]), 1.0, places=5)
+        sp = editor.spans(p)
+        e = EX.envelope(p["clips"][0], np.array([-1, 0, 36, 48, 59.99, 60]), sp["x"])
+        self.assertEqual(list(np.round(e, 4)), [0.0, 1.0, 1.0, round(float(np.cos(np.pi / 4)), 4), 0.0007, 0.0])
+
+
+class Mix(unittest.TestCase):
+    def setUp(self):
+        self.src = np.ones((2, EX.SR * 4), dtype=np.float32) * 0.5
+
+    def mixp(self, clips, tracks=None):
+        p = proj(tracks=tracks or [{"id": "a1", "kind": "audio"}, {"id": "a2", "kind": "audio"}], clips=clips)
+        assets = {c["id"]: {"path": "s.wav"} for c in p["clips"]}
+        return EX.mix(p, assets, lambda _p: self.src, editor.end_frame(p))
+
+    def test_place_gain_fades(self):
+        out = self.mixp([{"id": "c", "track": "a1", "asset": {"type": "audio", "id": "s"}, "src_in": 0, "src_out": 24, "start": 24,
+                          "gain_db": -6.0206, "fade_in": 12, "fade_out": 12}])
+        self.assertEqual(out.shape, (2, EX.SR * 2))
+        self.assertTrue(np.all(out[:, :EX.SR] == 0))
+        self.assertAlmostEqual(float(out[0, EX.SR]), 0.0, places=6)                 # fade-in starts at 0
+        self.assertAlmostEqual(float(out[0, EX.SR + EX.SR // 2 - 1]), 0.25, places=2)  # -6 dB of 0.5 after the fade-in
+        self.assertLess(float(out[0, -1]), 0.001)                                    # fade-out ends at ~0
+
+    def test_sum_mute_solo_pan(self):
+        clip = lambda cid, tr: {"id": cid, "track": tr, "asset": {"type": "audio", "id": "s"}, "src_in": 0, "src_out": 24, "start": 0}
+        self.assertAlmostEqual(float(self.mixp([clip("x", "a1"), clip("y", "a2")])[0, 100]), 1.0, places=5)
+        tr = [{"id": "a1", "kind": "audio", "mute": True}, {"id": "a2", "kind": "audio"}]
+        self.assertAlmostEqual(float(self.mixp([clip("x", "a1"), clip("y", "a2")], tr)[0, 100]), 0.5, places=5)
+        tr = [{"id": "a1", "kind": "audio", "solo": True}, {"id": "a2", "kind": "audio"}]
+        self.assertAlmostEqual(float(self.mixp([clip("x", "a1"), clip("y", "a2")], tr)[0, 100]), 0.5, places=5)
+        c = clip("x", "a1")
+        c["pan"] = -1
+        out = self.mixp([c])
+        self.assertAlmostEqual(float(out[1, 100]), 0.0, places=5)
+        self.assertAlmostEqual(float(out[0, 100]), 0.5 * np.sqrt(2), places=4)
+
+
+class Render(unittest.TestCase):
+    """Real ffmpeg render through editor_export.run with lavfi sources; library writes are redirected."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        ff = C.find_bin("ffmpeg")
+        self.v = os.path.join(self.tmp, "v.mp4")
+        self.i = os.path.join(self.tmp, "i.png")
+        self.a = os.path.join(self.tmp, "a.wav")
+        subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=2", "-f", "lavfi", "-i", "sine=f=440:d=2",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", self.v], check=True)
+        subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=200x200", "-frames:v", "1", self.i], check=True)
+        subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=f=220:d=3", self.a], check=True)
+        import create
+        self.create = create
+        self._saved = (C.OUT, create._lib_save, create.make_thumb, editor.get, editor.resolve, list(create.LIB["items"]))
+        C.OUT = self.tmp
+        create._lib_save = lambda: None
+        create.make_thumb = lambda rel, tid: False
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}, {"id": "a1", "kind": "audio"}, {"id": "a2", "kind": "audio"}],
+                 clips=[{"id": "c1", "track": "v1", "asset": {"type": "video", "id": "v"}, "src_in": 6, "src_out": 30, "start": 0, "link": "L"},
+                        {"id": "c2", "track": "a1", "asset": {"type": "video_audio", "id": "v"}, "src_in": 6, "src_out": 30, "start": 0, "link": "L"},
+                        {"id": "c3", "track": "v1", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 24, "start": 36},
+                        {"id": "c4", "track": "v2", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 12, "start": 6},
+                        {"id": "c5", "track": "a2", "asset": {"type": "audio", "id": "a"}, "src_in": 0, "src_out": 60, "start": 0, "fade_out": 24}])
+        p["id"] = "p_aaaaaaaaaaaa"
+        self.p = p
+        paths = {"video": self.v, "video_audio": self.v, "image": self.i, "audio": self.a}
+        editor.get = lambda pid: p
+        editor.resolve = lambda a: {"path": paths[a["type"]], "kind": a["type"]}
+
+    def tearDown(self):
+        C.OUT, self.create._lib_save, self.create.make_thumb, editor.get, editor.resolve, items = self._saved
+        self.create.LIB["items"][:] = items
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_render(self):
+        j = {"id": "abcdef1234", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0}
+        EX.run(j)
+        e = self.create.LIB["items"][-1]
+        self.assertEqual((e["id"], e["mode"], e["frames"], e["w"], e["h"]), ("abcdef1234", "edit", 60, 320, 240))
+        out = os.path.join(self.tmp, e["file"])
+        info = json.loads(subprocess.check_output([C.find_bin("ffprobe"), "-v", "quiet", "-print_format", "json", "-count_frames",
+                                                   "-show_streams", "-show_format", out]))
+        vs = next(s for s in info["streams"] if s["codec_type"] == "video")
+        self.assertEqual((vs["width"], vs["height"], vs["r_frame_rate"], vs["nb_read_frames"]), (320, 240, "24/1", "60"))
+        self.assertTrue(any(s["codec_type"] == "audio" for s in info["streams"]))
+        self.assertAlmostEqual(float(info["format"]["duration"]), 2.5, delta=0.06)
+        self.assertFalse([f for f in os.listdir(EX.CACHE) if f.startswith("exp_abcdef1234")])
+
+    def test_export_title_and_range_into_library(self):
+        """the real (non-preview) export: a title clip, keyframes and an in/out range end up as a library item"""
+        p = self.p
+        p["tracks"].insert(0, {"id": "v3", "kind": "video", "name": "V3", "mute": False, "lock": False})
+        p["clips"].append({"id": "t1", "track": "v3", "asset": {"type": "title", "id": "title"}, "src_in": 0, "src_out": 36, "start": 12,
+                           "title": {"text": "Range"}, "curves": {"opacity": [{"t": 0, "v": 0}, {"t": 12, "v": 1}]}})
+        paths = {"video": self.v, "video_audio": self.v, "image": self.i, "audio": self.a}
+        editor.resolve = lambda a: {"path": None, "kind": "title"} if a["type"] == "title" else {"path": paths[a["type"]], "kind": a["type"]}
+        cache, EX.CACHE = EX.CACHE, os.path.join(self.tmp, "cache")
+        try:
+            j = {"id": "0123456789", "project_id": p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
+                 "range": [10, 40], "preview": False}
+            EX.run(j)
+            e = self.create.LIB["items"][-1]
+            self.assertEqual((e["id"], e["mode"], e["frames"], e["sec"]), ("0123456789", "edit", 30, 1.25))
+            self.assertEqual(j["out_id"], "0123456789")
+            info = json.loads(subprocess.check_output([C.find_bin("ffprobe"), "-v", "quiet", "-print_format", "json", "-count_frames", "-show_streams",
+                                                       os.path.join(self.tmp, e["file"])]))
+            self.assertEqual(next(s for s in info["streams"] if s["codec_type"] == "video")["nb_read_frames"], "30")
+            self.assertTrue([f for f in os.listdir(EX.CACHE) if f.startswith("title_") and f.endswith(".png")])
+        finally:
+            EX.CACHE = cache
+
+    def test_render_with_transitions(self):
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}, {"id": "a1", "kind": "audio"}],
+                 clips=[{"id": "v", "track": "v1", "asset": {"type": "video", "id": "v"}, "src_in": 0, "src_out": 30, "start": 0},
+                        {"id": "i", "track": "v1", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 24, "start": 30},
+                        {"id": "u1", "track": "v2", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 10, "start": 4},
+                        {"id": "u2", "track": "v2", "asset": {"type": "image", "id": "i"}, "src_in": 0, "src_out": 10, "start": 14},
+                        {"id": "x", "track": "a1", "asset": {"type": "audio", "id": "a"}, "src_in": 0, "src_out": 27, "start": 0},
+                        {"id": "y", "track": "a1", "asset": {"type": "audio", "id": "a"}, "src_in": 0, "src_out": 27, "start": 27}],
+                 transitions=[{"id": "t1", "track": "v1", "a": "v", "b": "i", "type": "fade", "dur": 12},
+                              {"id": "t2", "track": "v2", "a": "u1", "b": "u2", "type": "circleopen", "dur": 6},
+                              {"id": "t3", "track": "a1", "a": "x", "b": "y", "type": "crossfade", "dur": 10}])
+        self.assertEqual(len(p["transitions"]), 3)
+        p["id"] = "p_bbbbbbbbbbbb"
+        editor.get = lambda pid: p
+        j = {"id": "fedcba4321", "project_id": p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0}
+        EX.run(j)
+        out = os.path.join(self.tmp, self.create.LIB["items"][-1]["file"])
+        info = json.loads(subprocess.check_output([C.find_bin("ffprobe"), "-v", "quiet", "-print_format", "json", "-count_frames", "-show_streams", out]))
+        vs = next(s for s in info["streams"] if s["codec_type"] == "video")
+        self.assertEqual(vs["nb_read_frames"], "54")
+
+
+KEYS = [{"t": 0, "v": 0.0, "ease": "linear"}, {"t": 10, "v": 1.0, "ease": "in"}, {"t": 20, "v": 0.0, "ease": "inout"},
+        {"t": 30, "v": 1.0, "ease": "hold"}, {"t": 40, "v": 0.5, "ease": "out"}, {"t": 50, "v": 0.0}]
+# the same table is checked in editor_model.test.cjs (EdModel.curveAt)
+CURVE_FIXTURE = [(-5, 0.0), (0, 0.0), (5, 0.5), (10, 1.0), (15, 0.75), (20, 0.0), (22.5, 0.15625), (30, 1.0), (39, 1.0), (40, 0.5), (45, 0.125), (60, 0.0)]
+
+
+BEZ_KEYS = [{"t": 0, "v": 0.0, "ease": "bezier", "cp": [0.25, 0.1, 0.25, 1]}, {"t": 100, "v": 1.0, "ease": "bezier", "cp": [0.34, 1.56, 0.64, 1]},
+            {"t": 200, "v": 0.0}]
+BEZ_FIXTURE = [(0, 0.0), (25, 0.408511), (50, 0.802403), (100, 1.0), (150, -0.087401), (200, 0.0)]      # same as editor_model.test.cjs
+
+
+class Curves(unittest.TestCase):
+    def test_bezier(self):
+        ts = np.array([t for t, _ in BEZ_FIXTURE], dtype=float)
+        got = [editor.curve_at(BEZ_KEYS, t, 9.0) for t in ts]
+        np.testing.assert_allclose(got, [v for _, v in BEZ_FIXTURE], atol=2e-6)
+        np.testing.assert_allclose(EX.curve_np(BEZ_KEYS, ts, 9.0), got, atol=1e-12)
+        self.assertEqual(editor.curve_at(BEZ_KEYS, 150, 9.0, (0.0, 1.0)), 0.0)
+        self.assertEqual(float(EX.curve_np(BEZ_KEYS, np.array([150.0]), 9.0, (0.0, 1.0))[0]), 0.0)
+        p = proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "title", "id": "title"}, "src_in": 0, "src_out": 24, "start": 0,
+                         "curves": {"x": [{"t": 0, "v": 0, "ease": "bezier", "cp": [-3, 99, 0.5, 1]}, {"t": 20, "v": 5, "ease": "bezier"}]}}])
+        self.assertEqual([k["cp"] for k in p["clips"][0]["curves"]["x"]], [[0.0, 10.0, 0.5, 1.0], list(editor.BEZ_DEF)])
+
+    def test_fixture(self):
+        got = [editor.curve_at(KEYS, t, 9.0) for t, _ in CURVE_FIXTURE]
+        np.testing.assert_allclose(got, [v for _, v in CURVE_FIXTURE], atol=1e-9)
+        np.testing.assert_allclose(EX.curve_np(KEYS, np.array([t for t, _ in CURVE_FIXTURE], dtype=float), 9.0), got, atol=1e-9)
+        self.assertEqual(editor.curve_at([], 3, 9.0), 9.0)
+
+    def test_normalize(self):
+        p = proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "title", "id": "title"}, "src_in": 0, "src_out": 24, "start": 0,
+                         "scale": 1, "opacity": 0.5, "title": {"text": "Hi", "size": 99, "color": "red"},
+                         "curves": {"x": [{"t": 5, "v": 99999}, {"t": -3, "v": 1, "ease": "nope"}], "volume": [{"t": 0, "v": 1}]}}],
+                 markers=[{"t": 9}, {"t": 3}], range=[30, 10])
+        c = p["clips"][0]
+        self.assertEqual((c.get("scale"), c["opacity"]), (None, 0.5))
+        self.assertEqual((c["title"]["size"], c["title"]["color"]), (40, "#ffffff"))
+        self.assertEqual(c["curves"], {"x": [{"t": -3, "v": 1.0, "ease": "linear"}, {"t": 5, "v": 4000.0, "ease": "linear"}]})
+        self.assertEqual([m["t"] for m in p["markers"]], [3, 9])
+        self.assertNotIn("range", p)
+        self.assertEqual(proj(range=[10, 30])["range"], [10, 30])
+
+    def test_volume_and_pan_curves_in_mix(self):
+        p = proj(tracks=[{"id": "a1", "kind": "audio"}],
+                 clips=[{"id": "c", "track": "a1", "asset": {"type": "audio", "id": "s"}, "src_in": 0, "src_out": 48, "start": 0,
+                         "curves": {"volume": [{"t": 0, "v": 0}, {"t": 24, "v": -6.0206}], "pan": [{"t": 24, "v": 0}, {"t": 36, "v": -1}]}}])
+        out = EX.mix(p, {"c": {"path": "s"}}, lambda _p: np.ones((2, EX.SR * 2), dtype=np.float32), 48)
+        self.assertAlmostEqual(float(out[0, 0]), 1.0, places=4)
+        self.assertAlmostEqual(float(out[0, EX.SR]), 0.5, places=4)
+        self.assertAlmostEqual(float(out[1, int(EX.SR * 1.75)]), 0.0, places=5)
+        self.assertAlmostEqual(float(out[0, int(EX.SR * 1.75)]), 0.5 * np.sqrt(2), places=4)
+
+
+class ComposeRender(unittest.TestCase):
+    """Transforms, opacity keyframes, titles and ranges really rendered and checked pixel by pixel."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        ff = C.find_bin("ffmpeg")
+        self.red = os.path.join(self.tmp, "red.mp4")
+        subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:r=24:d=3", "-pix_fmt", "yuv420p", self.red], check=True)
+        self.blue = os.path.join(self.tmp, "blue.mp4")
+        subprocess.run([ff, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=24:d=3", "-pix_fmt", "yuv420p", self.blue], check=True)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def frames(self, p, assets, rng=None):
+        args, graph, n = EX.build(p, assets, None, rng)
+        gf = os.path.join(self.tmp, "g.txt")
+        with open(gf, "w", encoding="utf8") as fh:
+            fh.write(graph)
+        r = subprocess.run([C.find_bin("ffmpeg"), "-v", "error"] + args + ["-/filter_complex", gf, "-map", "[vout]", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                           capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf8", "replace")[-1500:])
+        a = np.frombuffer(r.stdout, dtype=np.uint8).reshape(-1, 240, 320, 3)
+        self.assertEqual(len(a), n)
+        return a
+
+    def clip(self, cid, tr="v1", n=24, start=0, typ="video", **kw):
+        return dict({"id": cid, "track": tr, "asset": {"type": typ, "id": cid}, "src_in": 0, "src_out": n, "start": start}, **kw)
+
+    def test_opacity_curve_on_base(self):
+        p = proj(clips=[self.clip("a", curves={"opacity": [{"t": 0, "v": 0}, {"t": 20, "v": 1}]})])
+        f = self.frames(p, {"a": {"path": self.red, "kind": "video"}})
+        r = f[:, 120, 160, 0].astype(int)
+        self.assertLess(r[0], 8)
+        self.assertAlmostEqual(r[10], 127, delta=10)
+        self.assertGreater(r[20], 240)
+
+    def test_scale_position_on_upper_track(self):
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base"), self.clip("pip", "v2", scale=0.5, curves={"x": [{"t": 0, "v": -80}, {"t": 20, "v": 80}]})])
+        f = self.frames(p, {"base": {"path": self.blue, "kind": "video"}, "pip": {"path": self.red, "kind": "video"}})
+        at = lambda n, x, y: "r" if f[n, y, x, 0] > 180 else "b" if f[n, y, x, 2] > 180 else "?"
+        self.assertEqual((at(0, 20, 120), at(0, 175, 120), at(0, 160, 20)), ("r", "b", "b"))          # left half, vertically centred
+        self.assertEqual((at(20, 20, 120), at(20, 300, 120), at(20, 240, 200)), ("b", "r", "b"))
+
+    def test_bezier_position_rendered(self):
+        """a strongly bent segment plus a very long one (the largest expression we write) land where curve_at says"""
+        keys = [{"t": 0, "v": 0.0, "ease": "bezier", "cp": [0.9, 0.0, 1.0, 0.6]}, {"t": 20, "v": 120.0, "ease": "bezier", "cp": [0.2, 1.8, 0.4, 1.0]},
+                {"t": 5000, "v": -120.0}]
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=48), self.clip("pip", "v2", n=48, scale=0.25, curves={"x": keys})])
+        f = self.frames(p, {"base": {"path": self.blue, "kind": "video"}, "pip": {"path": self.red, "kind": "video"}})
+        for n in (0, 8, 16, 20, 40, 47):
+            xs = np.where((f[n, 120, :, 0] > 150) & (f[n, 120, :, 2] < 100))[0]
+            self.assertAlmostEqual(xs.min(), 120 + editor.curve_at(keys, n, 0.0, (-4000, 4000)), delta=2, msg="frame %d" % n)
+
+    def test_animation_hits_the_exact_frame(self):
+        """position and size at timeline frame n are the curve values of frame n, also for a clip that starts later"""
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=72), self.clip("pip", "v2", n=40, start=24, scale=0.25, curves={"x": [{"t": 0, "v": -80}, {"t": 40, "v": 80}]})])
+        a = {"base": {"path": self.blue, "kind": "video"}, "pip": {"path": self.red, "kind": "video"}}
+        f = self.frames(p, a)
+        red = lambda n: np.where((f[n, 120, :, 0] > 150) & (f[n, 120, :, 2] < 100))[0]
+        for n in (24, 25, 34, 44, 63):
+            self.assertAlmostEqual(red(n).min(), 40 + 4 * (n - 24), delta=1, msg="x, frame %d" % n)
+        p["clips"][1] = self.clip("pip", "v2", n=40, start=24, curves={"scale": [{"t": 0, "v": 0.1}, {"t": 40, "v": 0.9}]})
+        f = self.frames(p, a)
+        for n in (24, 34, 44, 54):
+            self.assertAlmostEqual(len(red(n)), 320 * (0.1 + 0.02 * (n - 24)), delta=2.5, msg="scale, frame %d" % n)
+
+    def test_scale_curve_and_transition(self):
+        p = proj(clips=[self.clip("a", curves={"scale": [{"t": 0, "v": 0.25}, {"t": 23, "v": 1, "ease": "inout"}]}), self.clip("b", start=24)],
+                 transitions=[{"id": "t", "track": "v1", "a": "a", "b": "b", "type": "fade", "dur": 12}])
+        f = self.frames(p, {"a": {"path": self.red, "kind": "video", "dur": 3}, "b": {"path": self.blue, "kind": "video", "dur": 3}})
+        self.assertEqual(len(f), 48)
+        self.assertLess(int(f[0, 5, 5, 0]), 20)                     # small picture: corner shows the background
+        self.assertGreater(int(f[0, 120, 160, 0]), 200)
+        self.assertGreater(int(f[22, 10, 10, 0]), 100)              # grown to (almost) full frame, mostly still A
+        self.assertGreater(int(f[40, 5, 5, 2]), 200)
+
+    def test_title_and_range(self):
+        import editor_titles
+        png = editor_titles.cache_file({"text": "HI", "size": 40, "color": "#00ff00"}, 320, 240, self.tmp)
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=48), self.clip("t", "v2", n=12, start=24, typ="title", title={"text": "HI", "size": 40, "color": "#00ff00"})])
+        assets = {"base": {"path": self.blue, "kind": "video"}, "t": {"path": png, "kind": "image"}}
+        f = self.frames(p, assets)
+        green = lambda fr: int(((fr[..., 1] > 180) & (fr[..., 2] < 80)).sum())
+        self.assertEqual((green(f[10]), green(f[40])), (0, 0))
+        self.assertGreater(green(f[30]), 500)
+        self.assertGreater(int(f[30, 5, 5, 2]), 200)                # around the text the picture below shows through
+        cut = self.frames(p, assets, rng=(20, 30))
+        self.assertEqual(len(cut), 10)
+        self.assertEqual(green(cut[3]), 0)
+        self.assertGreater(green(cut[4]), 500)
+
+    def test_title_on_base_track_uses_background(self):
+        import editor_titles
+        png = editor_titles.cache_file({"text": "A"}, 320, 240, self.tmp)
+        p = proj(clips=[self.clip("t", typ="title", n=6, title={"text": "A"})], settings={"w": 320, "h": 240, "fps": 24, "bg": "#000080"})
+        f = self.frames(p, {"t": {"path": png, "kind": "image"}})
+        self.assertAlmostEqual(int(f[0, 5, 5, 2]), 128, delta=8)
+
+
+if __name__ == "__main__":
+    unittest.main()

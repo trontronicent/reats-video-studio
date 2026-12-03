@@ -94,6 +94,7 @@ const Images = (() => {
     else { el.className = "hint"; el.textContent = t("img.cache_reused"); }
   }
 
+  const optName = v => v === "None" ? t("fs.none") : v;
   function renderFsStatus() {
     const el = $("img_fs_status"); if (!el) return;
     const fs = opts && opts.faceswap;
@@ -107,12 +108,14 @@ const Images = (() => {
     const restorers = (fs && fs.restorers) || ["GFPGAN", "None"];
     const upscalers = (fs && fs.upscalers) || ["None"];
     const swappers = (fs && fs.swappers) || ["inswapper_128.onnx"];
+    const keep = ["img_fs_restorer", "img_fs_upscaler", "img_fs_model"].map(id => [$(id), $(id) && $(id).value]);   // re-filled on a language switch
     if ($("img_fs_restorer")) {
-      $("img_fs_restorer").innerHTML = restorers.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join("");
+      $("img_fs_restorer").innerHTML = restorers.map(r => `<option value="${esc(r)}">${esc(optName(r))}</option>`).join("");
       if (restorers.includes("GFPGAN")) $("img_fs_restorer").value = "GFPGAN";
     }
-    if ($("img_fs_upscaler")) $("img_fs_upscaler").innerHTML = upscalers.map(u => `<option value="${esc(u)}">${esc(u)}</option>`).join("");
+    if ($("img_fs_upscaler")) $("img_fs_upscaler").innerHTML = upscalers.map(u => `<option value="${esc(u)}">${esc(optName(u))}</option>`).join("");
     if ($("img_fs_model")) $("img_fs_model").innerHTML = swappers.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("");
+    for (const [el, v] of keep) if (el && v && [...el.options].some(o => o.value === v)) el.value = v;
     if ($("img_fs_cf_wrap") && $("img_fs_restorer")) {
       $("img_fs_cf_wrap").hidden = $("img_fs_restorer").value !== "CodeFormer";
     }
@@ -280,7 +283,7 @@ const Images = (() => {
     box.querySelectorAll(".chip-del").forEach(btn => btn.onclick = async e => {
       e.stopPropagation();
       const cid = btn.dataset.del, cat = cats.find(x => x.id === cid);
-      if (!confirm(t("img.cat_del_confirm", { name: cat ? cat.name : cid }))) return;
+      if (!(await App.confirm(t("img.cat_del_confirm", { name: cat ? cat.name : cid }), t("detail.remove"), t("detail.remove")))) return;
       try {
         await post("/api/images/categories/delete", { id: cid });
         if (activeCat === cid) activeCat = "all";
@@ -289,7 +292,7 @@ const Images = (() => {
     });
     const addBtn = $("img_cat_add");
     if (addBtn) addBtn.onclick = async () => {
-      const name = prompt(t("img.cat_new_prompt"));
+      const name = await App.ask(t("img.cat_new_prompt"));
       if (!name || !name.trim()) return;
       try {
         await post("/api/images/categories/create", { name: name.trim() });
@@ -359,6 +362,7 @@ const Images = (() => {
             <button class="btn sm" data-a="start" title="${esc(t("img.to_start_tip"))}">${t("img.to_start")}</button>
             <button class="btn sm ghost" data-a="fav" title="${esc(t("detail.keep"))}">${it.rating === 1 ? "★" : "☆"}</button>
             <button class="btn sm ghost" data-a="del" title="${esc(t("detail.remove"))}">✕</button>
+            <button class="btn sm ghost" data-a="more" title="${esc(t("act.menu"))}">⋯</button>
           </div>
         </div>
       </div>`;
@@ -376,7 +380,9 @@ const Images = (() => {
         if (bulkMode && chkEl) { chkEl.checked = !chkEl.checked; chkEl.onchange(); return; }
         openDetail(it.id);
       };
+      Menu.bind(card, () => (bulkMode ? null : Actions.image(it.id)));
       card.querySelectorAll("button").forEach(b => b.onclick = async () => {
+        if (b.dataset.a === "more") { Actions.openAt(b, { type: "image", id: it.id }); return; }
         const a = b.dataset.a;
         if (a === "ref") toggleRef(it.id);
         else if (a === "fs") openFaceSwapModal(it.id);
@@ -387,7 +393,7 @@ const Images = (() => {
         } else if (a === "fav") {
           try { await post("/api/images/update", { id: it.id, rating: it.rating === 1 ? 0 : 1 }); loadLib(); } catch (e) { toast(e.message, true); }
         } else if (a === "del") {
-          if (confirm(t("img.confirm_delete"))) {
+          if ((await App.confirm(t("img.confirm_delete"), t("detail.remove"), t("detail.remove")))) {
             try { await post("/api/images/delete", { id: it.id }); loadLib(); } catch (e) { toast(e.message, true); }
           }
         }
@@ -538,14 +544,14 @@ const Images = (() => {
           <div><label class="f">${t("fs.model")}</label><select id="mfs_model">${swappers.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
         </div>
         <div class="r2">
-          <div><label class="f">${t("fs.restorer")}</label><select id="mfs_restorer">${restorers.map(r => `<option value="${esc(r)}" ${r === "GFPGAN" ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></div>
+          <div><label class="f">${t("fs.restorer")}</label><select id="mfs_restorer">${restorers.map(r => `<option value="${esc(r)}" ${r === "GFPGAN" ? "selected" : ""}>${esc(optName(r))}</option>`).join("")}</select></div>
           <div><label class="f"><span>${t("fs.restore")}</span> (<span id="mfs_rest_v">70</span>%)</label><input type="range" id="mfs_rest" min="0" max="100" step="5" value="70"></div>
         </div>
         <div id="mfs_cf_wrap" hidden>
           <label class="f"><span>${t("fs.cf_weight")}</span> (<span id="mfs_cfw_v">0.5</span>)</label>
           <input type="range" id="mfs_cfw" min="0" max="1" step="0.05" value="0.5">
         </div>
-        <div><label class="f">${t("fs.upscaler")}</label><select id="mfs_upscaler">${upscalers.map(u => `<option value="${esc(u)}">${esc(u)}</option>`).join("")}</select></div>
+        <div><label class="f">${t("fs.upscaler")}</label><select id="mfs_upscaler">${upscalers.map(u => `<option value="${esc(u)}">${esc(optName(u))}</option>`).join("")}</select></div>
         <div class="r2">
           <div><label class="f"><span>${t("fs.up_scale")}</span> (<span id="mfs_ups_v">1</span>×)</label><input type="range" id="mfs_ups" min="1" max="4" step="0.5" value="1"></div>
           <div><label class="f"><span>${t("fs.up_vis")}</span> (<span id="mfs_upv_v">50</span>%)</label><input type="range" id="mfs_upv" min="0" max="100" step="5" value="50"></div>
@@ -782,6 +788,7 @@ const Images = (() => {
       renderGallery();
       renderBulkBar();
       if (typeof MediaLib !== "undefined") MediaLib.render();
+      App.libsChanged();
     } catch (e) { }
   }
 
@@ -871,7 +878,7 @@ const Images = (() => {
     if ($("img_te_layers")) $("img_te_layers").value = d.text_encoder_out_layers || "9, 18, 27";
     if (Array.isArray(d.refIds)) refIds = d.refIds;
     if (Array.isArray(d.fsSourceIds)) fsSourceIds = d.fsSourceIds;
-    window.addEventListener("vs:lang", () => { renderCategories(); renderRefs(); renderGallery(); renderFsStatus(); renderAdvChips(); });
+    window.addEventListener("vs:lang", () => { renderCategories(); renderRefs(); renderGallery(); renderModels(); renderFsSources(); renderBulkBar(); renderAdvChips(); syncInfo(); });
     renderModels();
     if (d.model && [...$("img_model").options].some(o => o.value === d.model && !o.disabled)) { $("img_model").value = d.model; updateModelHint(); }
     if (d.lora1 && $("img_lora1") && [...$("img_lora1").options].some(o => o.value === d.lora1)) $("img_lora1").value = d.lora1;
@@ -943,7 +950,7 @@ const Images = (() => {
       bulkMode = false; bulkIds.clear(); await loadLib();
     };
     $("img_bulk_del").onclick = async () => {
-      if (!bulkIds.size || !confirm(t("img.confirm_bulk_delete", { n: bulkIds.size }))) return;
+      if (!bulkIds.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkIds.size }), t("detail.remove"), t("detail.remove")))) return;
       await post("/api/images/bulk", { action: "delete", ids: [...bulkIds] });
       bulkMode = false; bulkIds.clear(); await loadLib();
     };

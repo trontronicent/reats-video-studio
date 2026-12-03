@@ -27,7 +27,10 @@ const Compare = (() => {
   }
 
   /* ------------------------------------------------ modal: synced players + settings diff */
-  const vids = () => [...$("vc_grid").querySelectorAll("video")];
+  // every cell holds two players of the same file: while one runs, the other waits on frame 0 and takes over at the loop point
+  const vids = () => [...$("vc_grid").querySelectorAll("video.active")];
+  const allVids = () => [...$("vc_grid").querySelectorAll("video")];
+  const looping = () => $("vc_loop").checked;
   const lead = () => vids().reduce((a, v) => (!a || (v.duration || 0) > (a.duration || 0) ? v : a), null);   // the longest video is the timeline
   function open(list) {
     if (list) ids = list.slice(0, MAX);
@@ -39,43 +42,99 @@ const Compare = (() => {
     const grid = $("vc_grid");
     grid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`; grid.style.setProperty("--vch", rows > 1 ? "30vh" : "56vh");
     grid.innerHTML = its.map((i, k) => `<div class="vccell" data-id="${i.id}">
-      <video playsinline preload="auto" src="/out/${i.file.split("/").map(encodeURIComponent).join("/")}" ${i.id === audioId ? "" : "muted"}></video>
+      <div class="vcstage">${["active", "standby"].map(c => `<video class="${c}" playsinline preload="auto" muted src="/out/${i.file.split("/").map(encodeURIComponent).join("/")}"></video>`).join("")}</div>
       <div class="vcbar"><b>${String.fromCharCode(65 + k)}</b><span class="kv">#${esc(i.seed)} · ${fmt(i.sec, 1)} s · ${fmt(i.wall_s, 0)} s ${t("cmp.runtime")}</span><span class="grow"></span>
-        <button class="btn sm ghost vc_snd" title="${esc(t("cmp.sound"))}">${i.id === audioId ? "🔊" : "🔇"}</button>
+        <button class="btn sm ghost vc_snd" title="${esc(t("cmp.sound"))}">${Icon(i.id === audioId ? "sound" : "mute")}</button>
         <button class="btn sm rk vc_keep">★</button><button class="btn sm rr vc_rej">✕</button><button class="btn sm vc_go">${t("cmp.show")}</button></div></div>`).join("");
     grid.querySelectorAll(".vccell").forEach(c => {
       const id = c.dataset.id;
-      c.querySelector(".vc_snd").onclick = () => { audioId = id; grid.querySelectorAll(".vccell").forEach(x => { const me = x.dataset.id === id; x.querySelector("video").muted = !me; x.querySelector(".vc_snd").textContent = me ? "🔊" : "🔇"; }); };
+      c.querySelector(".vc_snd").onclick = () => { audioId = id; grid.querySelectorAll(".vccell").forEach(x => x.querySelector(".vc_snd").innerHTML = Icon(x.dataset.id === id ? "sound" : "mute")); startSound(); };
       c.querySelector(".vc_keep").onclick = () => { const i = item(id); App.rate(id, i.rating === 1 ? 0 : 1); };
       c.querySelector(".vc_rej").onclick = () => { const i = item(id); App.rate(id, i.rating === -1 ? 0 : -1); };
       c.querySelector(".vc_go").onclick = () => { $("m_cmp").hidden = true; App.select(id, true); };
-      c.querySelector("video").onclick = playPause;
+      c.querySelectorAll("video").forEach(v => { v.onclick = playPause; v.onended = onEnded; v.onloadedmetadata = syncUi; });
     });
-    for (const v of vids()) { v.onended = onEnded; v.onloadedmetadata = syncUi; }
+    stopSound();
     rated(); renderDiff(its);
     $("m_cmp").hidden = false; syncUi();
     clearInterval(tick); tick = setInterval(follow, 200);
   }
-  function close() { clearInterval(tick); tick = null; for (const v of vids()) { v.pause(); v.removeAttribute("src"); v.load(); } $("vc_grid").innerHTML = ""; }
+  function close() { clearInterval(tick); tick = null; cancelAnimationFrame(raf); stopSound(); sounds.clear(); for (const v of allVids()) { v.pause(); v.removeAttribute("src"); v.load(); } $("vc_grid").innerHTML = ""; }
   const playing = () => vids().some(v => !v.paused && !v.ended);
   function playPause() {
-    if (playing()) vids().forEach(v => v.pause());
-    else { const L = lead(); if (L && L.ended) seek(0); vids().forEach(v => { if (v.currentTime < (v.duration || 0) - 0.05) v.play().catch(() => { }); }); }
+    if (playing()) { vids().forEach(v => v.pause()); stopSound(); }
+    else { const L = lead(); if (L && L.ended) seek(0); vids().forEach(v => { if (v.currentTime < (v.duration || 0) - 0.05) v.play().catch(() => { }); }); startSound(); watch(); }
     syncUi();
   }
-  function seek(sec) { for (const v of vids()) v.currentTime = Math.min(sec, Math.max(0, (v.duration || 0) - 0.04)); syncUi(); }
+  function seek(sec) { for (const v of vids()) v.currentTime = Math.min(sec, Math.max(0, (v.duration || 0) - 0.04)); if (playing()) startSound(); syncUi(); }
   function step(frames) {
-    vids().forEach(v => v.pause());
+    vids().forEach(v => v.pause()); stopSound();
     const L = lead(), fps = (item(ids[0]) || {}).fps || 24; if (L) seek(Math.max(0, L.currentTime + frames / fps));
   }
-  function onEnded() {
+  function onEnded(e) {
+    if (!e.target.classList.contains("active")) return;
     if (vids().some(v => !v.ended && !v.paused)) return;                 // a longer one is still running
-    if ($("vc_loop").checked) { seek(0); vids().forEach(v => v.play().catch(() => { })); }
+    if (looping()) wrap(); else stopSound();
     syncUi();
+  }
+  /** loop point: the waiting players start, the finished ones go back to frame 0 and wait for the next pass */
+  function wrap() {
+    for (const stage of $("vc_grid").querySelectorAll(".vcstage")) {
+      const a = stage.querySelector("video.active"), b = stage.querySelector("video.standby");
+      if (b.readyState < 2 || b.seeking) { a.currentTime = 0; a.play().catch(() => { }); continue; }
+      b.muted = a.muted; b.play().catch(() => { });
+      a.className = "standby"; b.className = "active";
+      a.muted = true; a.pause(); a.currentTime = 0;
+    }
+    watch();
+  }
+  let raf = 0;
+  function watch() {
+    cancelAnimationFrame(raf);
+    const step = () => {
+      const L = lead(); if (!L || $("m_cmp").hidden || !playing()) return;
+      if (looping() && L.duration > 0.2 && L.currentTime >= L.duration - 0.04) { wrap(); return; }
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+  }
+  /* sound while looping: one WebAudio buffer as long as the longest video, looped without a break; the pictures follow it */
+  const sounds = new Map();           // url -> Promise<AudioBuffer|null>
+  let ac = null, src = null, srcAt = 0, srcLen = 0, ticket = 0;
+  /** which element is audible when WebAudio is not in charge (loop off, or the file cannot be decoded) */
+  function applyMute() {
+    for (const c of $("vc_grid").querySelectorAll(".vccell")) { c.querySelector("video.active").muted = !!src || c.dataset.id !== audioId; c.querySelector("video.standby").muted = true; }
+  }
+  function stopSound() {
+    ticket++;
+    if (src) { try { src.stop(); src.disconnect(); } catch (e) { } src = null; }
+    applyMute();
+  }
+  async function startSound() {
+    stopSound();
+    const mine = ticket, cell = $("vc_grid").querySelector(`.vccell[data-id="${audioId}"]`), L = lead();
+    if (!cell || !L || !looping()) return;
+    if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+    const url = cell.querySelector("video").getAttribute("src");
+    if (!sounds.has(url)) sounds.set(url, fetch(url).then(r => r.arrayBuffer()).then(b => ac.decodeAudioData(b)).catch(() => null));
+    const b = await sounds.get(url);
+    if (ac.state === "suspended") await ac.resume();
+    const now = lead();
+    if (mine !== ticket || !b || !now || !now.duration || !playing()) return;
+    const len = Math.max(1, Math.round(now.duration * b.sampleRate)), buf = ac.createBuffer(b.numberOfChannels, len, b.sampleRate);
+    for (let ch = 0; ch < b.numberOfChannels; ch++) buf.getChannelData(ch).set(b.getChannelData(ch).subarray(0, len));      // a shorter clip is followed by silence
+    src = ac.createBufferSource(); src.buffer = buf; src.loop = true; src.connect(ac.destination);
+    const off = now.currentTime % buf.duration;
+    src.start(0, off); srcAt = ac.currentTime - off; srcLen = buf.duration;
+    applyMute();
   }
   // keep the others on the timeline of the longest video (each element decodes on its own and drifts apart)
   function follow() {
     const L = lead(); if (!L) return;
+    if (src && !L.paused && !L.seeking) {                              // pull the picture to the sound, never the other way round
+      const at = (ac.currentTime - srcAt) % srcLen;
+      if (at > 0.15 && at < srcLen - 0.15 && L.currentTime > 0.15 && L.currentTime < srcLen - 0.15 && Math.abs(at - L.currentTime) > 0.08) L.currentTime = at;
+    }
     if (!L.paused) for (const v of vids()) if (v !== L && !v.paused && L.currentTime < (v.duration || 0) - 0.05 && Math.abs(v.currentTime - L.currentTime) > 0.08) v.currentTime = L.currentTime;
     syncUi();
   }
@@ -111,6 +170,7 @@ const Compare = (() => {
 
   function init() {
     $("vc_play").onclick = playPause;
+    $("vc_loop").onchange = () => { if (playing()) { startSound(); watch(); } else stopSound(); };
     $("vc_seek").oninput = e => { const L = lead(); if (L && L.duration) seek(e.target.value / 1000 * L.duration); };
     $("vc_prev").onclick = () => step(-1); $("vc_next").onclick = () => step(1);
     if ($("vc_keys_btn")) $("vc_keys_btn").onclick = () => App.showKeys("compare");

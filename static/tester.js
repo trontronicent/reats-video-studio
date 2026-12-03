@@ -39,7 +39,7 @@ const Tester = (() => {
     T("planErr").textContent = "";
     try {
       const p = await post("/api/tester/plan", cfg()); planAxes = p.axes; const a = p.axes;
-      T("planBox").innerHTML = t("tst.plan", { n: p.runs, a: a.outer.length, b: a.inner.length }) + `<br>${a.outer.map(x => x.label ? (a.outer_kind === "res" ? resLabel(x) : x.label) : "").join(" · ")}<br>${t("tst.inner")}: ${a.inner.map(x => (a.outer_kind === "res" ? x.label : resLabel(x))).join(" · ")}`;
+      T("planBox").innerHTML = t("tst.plan", { n: p.runs, a: a.outer.length, b: a.inner.length }) + `<br>${loc(a.outer.map(x => x.label ? (a.outer_kind === "res" ? resLabel(x) : x.label) : "").join(" · "))}<br>${t("tst.inner")}: ${loc(a.inner.map(x => (a.outer_kind === "res" ? x.label : resLabel(x))).join(" · "))}`;
       if (S && S.status !== "running") drawMatrix();
     } catch (e) { T("planBox").textContent = "–"; T("planErr").textContent = e.message; }
   }
@@ -64,10 +64,11 @@ const Tester = (() => {
     if (!S) return; const bounds = S.steps.map(s => s.t0).concat(S.cur ? [S.cur.t0] : []);
     drawChart(T("chart"), S.samples, { vramTotal: S.vram_total, ramTotal: S.ram_total, guard: (S.cfg && S.cfg.ram_guard) || 0, bounds, span: 300 });
   }
+  const loc = s => I18N.lang() === "de" ? String(s).replace(/(\d)\.(\d)/g, "$1,$2") : s;     // the server labels use a point
   function drawMatrix() {
     const a = S.axes || planAxes; if (!a) { T("matrix").innerHTML = `<div class="empty">${t("tst.no_run")}</div>`; return; }
     const by = {}; for (const s of S.steps) by[s.oi + "_" + s.ii] = s; const curk = S.cur ? S.cur.oi + "_" + S.cur.ii : null;
-    const rowLab = x => a.outer_kind === "res" ? resLabel(x) : x.label, colLab = x => a.outer_kind === "res" ? x.label : resLabel(x);
+    const rowLab = x => loc(a.outer_kind === "res" ? resLabel(x) : x.label), colLab = x => loc(a.outer_kind === "res" ? x.label : resLabel(x));
     let h = `<table class="mx"><tr><th>${a.outer_kind === "res" ? t("tst.corner_res") : t("tst.corner_dur")}</th>${a.inner.map(x => `<th>${colLab(x)}</th>`).join("")}</tr>`;
     a.outer.forEach((o, oi) => {
       h += `<tr><th>${rowLab(o)}</th>`;
@@ -129,7 +130,7 @@ const Tester = (() => {
       catch (err) { toast(err.message, true); }
     };
     T("bCsv").onclick = () => location = "/api/tester/export.csv"; T("bJson").onclick = () => location = "/api/tester/export.json";
-    window.addEventListener("vs:lang", () => { plan(); render(); });
+    window.addEventListener("vs:lang", () => { plan(); if (S) { render(); loadRuns(true); } });  // no state before the tab was opened once
     tick();
   }
   return { init, redraw, activate: () => { active = true; clearTimeout(timer); tick(); }, deactivate: () => { active = false; } };

@@ -53,6 +53,7 @@ const Create = (() => {
       if (kind === "b") el.checked = !!o[k];
       else { if (k === "fps" && ![...el.options].some(x => x.value === String(o[k]))) el.insertAdjacentHTML("beforeend", `<option value="${esc(o[k])}">${esc(o[k])} ${t("c.untested")}</option>`); el.value = o[k]; }
     }
+    if ("width" in o || "height" in o) syncFormatSelects(+$("c_width").value, +$("c_height").value);
     if (o.mode) setMode(o.mode, true);
     if (o.length_mode) setLenMode(o.length_mode, true);
     for (const kind of IMGS) if ("image_" + kind in o) {
@@ -77,7 +78,9 @@ const Create = (() => {
 
   /* ------------------------------------------------ autosaved draft (server) + local mirror */
   let rev = null, saveTimer = null, saving = false, dirty = false;
+  let dkind = "";
   function dstat(kind) {
+    dkind = kind;
     const el = $("c_dstat"); el.className = "dstat " + kind;
     el.textContent = { pending: t("draft.pending"), saved: t("draft.saved"), error: t("draft.error"), stale: t("draft.stale_short") }[kind] || "–";
   }
@@ -116,8 +119,8 @@ const Create = (() => {
           await post("/api/draft/snapshot", { data: cfg(), label: "before_load" });     // current state stays reachable in the history
           const d = await post(base + "load", { id }); await setCfg({ ...D, ...d.data }); persist(); scheduleCheck();
           $("m_drafts").hidden = true; toast(t("draft.loaded"));
-        } else if (a === "del") { if (confirm(t("draft.confirm_delete"))) { await post(base + "delete", { id }); drafts(); } }
-        else if (a === "rename") { const nm = prompt(t("draft.rename_prompt"), ""); if (nm) { await post(base + "rename", { id, name: nm }); drafts(); } }
+        } else if (a === "del") { if ((await App.confirm(t("draft.confirm_delete"), t("detail.remove"), t("detail.remove")))) { await post(base + "delete", { id }); drafts(); } }
+        else if (a === "rename") { const nm = await App.ask(t("draft.rename_prompt"), ""); if (nm) { await post(base + "rename", { id, name: nm }); drafts(); } }
       } catch (e) { toast(e.message, true); }
     }));
   }
@@ -134,7 +137,7 @@ const Create = (() => {
     $("c_blk_kf").hidden = false;
     $("c_blk_cont").hidden = m !== "cont";
     const lbl = $("c_lbl_start");
-    if (lbl) { lbl.dataset.i18n = m === "a2v" ? "a2v.ref_image" : "c.start_image"; lbl.textContent = t(lbl.dataset.i18n); }
+    if (lbl) { lbl.dataset.i18n = m === "a2v" ? "a2v.ref_image" : "c.start_image"; lbl.textContent = t(lbl.dataset.i18n); I18N.apply(lbl.parentElement); }
     $("c_audio_wrap").hidden = m === "a2v";
     $("c_audio_a2v_note").hidden = m !== "a2v";
     $("c_audio").disabled = m === "a2v";
@@ -209,7 +212,7 @@ const Create = (() => {
     try { audLoop.ctx.close(); } catch { }
     audLoop = null;
     const btn = $("c_aud_loop_sel");
-    if (btn) { btn.classList.remove("pri"); btn.innerHTML = `🔁 <span>${t("a2v.loop_sel")}</span>`; }
+    if (btn) { btn.classList.remove("pri"); btn.innerHTML = `${Icon("repeat")} <span>${t("a2v.loop_sel")}</span>`; }
     drawAudioWave();
   }
   async function loadAudioPeaks(file) {
@@ -296,6 +299,7 @@ const Create = (() => {
       if (canPan && document.activeElement !== pan) pan.value = Math.round((vStart / (dur - vDur)) * 1000);
     }
   }
+  const audMeta = () => { if (aud.file && aud.duration) $("c_aud_meta").textContent = `${fmt(aud.duration, 2)} s · ${Math.round((aud.sample_rate || 48000) / 1000)} kHz`; };
   function setAudio(file, info) {
     stopLoopPreview();
     audZoom = 1; audViewStart = 0;
@@ -305,7 +309,7 @@ const Create = (() => {
     if ($("c_aud_loops_meta")) $("c_aud_loops_meta").textContent = "";
     if ($("c_aud_loops_wrap")) $("c_aud_loops_wrap").hidden = !(file && info);
     if (file && info) {
-      meta.textContent = `${fmt(info.duration, 2)} s · ${Math.round((info.sample_rate || 48000) / 1000)} kHz`;
+      audMeta();
       pl.src = "/aud/" + encodeURIComponent(file);
       pl.hidden = false; clr.hidden = false; matchBtn.disabled = false; if ($("c_aud_set_dur")) $("c_aud_set_dur").disabled = false; wrap.hidden = false;
       $("c_aud_start").max = info.duration; $("c_aud_end").max = info.duration;
@@ -336,7 +340,7 @@ const Create = (() => {
       b.type = "button"; b.className = "aud-loop";
       if (Math.abs(lp.start - cs) < 0.002 && Math.abs(lp.length - cl) < 0.02) b.classList.add("on");
       const tags = [`${lp.bars} ${t("a2v.bars")}`, `${lp.ltx_frames}f`, `Δ${lp.drift_ms > 0 ? "+" : ""}${Math.round(lp.drift_ms)}ms`,
-      lp.has_vocals ? "🎤" : "", lp.clean_cut ? "✂✓" : "✂⚠"].filter(Boolean).join(" · ");
+      lp.has_vocals ? Icon("mic") : "", lp.clean_cut ? "✂✓" : "✂⚠"].filter(Boolean).join(" · ");
       b.title = t("a2v.loop_tip", { sim: fmt(lp.similarity, 2), db: fmt(lp.rms_drift_db, 1), m: fmt(lp.musical_length, 3) });
       b.innerHTML = `<span class="sc">${Math.round(lp.score)}</span><span>${tc(lp.start)} – ${tc(lp.end)} · ${fmt(lp.length, 3)} s</span><span class="tags">${tags}</span>`;
       b.onclick = () => {
@@ -347,7 +351,7 @@ const Create = (() => {
         syncDerived(); persist(); scheduleCheck(); drawAudioWave(); renderLoops();
       };
       const sv = document.createElement("button");
-      sv.type = "button"; sv.className = "btn sm ghost aud-loop-save"; sv.textContent = "💾"; sv.title = t("a2v.loop_save");
+      sv.type = "button"; sv.className = "btn sm ghost aud-loop-save"; sv.innerHTML = Icon("save"); sv.title = t("a2v.loop_save");
       sv.onclick = async () => {
         if (typeof AudioLib === "undefined") return;
         sv.disabled = true;
@@ -519,7 +523,7 @@ const Create = (() => {
     const id = $("c_source").value, info = await probeSource(id);
     fillOverlap(info ? info.fps : 24);
     $("c_cont_meta").textContent = info ? `${info.w}×${info.h} · ${fmt(info.fps, 0)} fps · ${fmt(info.frames / info.fps, 1)} s` : "";
-    if (info && autoMatch) { $("c_width").value = info.w; $("c_height").value = info.h; $("c_fps").value = Math.round(info.fps); }
+    if (info && autoMatch) { $("c_width").value = info.w; $("c_height").value = info.h; $("c_fps").value = Math.round(info.fps); syncFormatSelects(info.w, info.h); }
     const ov = +$("c_cont_overlap").value, fps = info ? info.fps : (+$("c_fps").value || 24), sec = parseFloat($("c_seconds").value) || 0;
     $("c_cont_info").textContent = info ? t("cont.info", { a: fmt(info.frames / fps, 1), b: fmt(sec, 1), c: fmt(info.frames / fps + sec, 1) }) : "";
     $("c_strength_cont_v").textContent = $("c_strength_cont").value;
@@ -658,7 +662,7 @@ const Create = (() => {
       }).join("");
       $("c_adv_chips").querySelectorAll(".advchip").forEach(b => b.onclick = () => {
         const p = JSON.parse(b.dataset.p);
-        $("c_width").value = p.width; $("c_height").value = p.height;
+        $("c_width").value = p.width; $("c_height").value = p.height; syncFormatSelects(p.width, p.height);
         $("c_upscale").checked = !!p.upscale && !$("c_upscale").disabled;
         $("c_seconds").value = p.ideal_sec; $("c_seconds_r").value = p.ideal_sec;
         $("c_tile_size").value = p.tile_size;
@@ -696,6 +700,24 @@ const Create = (() => {
     onInput();
   }
   function onInput() { syncDerived(); persist(); scheduleCheck(); }
+
+  /* ------------------------------------------------ entry points from the library menus and the editor */
+  async function continueFrom(id) {
+    const it = App.getLib().find(x => x.id === id); if (!it) return;
+    await setCfg({ mode: "cont", source_video: it.id, width: it.w, height: it.h, fps: it.fps, seed_random: true });
+    await refreshCont(false); persist(); scheduleCheck(); $("c_prompt").focus(); toast(t("detail.cont_ready"));
+  }
+  /** first + last frame mode for a gap on the editor timeline: `a` / `b` are image library items, length = the gap */
+  async function fillGap(a, b, seconds, fps) {
+    if (mode !== "flf") setMode("flf");
+    await useGeneratedImage("start", a.file, a.w, a.h, "");
+    await useGeneratedImage("end", b.file, b.w, b.h, "");
+    if (fps && [...$("c_fps").options].some(o => +o.value === fps)) $("c_fps").value = fps;
+    setLenMode("seconds", true);
+    const s = Math.max(0.3, Math.min(20, Math.round(seconds * 100) / 100));
+    $("c_seconds").value = s; $("c_seconds_r").value = s;
+    onInput(); $("c_prompt").focus();
+  }
 
   /* ------------------------------------------------ Gemma preview (runs only the prompt enhancement) */
   let previewJob = null;
@@ -836,7 +858,7 @@ const Create = (() => {
   function setupPingPongPlayer(box, initLoop, url, it) {
     const videos = [...box.querySelectorAll(".vstage video")];
     if (videos.length < 2) return videos[0];
-    let [act, stb] = videos, loopOn = !!initLoop, swapping = false, primed = false, masterActive = false;
+    let [act, stb] = videos, loopOn = !!initLoop, swapping = false, primed = false, masterActive = false, nudged = null;
     const hasAudio = !!(it && it.audio);
     const au = it && it.inputs && it.inputs.audio;
     const syncAudioState = () => {
@@ -877,7 +899,13 @@ const Create = (() => {
       if (!buf) {
         const ab = await (await fetch(url)).arrayBuffer();
         buf = await vidCtx.decodeAudioData(ab);
-        const fade = Math.min(Math.round(0.004 * buf.sampleRate), Math.floor(buf.length / 4));
+        const keep = it && it.loopSec ? Math.round(it.loopSec * buf.sampleRate) : 0;      // cut codec padding behind the picture
+        if (keep > 0 && keep < buf.length) {
+          const cut = vidCtx.createBuffer(buf.numberOfChannels, keep, buf.sampleRate);
+          for (let ch = 0; ch < buf.numberOfChannels; ch++) cut.getChannelData(ch).set(buf.getChannelData(ch).subarray(0, keep));
+          buf = cut;
+        }
+        const fade = keep > 0 ? 0 : Math.min(Math.round(0.004 * buf.sampleRate), Math.floor(buf.length / 4));
         for (let ch = 0; ch < buf.numberOfChannels; ch++) {
           const d = buf.getChannelData(ch);
           for (let k = 0; k < fade; k++) { const g = k / fade; d[k] *= g; d[d.length - 1 - k] *= g; }
@@ -939,11 +967,11 @@ const Create = (() => {
       if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; }
       if (!loopOn || act.paused || !act.isConnected) return;
       if (act.duration > 0.2 && act.currentTime >= act.duration - 0.04) { swap(); return; }
-      if (masterActive && vidAud.buf && vidCtx && act.duration > 0.2 && act.currentTime > 0.15 && act.currentTime < act.duration - 0.15) {
+      if (masterActive && !act.seeking && vidAud.buf && vidCtx && act.duration > 0.2 && act.currentTime > 0.15 && act.currentTime < act.duration - 0.15) {
         const audioPos = (vidCtx.currentTime - vidAud.startTime) % vidAud.buf.duration;
         const diff = audioPos - act.currentTime;
         if (Math.abs(diff) > 0.06 && Math.abs(diff) < act.duration - 0.2) {
-          try { act.currentTime = Math.min(act.duration - 0.05, Math.max(0, audioPos)); } catch { }
+          try { nudged = act; act.currentTime = Math.min(act.duration - 0.05, Math.max(0, audioPos)); } catch { nudged = null; }
         }
       }
       vidPingRaf = requestAnimationFrame(tick);
@@ -958,7 +986,10 @@ const Create = (() => {
       });
       v.addEventListener("pause", () => { if (v === act && !swapping) { if (vidPingRaf) { cancelAnimationFrame(vidPingRaf); vidPingRaf = 0; } stopVidMasterAudio(); } });
       v.addEventListener("ended", () => { if (v === act && loopOn) swap(); });
-      v.addEventListener("seeked", () => { if (v === act && loopOn && !act.paused && hasAudio) startMasterAudio(act.currentTime); });
+      v.addEventListener("seeked", () => {
+        if (nudged === v) { nudged = null; return; }            // the picture was pulled to the sound: the sound runs on
+        if (v === act && loopOn && !act.paused && hasAudio) startMasterAudio(act.currentTime);
+      });
       v.addEventListener("volumechange", () => { if (v === act) syncAudioState(); });
     });
     return {
@@ -988,13 +1019,15 @@ const Create = (() => {
     }
     const p = it.params, url = "/out/" + it.file.split("/").map(encodeURIComponent).join("/"), inp = it.inputs || {};
     const user = p.prompt || "", opt = it.final_prompt || "";
+    const ext = it.mode === "upload" || it.mode === "edit";      // not made by LTX: no prompt / seed / generator settings
+    const up = it.upload || {};
     const imgsHtml = thumbBox(inp.start && inp.start.orig ? imgUrl(inp.start.orig) : (!it.inputs && (p.mode === "i2v" || p.mode === "flf") && p.image_start ? imgUrl(p.image_start) : ""), t("detail.img_orig_start"))
       + thumbBox(inp.start && inp.start.kept ? "/libimg/" + inp.start.kept : "", t("detail.img_used_start"))
       + thumbBox(inp.end && inp.end.orig ? imgUrl(inp.end.orig) : (!it.inputs && p.mode === "flf" && p.image_end ? imgUrl(p.image_end) : ""), t("detail.img_orig_end"))
       + thumbBox(inp.end && inp.end.kept ? "/libimg/" + inp.end.kept : "", t("detail.img_used_end"));
     const cardState = (() => { try { return JSON.parse(localStorage.getItem("vs_detail_cards") || "{}"); } catch { return {}; } })();
     const cardOpen = (k, def) => (k in cardState ? cardState[k] : def) ? " open" : "";
-    const promptCard = opt ? `<details class="card cmp acc" data-card="prompt"${cardOpen("prompt", true)}><summary class="lbl">${t("detail.prompt_cmp")}</summary>
+    const promptCard = ext ? "" : opt ? `<details class="card cmp acc" data-card="prompt"${cardOpen("prompt", true)}><summary class="lbl">${t("detail.prompt_cmp")}</summary>
         <div class="cmpgrid">
           <div><div class="cmph"><b>${t("detail.user_prompt")}</b><small>${t("enh.words", { n: words(user) })}</small><button class="btn sm ghost" id="d_cp_user">${t("common.copy")}</button></div><div class="ptext">${esc(user)}</div></div>
           <div><div class="cmph"><b>${t("detail.gemma_prompt")}</b><small>${t("enh.words", { n: words(opt) })}${words(opt) > 200 ? " · " + t("enh.too_long") : ""}</small><button class="btn sm ghost" id="d_cp_opt">${t("common.copy")}</button></div><div class="ptext" id="d_opt">${markAdded(user, opt)}</div></div>
@@ -1025,7 +1058,14 @@ const Create = (() => {
       [t("detail.ff_acodec"), ff.acodec ? `${esc(ff.acodec)}${ff.sample_rate ? " · " + ff.sample_rate + " Hz" : ""}${ff.channels ? " · " + ff.channels + " ch" : ""}` : t("detail.silent")],
       [t("detail.ff_bitrate"), `${ff.bitrate_kbps ? ff.bitrate_kbps + " kbps" : "–"} · ${fmt(it.file_mb, 2)} MB`],
     ] : [[t("detail.ff_format"), "…"]];
-    const settingsCard = it.mode === "upscale"
+    const howTxt = { keep: t("vu.how_keep"), remux: t("vu.how_remux"), audio: t("vu.how_audio"), full: t("vu.how_full") };
+    const settingsCard = it.mode === "upload"
+      ? `<details class="card acc" data-card="settings"${cardOpen("settings", true)}><summary class="lbl">${t("vu.card")}</summary>${dl([
+        [t("vu.orig_name"), esc(up.orig_name || "–")], [t("vu.orig_size"), fmt(up.orig_mb || 0, 1) + " MB"],
+        [t("vu.orig_codec"), esc([up.vcodec, up.bits > 8 ? up.bits + " bit" : "", up.hdr ? "HDR" : ""].filter(Boolean).join(" · ") || "–") + " / " + esc(up.acodec || t("detail.silent"))],
+        [t("vu.processing"), esc(howTxt[up.how] || "–") + (up.hdr && up.how === "full" ? " · " + esc(t("vu.hdr_tonemapped")) : "")],
+        [t("vu.flags"), [up.vfr ? t("vu.vfr") : "", up.rotation ? t("vu.rotated", { d: up.rotation }) : ""].filter(Boolean).join(" · ") || "–"]])}</details>`
+      : it.mode === "edit" ? "" : it.mode === "upscale"
       ? `<details class="card acc" data-card="settings"${cardOpen("settings", false)}><summary class="lbl">${t("detail.up_settings")}</summary>${dl([
         [t("detail.model"), esc(p.seedvr2_model || "–")],
         [t("detail.up_target"), `${p.up_target_res || "–"}p → ${it.w}×${it.h}`],
@@ -1051,8 +1091,8 @@ const Create = (() => {
         <div class="crumb">${t("detail.crumb")} / ${esc(it.id)}</div><div class="title-row"><h2 class="title" id="d_title" title="${esc(it.title || "")}">${esc(it.title) || t("lib.untitled")}</h2><button type="button" class="btn sm ghost" id="d_rename" title="${esc(t("detail.rename"))}">✎</button></div>
         <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span><span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span>${bpmTxt ? `<span class="pill">${bpmTxt} BPM</span>` : ""}</div>
         <div class="rate" id="d_rate"></div>${chainHtml(it, ch)}${upChain}
-        <div class="acts"><button class="btn pri" id="d_load" title="${esc(t("tip.detail.load_all"))}">${t("detail.load_all")}</button><button class="btn" id="d_prompt" title="${esc(t("tip.detail.only_prompt"))}">${t("detail.only_prompt")}</button><button class="btn" id="d_seed" title="${esc(t("tip.detail.take_seed"))}">${t("detail.take_seed")}</button>
-          <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button>
+        <div class="acts">${ext ? "" : `<button class="btn pri" id="d_load" title="${esc(t("tip.detail.load_all"))}">${t("detail.load_all")}</button><button class="btn" id="d_prompt" title="${esc(t("tip.detail.only_prompt"))}">${t("detail.only_prompt")}</button><button class="btn" id="d_seed" title="${esc(t("tip.detail.take_seed"))}">${t("detail.take_seed")}</button>`}
+          <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button><button class="btn" id="d_editor" title="${esc(t("send.editor_tip"))}">✂ ${esc(t("send.editor"))} ▾</button>
           <a class="btn" href="${url}" download title="${esc(t("tip.detail.download"))}">${t("detail.download")}</a><button class="btn ghost danger sm" id="d_del" style="background:transparent;color:var(--err)" title="${esc(t("tip.detail.remove"))}">${t("detail.remove")}</button></div>
         <div class="d_meta_row">
           <select id="d_cat" title="${esc(t("img.category_lbl"))}">
@@ -1097,7 +1137,7 @@ const Create = (() => {
     <div class="cards">
       ${promptCard}
       <details class="card acc" data-card="props"${cardOpen("props", true)}><summary class="lbl">${t("detail.props")}</summary>${dl([
-      [t("detail.file"), esc(it.file)], [t("detail.size"), fmt(it.file_mb, 2) + " MB"], [t("detail.model"), esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : p.checkpoint)], ["Seed", it.seed], [t("detail.resolution"), `${it.w}×${it.h}${it.upscale ? ` (${t("detail.base")} ${it.w / 2}×${it.h / 2})` : ""}`],
+      [t("detail.file"), esc(it.file)], [t("detail.size"), fmt(it.file_mb, 2) + " MB"], ...(ext ? [] : [[t("detail.model"), esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : p.checkpoint)], ["Seed", it.seed]]), [t("detail.resolution"), `${it.w}×${it.h}${it.upscale ? ` (${t("detail.base")} ${it.w / 2}×${it.h / 2})` : ""}`],
       [t("detail.duration"), fmt(it.sec, 2) + " s · " + it.frames + " " + t("c.frames_word")], ...(origId ? [[t("detail.orig_video"), origLink]] : []), ...(it.cont ? [[t("detail.cont_from"), esc(it.cont.source_id) + " · " + t("detail.cont_overlap", { n: it.cont.overlap, m: it.cont.new_frames }) + (it.cont.joined ? "" : " · " + t("detail.cont_not_joined"))]] : []), ...((p.mode === "a2v" && p.audio_file) || (it.inputs && it.inputs.audio) ? (() => {
         const au = (it.inputs && it.inputs.audio) || {}, af = au.file || p.audio_file;
         const as = +(au.start ?? p.audio_start ?? 0), ae = +(au.end ?? (as + it.sec)), astr = +(au.strength ?? p.audio_strength ?? 1);
@@ -1107,8 +1147,8 @@ const Create = (() => {
     </div>
     <div class="cards">
       ${settingsCard}
-      <details class="card acc" data-card="metrics"${cardOpen("metrics", false)}><summary class="lbl">${t("detail.metrics")}</summary>${dl([
-        [t("detail.runtime"), fmt(it.wall_s, 1) + " s"], [t("detail.vram_peak"), fmt(it.vram_peak, 2) + " GiB"], [t("detail.ram_peak"), fmt(it.ram_peak, 1) + " GiB"], [t("detail.rss"), fmt(it.rss_peak, 1) + " GiB"], [t("detail.gpu_avg"), (it.util_avg ?? "–") + " %"]])} </details>
+      ${ext ? "" : `<details class="card acc" data-card="metrics"${cardOpen("metrics", false)}><summary class="lbl">${t("detail.metrics")}</summary>${dl([
+        [t("detail.runtime"), fmt(it.wall_s, 1) + " s"], [t("detail.vram_peak"), fmt(it.vram_peak, 2) + " GiB"], [t("detail.ram_peak"), fmt(it.ram_peak, 1) + " GiB"], [t("detail.rss"), fmt(it.rss_peak, 1) + " GiB"], [t("detail.gpu_avg"), (it.util_avg ?? "–") + " %"]])} </details>`}
     </div>
     <div class="cards">
       <details class="card acc" id="d_ffprobe_card" data-card="ffprobe"${cardOpen("ffprobe", false)}><summary class="lbl">${t("detail.ffprobe")}</summary><div id="d_ffprobe">${dl(ffRows(it.ffprobe))}</div></details>
@@ -1162,8 +1202,10 @@ const Create = (() => {
     }
     $("d_fr_start").onclick = () => frameTo("start"); $("d_fr_end").onclick = () => frameTo("end");
     $("d_fr_lib").onclick = () => frameToLib();
-    $("d_load").onclick = async () => { await setCfg({ ...p, seed_random: false }); persist(); scheduleCheck(); toast(t("detail.loaded")); };
-    $("d_cont").onclick = async () => { await setCfg({ mode: "cont", source_video: it.id, width: it.w, height: it.h, fps: it.fps, seed_random: true }); await refreshCont(false); persist(); scheduleCheck(); $("c_prompt").focus(); toast(t("detail.cont_ready")); };
+    if ($("d_load")) $("d_load").onclick = async () => { await setCfg({ ...p, seed_random: false }); persist(); scheduleCheck(); toast(t("detail.loaded")); };
+    $("d_cont").onclick = () => continueFrom(it.id);
+    $("d_editor").onclick = () => Actions.sendAt($("d_editor"), { type: "video", id: it.id });
+    Menu.bind(box.querySelector(".vstage"), () => Actions.video(it.id));
     let upRes = even(shortEdge * 2);
     const syncUpSwap = () => {
       const is7b = $("d_up_model").value.includes("7b");
@@ -1214,9 +1256,9 @@ const Create = (() => {
       if (up) { await post("/api/create/cancel", { id: up.id }); poll(); }
     };
     syncUpscaleBox();
-    $("d_prompt").onclick = () => { $("c_prompt").value = p.prompt; onInput(); toast(t("detail.prompt_taken")); };
-    $("d_seed").onclick = () => { $("c_seed").value = it.seed; $("c_seed_random").checked = false; onInput(); toast(t("detail.seed_taken", { s: it.seed })); };
-    $("d_del").onclick = async () => { if (confirm(t("detail.confirm_remove"))) { await post("/api/library/delete", { id: it.id }); selId = null; App.reloadLib(); } };
+    if ($("d_prompt")) $("d_prompt").onclick = () => { $("c_prompt").value = p.prompt; onInput(); toast(t("detail.prompt_taken")); };
+    if ($("d_seed")) $("d_seed").onclick = () => { $("c_seed").value = it.seed; $("c_seed_random").checked = false; onInput(); toast(t("detail.seed_taken", { s: it.seed })); };
+    $("d_del").onclick = async () => { if ((await App.confirm(t("detail.confirm_remove"), t("detail.remove"), t("detail.remove")))) { await post("/api/library/delete", { id: it.id }); selId = null; App.reloadLib(); } };
     if (opt) {
       $("d_cp_user").onclick = () => copy(user); $("d_cp_opt").onclick = () => copy(opt);
       $("d_hl").onchange = e => $("d_opt").classList.toggle("hl", e.target.checked);
@@ -1284,7 +1326,7 @@ const Create = (() => {
   }
   async function removeRejected() {
     const n = App.nav(selId), rej = n.stack.filter(i => i.rating === -1); if (!rej.length) return;
-    if (!confirm(t("detail.confirm_remove_rejected", { n: rej.length }))) return;
+    if (!(await App.confirm(t("detail.confirm_remove_rejected", { n: rej.length }), t("detail.remove"), t("detail.remove")))) return;
     const cur = App.getLib().find(i => i.id === selId), keep = n.stack.find(i => i.rating !== -1);
     if (cur && cur.rating === -1 && keep) App.select(keep.id);
     await App.removeMany(rej.map(i => i.id));
@@ -1431,7 +1473,7 @@ const Create = (() => {
     $("c_dice").onclick = () => { $("c_seed").value = Math.floor(Math.random() * 4294967296); $("c_seed_random").checked = false; onInput(); };
     $("c_enh_dice").onclick = () => { $("c_enh_seed").value = Math.floor(Math.random() * 4294967296); $("c_enh_seed_follow").checked = false; onInput(); };
     $("c_reset").onclick = async () => {
-      if (confirm(t("c.confirm_reset"))) { await post("/api/draft/snapshot", { data: cfg(), label: "before_reset" }).catch(() => { }); await setCfg({ ...D, image_start: "", image_end: "", keyframes: [], mode: "t2v" }); persist(); scheduleCheck(); }
+      if (await App.confirm(t("c.confirm_reset"))) { await post("/api/draft/snapshot", { data: cfg(), label: "before_reset" }).catch(() => { }); await setCfg({ ...D, image_start: "", image_end: "", keyframes: [], mode: "t2v" }); persist(); scheduleCheck(); }
     };
     if ($("c_pcopy")) $("c_pcopy").onclick = () => { const v = $("c_prompt").value; if (v) copy(v); };
     if ($("c_pclr")) $("c_pclr").onclick = () => { if ($("c_prompt").value) { $("c_prompt").value = ""; onInput(); $("c_prompt").focus(); } };
@@ -1605,8 +1647,11 @@ const Create = (() => {
     const endWaveDrag = () => { if (wDrag) { wDrag = null; waveCv.classList.remove("dragging"); persist(); scheduleCheck(); } };
     waveCv.onpointerup = endWaveDrag; waveCv.onpointercancel = endWaveDrag;
     window.addEventListener("vs:lang", () => {
-      syncDerived(); renderKf(); renderLoops(); drawAudioWave();
-      if (selId) { detailSig = ""; const it = App.lib().find(x => x.id === selId); if (it) renderDetail(it); }
+      dstat(dkind); fillSource(); refreshCont(false); audMeta();
+      for (const id of ["c_lora1", "c_lora2"]) fillSelect(id, O.loras, null, true);
+      if (!O.loras.length) $("c_lorahint").textContent = t("c.no_loras");
+      syncDerived(); renderKf(); renderLoops(); drawAudioWave(); scheduleCheck();
+      detailSig = ""; renderDetail();
     });
     const kfBlk = $("c_blk_kf");
     kfBlk.onmouseenter = () => { hoverKind = "kf"; }; kfBlk.onmouseleave = () => { hoverKind = null; };
@@ -1656,7 +1701,9 @@ const Create = (() => {
   }
 
   return {
-    init, cfg, redraw, activate: () => { redraw(); }, useGeneratedImage,
+    init, cfg, redraw, activate: () => { redraw(); }, useGeneratedImage, continueFrom, fillGap,
+    /** gapless looping player for two stacked videos of the same file inside box .vstage (also used by the editor preview) */
+    seamless: (box, url, it) => { stopVidPingPong(); return setupPingPongPlayer(box, true, url, it); }, stopSeamless: stopVidPingPong,
     select: id => { selId = id; renderDetail(); }, rated: id => { if (id === selId) renderRate(); }, libChanged: () => { fillSource(); if (selId && !App.getLib().some(i => i.id === selId)) selId = null; renderDetail(); },
   };
 })();

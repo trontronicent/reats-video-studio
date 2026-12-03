@@ -45,28 +45,36 @@ const I18N = (() => {
   // only section headings & accordion summaries (H3, SUMMARY, .lbl) get a small "?" bubble.
   const INSIDE = new Set(["H3", "SUMMARY"]);
   const qm = key => `<span class="qm" tabindex="0" data-t="${t("tip." + key).replace(/"/g, "&quot;")}">?</span>`;
+  // A title set from "tip.x" remembers its key, so that a language switch replaces it (titles set elsewhere stay).
+  function tipTitle(el, k) {
+    if (el.title && el.dataset.tipk !== k) return;
+    el.title = t(k); el.dataset.tipk = k;
+  }
   function tips(root) {
     root.querySelectorAll("[data-i18n]").forEach(el => {
-      const k = "tip." + el.dataset.i18n;
+      const k = "tip." + el.dataset.i18n, after = el.nextElementSibling;
+      if (after && after.classList.contains("qm") && after.dataset.k && after.dataset.k !== k) after.remove();     // the element got another key
       if (!(k in dict) && !(k in base)) return;
       const txt = t(k);
       if (el.tagName === "BUTTON" || el.tagName === "OPTION" || el.tagName === "A" || el.classList.contains("chip")) {
-        if (!el.title) el.title = txt;
+        tipTitle(el, k);
         return;
       }
       const act = el.closest("button, a, .chip, .drop, .tg");
-      if (act) { if (!act.title) act.title = txt; return; }
-      if (el.classList.contains("hint") || el.tagName === "SMALL") { if (!el.title) el.title = txt; return; }
+      if (act) { tipTitle(act, k); return; }
+      if (el.classList.contains("hint") || el.tagName === "SMALL") { tipTitle(el, k); return; }
       const lbl = el.tagName === "LABEL" ? el : el.closest("label");
       if (lbl) {
-        if (lbl.control && !lbl.control.title) lbl.control.title = txt;
-        else if (lbl.parentElement) lbl.parentElement.querySelectorAll(":scope > input, :scope > select, :scope > textarea").forEach(c => { if (!c.title) c.title = txt; });
-        if (!lbl.title) lbl.title = txt;
+        if (lbl.control && (!lbl.control.title || lbl.control.dataset.tipk === k)) tipTitle(lbl.control, k);
+        else if (lbl.parentElement) lbl.parentElement.querySelectorAll(":scope > input, :scope > select, :scope > textarea").forEach(c => tipTitle(c, k));
+        tipTitle(lbl, k);
         return;
       }
       const host = INSIDE.has(el.tagName) || el.classList.contains("lbl") ? el : el.parentElement;
       if (!host) return;
-      if (host.querySelector(":scope > .qm[data-k='" + k + "']") || (el.nextElementSibling && el.nextElementSibling.dataset && el.nextElementSibling.dataset.k === k)) return;
+      const next = el.nextElementSibling;
+      const old = host.querySelector(":scope > .qm[data-k='" + k + "']") || (next && next.dataset && next.dataset.k === k ? next : null);
+      if (old) { old.dataset.t = txt; return; }
       const q = document.createElement("span");
       q.className = "qm"; q.tabIndex = 0; q.dataset.t = txt; q.dataset.k = k; q.textContent = "?";
       if (INSIDE.has(el.tagName) || el.classList.contains("lbl")) el.appendChild(q); else el.insertAdjacentElement("afterend", q);

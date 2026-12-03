@@ -270,7 +270,7 @@ def analyze(item_id, force=False):
     it = get_item(item_id)
     if not it:
         raise Msg("err.not_found", "Not found")
-    if it.get("bpm") and it.get("beats") is not None and not force:
+    if it.get("bpm") and it.get("beats") is not None and it.get("beat_offset") is not None and not force:
         return it
     import loop_detector
     res = loop_detector.detect_file(safe_file_path(it["file"]))
@@ -280,6 +280,7 @@ def analyze(item_id, force=False):
             raise Msg("err.not_found", "Not found")
         cur["bpm"] = round(float(res.get("bpm") or 0), 2) or None
         cur["beats"] = int(res.get("beats") or 0)
+        cur["beat_offset"] = float(res.get("offset") or 0)             # time of the first beat: the editor's beat grid
         _save()
         return dict(cur)
 

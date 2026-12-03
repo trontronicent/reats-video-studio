@@ -26,6 +26,7 @@ const AudioLib = (() => {
         const j = await get("/api/audio_lib/library");
         lib = j.items || []; libRev = j.rev;
         if (typeof MediaLib !== "undefined") MediaLib.render();
+        App.libsChanged();
       } catch (e) { } finally { loading = null; }
     })();
     return loading;
@@ -163,7 +164,7 @@ const AudioLib = (() => {
         <dl class="props">
           <dt>${esc(t("aud.lbl_length"))}</dt><dd>${durTxt(it.duration)} · ${fmt(it.duration, 2)} s</dd>
           <dt>BPM</dt><dd id="amd_bpm_v">${it.bpm ? fmt(it.bpm, 1) + (it.beats ? ` · ${it.beats} ${esc(t("aud.beats"))}` : "") : "–"}</dd>
-          <dt>${esc(t("aud.lbl_format"))}</dt><dd>${esc((it.codec || "").toUpperCase())} · ${fmt((it.sample_rate || 0) / 1000, 1)} kHz · ${it.channels === 1 ? "Mono" : it.channels === 2 ? "Stereo" : (it.channels || "?") + " ch"}${it.size ? ` · ${fmt(it.size / 1048576, 1)} MB` : ""}</dd>
+          <dt>${esc(t("aud.lbl_format"))}</dt><dd>${esc((it.codec || "").toUpperCase())} · ${fmt((it.sample_rate || 0) / 1000, 1)}&nbsp;kHz · ${it.channels === 1 ? "Mono" : it.channels === 2 ? "Stereo" : (it.channels || "?") + " ch"}${it.size ? ` · ${fmt(it.size / 1048576, 1)}&nbsp;MB` : ""}</dd>
           <dt>${esc(t("ml.lbl_src"))}</dt><dd>${esc(srcLabel(it.source))}${vid ? ` · <a href="#" id="amd_vid">${esc(t("aud.from_video", { title: vid.title || vid.id }))}</a>` : ""}</dd>
         </dl>
       </div>
@@ -194,7 +195,7 @@ const AudioLib = (() => {
       finally { if (b.isConnected) { b.disabled = false; b.textContent = t("aud.analyze"); } }
     };
     $("amd_del").onclick = async () => {
-      if (!confirm(t("aud.confirm_delete"))) return;
+      if (!(await App.confirm(t("aud.confirm_delete"), t("detail.remove"), t("detail.remove")))) return;
       try { await removeMany([id]); m.hidden = true; } catch (e) { toast(e.message, true); }
     };
     const vl = $("amd_vid");

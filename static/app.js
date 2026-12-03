@@ -25,15 +25,16 @@ const App = (() => {
   }
   const get = u => call(u);
   const post = (u, b) => call(u, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(b || {}) });
-  function toast(msg, err, hint) {
+  function toast(msg, err, hint, action) {
     let stack = $("toast_stack");
     if (!stack) { stack = document.createElement("div"); stack.id = "toast_stack"; stack.className = "toast-stack"; document.body.appendChild(stack); }
     const el = document.createElement("div"); el.className = "toast" + (err ? " err" : "");
-    el.innerHTML = `<div>${esc(msg)}</div>` + (hint ? `<div class="thint">${esc(hint)}</div>` : "");
+    el.innerHTML = `<div>${esc(msg)}</div>` + (hint ? `<div class="thint">${esc(hint)}</div>` : "") + (action ? `<button type="button" class="btn sm toast-act">${esc(action.label)}</button>` : "");
     el.onclick = () => el.remove();
+    if (action) el.querySelector(".toast-act").onclick = () => { el.remove(); action.run(); };
     stack.appendChild(el);
     while (stack.children.length > 5) stack.firstElementChild.remove();
-    setTimeout(() => { if (el.isConnected) el.remove(); }, err ? (hint ? 10000 : 7500) : 3500);
+    setTimeout(() => { if (el.isConnected) el.remove(); }, action ? 7000 : err ? (hint ? 10000 : 7500) : 3500);
   }
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const ago = ts => { const s = Date.now() / 1000 - ts; return s < 90 ? t("time.now") : s < 5400 ? t("time.min", { n: Math.round(s / 60) }) : s < 129600 ? t("time.h", { n: Math.round(s / 3600) }) : t("time.d", { n: Math.round(s / 86400) }); };
@@ -76,12 +77,18 @@ const App = (() => {
     $("tab-create").hidden = name !== "create";
     $("tab-images").hidden = name !== "images";
     if ($("tab-media")) $("tab-media").hidden = name !== "media";
+    if ($("tab-editor")) $("tab-editor").hidden = name !== "editor";
+    if (name !== "editor" && typeof Editor !== "undefined") Editor.deactivate();
+    if (typeof Menu !== "undefined") Menu.close();
+    hidePv();
+    if (EdSide.editing() !== (name === "editor")) { EdSide.setEditing(name === "editor"); renderLib(); }
     $("tab-tester").hidden = name !== "tester";
     if (name === "tester") Tester.activate();
     else {
       Tester.deactivate();
       if (name === "images") Images.activate();
       else if (name === "media") { if (typeof MediaLib !== "undefined") MediaLib.activate(); }
+      else if (name === "editor") { if (typeof Editor !== "undefined") Editor.activate(); }
       else Create.activate();
     }
     refreshPinnedKeys();
@@ -144,7 +151,7 @@ const App = (() => {
 
   /* ---- library sidebar */
   async function loadLib() {
-    try { const j = await get("/api/library"); lib = j.items; libRev = j.rev; renderLib(); Create.libChanged(); Compare.libChanged(); if (typeof MediaLib !== "undefined") MediaLib.render(); } catch (e) { }
+    try { const j = await get("/api/library"); lib = j.items; libRev = j.rev; renderLib(); Create.libChanged(); Compare.libChanged(); if (typeof MediaLib !== "undefined") MediaLib.render(); if (typeof Editor !== "undefined") Editor.libChanged(); } catch (e) { }
   }
   const RATE = { fav: i => i.rating === 1, unrated: i => !i.rating, nrej: i => i.rating !== -1, rej: i => i.rating === -1 };
   function visibleLib() {
@@ -178,37 +185,45 @@ const App = (() => {
   }
   const partNo = i => { const c = chain(i.id); return c.parts.length + (c.missing ? 1 : 0); };      // with a missing first part: at least
   let shown = [], shownFlat = [];        // stacks / items as rendered (also the order for keyboard navigation)
-  const rowHtml = (i, sub) => `<div class="li${sub ? " sub" : ""}${i.id === selId ? " on" : ""}${i.rating === -1 ? " rej" : ""}" data-id="${i.id}">
+  /** the highlighted row: the video shown in the studio, or the one marked while editing */
+  const curId = () => (EdSide.editing() ? EdSide.markedVideo() : selId);
+  const rowAttrs = () => ` data-asset="video" tabindex="0"${EdSide.editing() ? ' draggable="true"' : ""}`;
+  const rowHtml = (i, sub) => `<div class="li${sub ? " sub" : ""}${i.id === curId() ? " on" : ""}${i.rating === -1 ? " rej" : ""}" data-id="${i.id}"${rowAttrs()}>
       <div class="th" style="${i.thumb ? `background-image:url(/thumb/${i.id}.jpg)` : ""}">${i.rating === 1 ? `<em class="rt">★</em>` : ""}${i.cont ? `<em class="pt" title="${esc(t("lib.part_tip"))}">⛓${partNo(i)}</em>` : ""}<em>${fmt(i.sec, 1)}s</em></div>
-      <div title="${esc(i.title || "")}">${sub ? `<small>#${esc(i.seed)} · ${i.w}×${i.h} · ${fmt(i.sec, 1)} s</small>` : `<b>${esc(i.title) || t("lib.untitled")}</b><small>${i.w}×${i.h} · ${i.fps} fps · ${MODE[i.mode]}</small>`}<small>${ago(i.created)} · ${t("lib.runtime", { s: fmt(i.wall_s, 0) })}</small></div></div>`;
+      <div title="${esc(i.title || "")}">${sub ? `<small>${i.mode === "upload" || i.mode === "edit" ? "" : "#" + esc(i.seed) + " · "}${i.w}×${i.h} · ${fmt(i.sec, 1)} s</small>` : `<b>${esc(i.title) || t("lib.untitled")}</b><small>${i.w}×${i.h} · ${i.fps} fps · ${MODE[i.mode]}</small>`}<small>${ago(i.created)}${i.mode === "upload" ? " · " + fmt(i.sec, 1) + " s" : " · " + t("lib.runtime", { s: fmt(i.wall_s, 0) })}</small></div>${EdSide.acts()}</div>`;
   function stackHtml(s, gi) {
-    const its = s.items, rep = its.find(i => i.rating === 1) || its[0], open = libOpen.has(s.key), has = its.some(i => i.id === selId);
+    const its = s.items, rep = its.find(i => i.rating === 1) || its[0], open = libOpen.has(s.key), has = its.some(i => i.id === curId());
     const fav = its.filter(i => i.rating === 1).length, rej = its.filter(i => i.rating === -1).length;
-    return `<div class="lg${open ? " open" : ""}${has && !open ? " on" : ""}" data-g="${gi}" data-rep="${rep.id}">
+    return `<div class="lg${open ? " open" : ""}${has && !open ? " on" : ""}" data-g="${gi}" data-rep="${rep.id}"${rowAttrs()}>
       <div class="th" style="${rep.thumb ? `background-image:url(/thumb/${rep.id}.jpg)` : ""}"><em class="cnt">×${its.length}</em></div>
-      <div title="${esc(rep.title || "")}"><b>${esc(rep.title) || t("lib.untitled")}</b><small>${t("lib.takes", { n: its.length })}${fav ? ` · <span class="fv">★ ${fav}</span>` : ""}${rej ? ` · ✕ ${rej}` : ""}</small><small>${ago(its[0].created)} · ${MODE[rep.mode]}</small></div></div>`
+      <div title="${esc(rep.title || "")}"><b>${esc(rep.title) || t("lib.untitled")}</b><small>${t("lib.takes", { n: its.length })}${fav ? ` · <span class="fv">★ ${fav}</span>` : ""}${rej ? ` · ✕ ${rej}` : ""}</small><small>${ago(its[0].created)} · ${MODE[rep.mode]}</small></div>${EdSide.acts()}</div>`
       + (open ? `<div class="lgk">${its.map(i => rowHtml(i, true)).join("")}</div>` : "");
   }
   function resetLibFilters() {
     libFilter = "all"; libOrient = "all"; libRate = "all"; libQuery = "";
-    $("q").value = ""; if ($("q_clr")) $("q_clr").hidden = true;
+    $("q").value = ""; $("side_q").value = ""; if ($("q_clr")) $("q_clr").hidden = true;
     document.querySelectorAll("#libchips .chip").forEach(x => x.classList.toggle("on", x.dataset.f === "all"));
     document.querySelectorAll("#libchips2 .chip").forEach(x => x.classList.toggle("on", x.dataset.o === "all"));
     document.querySelectorAll("#libchips3 .chip").forEach(x => x.classList.toggle("on", x.dataset.r === "all"));
     renderLib();
   }
   function renderLib() {
+    EdSide.syncChrome();
+    if (EdSide.editing() && EdSide.type() !== "video") { EdSide.render(); return; }
     const v = visibleLib(); $("libcount").textContent = v.length + (v.length !== lib.length ? " / " + lib.length : "");
     shown = stacks(v); shownFlat = v;
     $("libstack").classList.toggle("on", libStack);
     $("lib").innerHTML = v.length ? (libStack ? shown.map((s, gi) => s.items.length > 1 ? stackHtml(s, gi) : rowHtml(s.items[0])) : v.map(i => rowHtml(i))).join("")
       : (lib.length ? `<div class="empty">${t("lib.nothing_found")}<div style="margin-top:8px"><button class="btn sm ghost" id="lib_reset_f">${t("lib.reset_filters")}</button></div></div>` : `<div class="empty">${t("lib.empty")}</div>`);
     if ($("lib_reset_f")) $("lib_reset_f").onclick = resetLibFilters;
-    $("lib").querySelectorAll(".li").forEach(el => el.onclick = () => { select(el.dataset.id); setTab("create"); });
-    $("lib").querySelectorAll(".lg").forEach(el => el.onclick = () => {
+    // while editing a click never leaves the editor (EdSide marks the row); elsewhere it opens the video in the studio
+    $("lib").querySelectorAll(".li").forEach(el => el.onclick = e => { if (e.target.closest(".li-acts") || EdSide.editing()) return; select(el.dataset.id); setTab("create"); });
+    $("lib").querySelectorAll(".lg").forEach(el => el.onclick = e => {
+      if (e.target.closest(".li-acts")) return;
       const s = shown[+el.dataset.g];
       if (libOpen.has(s.key)) { libOpen.delete(s.key); renderLib(); return; }
       libOpen.add(s.key);
+      if (EdSide.editing()) { renderLib(); return; }
       if (s.items.some(i => i.id === selId)) renderLib(); else select((s.items.find(i => i.rating === 1) || s.items[0]).id);
       setTab("create");
     });
@@ -221,6 +236,7 @@ const App = (() => {
   let hvTimer = null;
   const videoUrl = it => "/out/" + it.file.split("/").map(encodeURIComponent).join("/");
   function showPv(el) {
+    if (Menu.isOpen()) return;
     const it = lib.find(i => i.id === (el.dataset.id || el.dataset.rep)); if (!it || !el.isConnected) return;
     let box = $("hoverpv");
     if (!box) { box = document.createElement("div"); box.id = "hoverpv"; box.innerHTML = `<video muted loop playsinline autoplay></video><div class="kv"></div>`; document.body.appendChild(box); }
@@ -271,6 +287,7 @@ const App = (() => {
 
   function currentKeyCtx() {
     if ($("m_cmp") && !$("m_cmp").hidden) return "compare";
+    if (tab === "editor") return "editor";
     if (tab === "images") return "images";
     if (tab === "media") return "media";
     if (tab === "tester") return "tester";
@@ -287,6 +304,49 @@ const App = (() => {
           [", / .", t("keys.cmp_step")],
           ["Home", t("keys.cmp_home")],
           ["Esc", t("keys.close_modal")],
+        ]
+      }];
+    }
+    if (ctx === "editor") {
+      return [{
+        title: t("keys.sec_nav"),
+        items: [
+          [t("keys.space"), t("keys.play")],
+          ["← / →", t("keys.ed_step")],
+          ["↑ / ↓", t("keys.ed_jump")],
+          ["Home / End", t("keys.ed_ends")],
+          ["+ / -", t("keys.ed_zoom")],
+          ["\\", t("keys.ed_fit")],
+          ["/", t("keys.search")],
+        ]
+      }, {
+        title: t("keys.sec_actions"),
+        items: [
+          ["S", t("ed.split")],
+          [t("keys.del"), t("keys.ed_del")],
+          [t("keys.shift_del"), t("keys.ed_ripple")],
+          [t("keys.ctrl_c"), t("keys.ed_clip")],
+          [t("keys.ctrl_d"), t("ed.duplicate_clips")],
+          [t("keys.ctrl_z"), t("keys.ed_undo")],
+          [t("keys.ctrl_l"), t("keys.ed_link")],
+          ["T", t("ed.transition")],
+          ["M", t("keys.ed_marker")],
+          ["K", t("keys.ed_curves")],
+          ["I / O / X", t("keys.ed_range")],
+          ["L", t("keys.ed_loop")],
+          ["F", t("keys.ed_follow")],
+          ["R", t("ed.preview_range")],
+          ["N / B", t("keys.ed_snap")],
+        ]
+      }, {
+        title: t("keys.sec_mouse"),
+        items: [
+          [t("keys.right_click"), t("keys.ed_menu")],
+          [t("keys.dbl_click"), t("keys.ed_add")],
+          [t("keys.alt_drag"), t("keys.ed_slip")],
+          [t("keys.alt_click"), t("keys.ed_keydel")],
+          [t("keys.ctrl_wheel"), t("keys.ed_zoom")],
+          ["Esc", t("keys.ed_deselect")],
         ]
       }];
     }
@@ -343,7 +403,7 @@ const App = (() => {
   }
 
   function renderKeysHtml(ctx) {
-    const kbd = k => k.split("+").map(p => `<kbd>${esc(p)}</kbd>`).join(`<span class="kplus">+</span>`);
+    const kbd = k => (k === "+" ? [k] : k.split("+")).map(p => `<kbd>${esc(p)}</kbd>`).join(`<span class="kplus">+</span>`);
     const renderKeyCombo = combo => combo.includes(" / ") ? combo.split(" / ").map(part => kbd(part)).join(`<span class="ksep">/</span>`) : kbd(combo);
     return keySections(ctx).map(s => `
       <div class="keys-sec">
@@ -357,7 +417,7 @@ const App = (() => {
   function syncPinBtn() {
     const btn = $("m_keys_pin");
     if (!btn) return;
-    btn.textContent = (keysPinned ? "📌 " : "📌 ") + t(keysPinned ? "keys.unpin" : "keys.pin");
+    btn.innerHTML = Icon("pin") + " " + esc(t(keysPinned ? "keys.unpin" : "keys.pin"));
     btn.classList.toggle("on", keysPinned);
   }
 
@@ -392,7 +452,6 @@ const App = (() => {
     const sel = $("lang"); sel.innerHTML = I18N.langs().map(l => `<option value="${l.code}">${esc(l.name)}</option>`).join(""); sel.value = I18N.lang();
     sel.onchange = () => I18N.set(sel.value);
     window.addEventListener("vs:lang", () => { renderStatus(); renderLib(); refreshPinnedKeys(); });
-    document.querySelectorAll(".navi").forEach(b => b.onclick = () => setTab(b.dataset.tab));
     document.querySelectorAll("#libchips .chip").forEach(c => c.onclick = () => {
       libFilter = c.dataset.f; document.querySelectorAll("#libchips .chip").forEach(x => x.classList.toggle("on", x === c)); renderLib();
     });
@@ -403,14 +462,14 @@ const App = (() => {
       libRate = c.dataset.r; document.querySelectorAll("#libchips3 .chip").forEach(x => x.classList.toggle("on", x === c)); renderLib();
     });
     $("libstack").onclick = () => { libStack = !libStack; try { localStorage.setItem("vs_lib_stack", libStack ? "1" : "0"); } catch (e) { } renderLib(); };
-    $("q").oninput = e => { libQuery = e.target.value; if ($("q_clr")) $("q_clr").hidden = !libQuery; renderLib(); };
-    if ($("q_clr")) $("q_clr").onclick = () => { libQuery = ""; $("q").value = ""; $("q_clr").hidden = true; renderLib(); $("q").focus(); };
+    $("q").oninput = e => setQuery(e.target.value);
+    if ($("q_clr")) $("q_clr").onclick = () => { setQuery(""); $("q").focus(); };
     document.addEventListener("keydown", e => {
       if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
       if ([...document.querySelectorAll(".modal")].some(m => !m.hidden)) return;
       if (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       e.preventDefault();
-      const target = tab === "images" && $("img_q") ? $("img_q") : tab === "media" && $("ml_q") ? $("ml_q") : $("q");
+      const target = tab === "images" && $("img_q") ? $("img_q") : tab === "media" && $("ml_q") ? $("ml_q") : tab === "editor" ? $("side_q") : $("q");
       if (target) { target.focus(); target.select(); }
     });
     $("lib").addEventListener("scroll", hidePv); $("lib").addEventListener("click", hidePv);
@@ -422,8 +481,11 @@ const App = (() => {
     document.querySelectorAll(".modal").forEach(m => m.addEventListener("mousedown", e => { if (e.target === m) m.hidden = true; }));
     if ($("m_keys_pin")) $("m_keys_pin").onclick = () => setKeysPinned(!keysPinned);
     if ($("m_cmp")) new MutationObserver(() => refreshPinnedKeys()).observe($("m_cmp"), { attributes: true, attributeFilter: ["hidden"] });
-    await Create.init(); await Images.init(); if (typeof AudioLib !== "undefined") AudioLib.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init();
-    pollStatus(); loadLib(); setTab("create"); refreshPinnedKeys();
+    await Create.init(); await Images.init(); if (typeof AudioLib !== "undefined") AudioLib.init(); MusicImport.init(); if (typeof VideoUp !== "undefined") VideoUp.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init(); if (typeof Editor !== "undefined") try { Editor.init(); } catch (e) { console.error("editor init", e); }
+    pollStatus(); setTab("create"); refreshPinnedKeys();
+    // tabs become clickable only now: a click during start-up would activate a half-initialised tab and be overridden
+    document.querySelectorAll(".navi").forEach(b => b.onclick = () => setTab(b.dataset.tab));
+    loadLib().then(() => { if (typeof Editor !== "undefined") Editor.preload(); });
     window.addEventListener("resize", () => (tab === "tester" ? Tester.redraw() : Create.redraw()));
   }
 
@@ -450,6 +512,46 @@ const App = (() => {
     });
   }
 
+  /** one-line text question in the app's own dialog -> the trimmed-as-typed string, or null when cancelled */
+  function ask(question, value, okText) {
+    return new Promise(resolve => {
+      const m = $("m_prompt"), input = $("m_prompt_in"), form = $("m_prompt_form"), no = $("m_prompt_no"), back = document.activeElement;
+      if (!m.hidden) return resolve(null);
+      $("m_prompt_title").textContent = question;
+      $("m_prompt_yes").textContent = okText || t("common.ok");
+      input.value = value == null ? "" : value;
+      m.hidden = false;
+      const done = val => {
+        if (!form.onsubmit) return;
+        form.onsubmit = null; no.onclick = null; mo.disconnect(); document.removeEventListener("keydown", onKey, true);
+        m.hidden = true;
+        if (back && back.focus && back.isConnected) back.focus({ preventScroll: true });
+        resolve(val);
+      };
+      const onKey = e => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(null); } };
+      const mo = new MutationObserver(() => { if (m.hidden) done(null); });
+      mo.observe(m, { attributes: true, attributeFilter: ["hidden"] });
+      document.addEventListener("keydown", onKey, true);
+      form.onsubmit = e => { e.preventDefault(); done(input.value); };
+      no.onclick = () => done(null);
+      input.focus(); input.select();
+    });
+  }
+
+  function setQuery(q) {
+    libQuery = q;
+    for (const id of ["q", "side_q"]) if ($(id).value !== q) $(id).value = q;
+    if ($("q_clr")) $("q_clr").hidden = !q;
+    renderLib();
+  }
+  /** images / audio changed: the sidebar and the timeline may show them */
+  function libsChanged() {
+    if (typeof EdSide === "undefined") return;
+    if (EdSide.editing() && EdSide.type() !== "video") renderLib();
+    if (typeof Editor !== "undefined") Editor.libChanged();
+  }
+
   return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, MODE, css, setTab, reloadLib: loadLib,
-    sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog };
+    renderLib, setQuery, query: () => libQuery, libsChanged, hidePreview: hidePv, filtersActive: () => libFilter !== "all" || libOrient !== "all" || libRate !== "all",
+    sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog, ask };
 })();

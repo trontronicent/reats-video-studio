@@ -41,7 +41,7 @@ const MediaLib = (() => {
     const addBtn = $("ml_cat_add");
     if (addBtn) {
       addBtn.onclick = async () => {
-        const name = (prompt(t("img.cat_new_prompt")) || "").trim();
+        const name = ((await App.ask(t("img.cat_new_prompt"))) || "").trim();
         if (!name) return;
         try {
           await post("/api/images/categories/create", { name });
@@ -86,7 +86,9 @@ const MediaLib = (() => {
       for (const v of vidLib()) {
         if (catFilter !== "all" && (v.category || "") !== catFilter) continue;
         if (srcFilter === "fav" && v.rating !== 1) continue;
-        if (srcFilter !== "all" && srcFilter !== "fav" && srcFilter !== "generated") continue;
+        if (srcFilter === "generated" && (v.mode === "upload" || v.mode === "edit")) continue;
+        if (srcFilter === "upload" && v.mode !== "upload") continue;
+        if (srcFilter !== "all" && srcFilter !== "fav" && srcFilter !== "generated" && srcFilter !== "upload") continue;
         if (tagFilter && !(v.tags || []).includes(tagFilter)) continue;
         if (q) {
           const hay = [v.title, (v.params && v.params.prompt) || "", v.final_prompt || "", MODE[v.mode] || "", ...(v.tags || [])].join(" ").toLowerCase();
@@ -148,6 +150,7 @@ const MediaLib = (() => {
     }
 
     const catMap = new Map(cats().map(c => [c.id, c]));
+    const cardMenuBtns = `<span class="grow"></span><button class="btn sm ml_send" title="${esc(t("send.editor_tip"))}">✂</button><button class="btn sm ghost ml_more" title="${esc(t("act.menu"))}">⋯</button>`;
     gal.innerHTML = `<div class="imggrid">${list.map(({ kind, item: it }) => {
       const key = `${KEY[kind]}:${it.id}`;
       const sel = bulkKeys.has(key);
@@ -169,12 +172,13 @@ const MediaLib = (() => {
           </div>
           <div class="imgmeta">
             <div class="imgp" title="${esc(it.title || "")}">${esc(it.title || t("lib.untitled"))}</div>
-            <div class="kv">${catDot}${it.w}×${it.h} · ${it.fps} fps · #${esc(it.seed)}</div>
+            <div class="kv">${catDot}${it.w}×${it.h} · ${it.fps} fps${it.seed !== "" && it.mode !== "upload" && it.mode !== "edit" ? " · #" + esc(it.seed) : ""}</div>
             ${tagsHtml}
             <div class="imgacts">
               <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("detail.keep"))}">${fav ? "★" : "☆"}</button>
-              <button class="btn sm${inCmp ? " rk on" : ""} ml_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓" : "+"} Cmp</button>
+              <button class="btn sm${inCmp ? " rk on" : ""} ml_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓" : "+"} ${esc(t("ml.cmp_short"))}</button>
               <button class="btn sm ml_open" title="${esc(t("ml.open_studio"))}">${esc(t("ml.studio_short"))}</button>
+              ${cardMenuBtns}
             </div>
           </div>
         </div>`;
@@ -195,6 +199,7 @@ const MediaLib = (() => {
             <div class="imgacts">
               <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("img.fav_tip"))}">${fav ? "★" : "☆"}</button>
               <button class="btn sm ml_play${on ? " on" : ""}" data-id="${esc(it.id)}" title="${esc(t(on ? "aud.pause" : "aud.play"))}">${on ? "⏸" : "▶"}</button>
+              ${cardMenuBtns}
             </div>
           </div>
         </div>`;
@@ -213,6 +218,7 @@ const MediaLib = (() => {
           <div class="imgacts">
             <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("img.fav_tip"))}">${fav ? "★" : "☆"}</button>
             <button class="btn sm ml_start">${esc(t("img.to_start"))}</button>
+            ${cardMenuBtns}
           </div>
         </div>
       </div>`;
@@ -232,6 +238,11 @@ const MediaLib = (() => {
         else if (kind === "audio") AudioLib.openDetail(id);
         else Images.openDetail(id);
       };
+
+      const asset = { type: kind, id };
+      Menu.bind(card, () => (bulkMode ? null : Actions.forAsset(asset)));
+      card.querySelector(".ml_send").onclick = e => { e.stopPropagation(); Actions.sendAt(e.currentTarget, asset); };
+      card.querySelector(".ml_more").onclick = e => { e.stopPropagation(); Actions.openAt(e.currentTarget, asset); };
 
       const favBtn = card.querySelector(".ml_fav");
       if (favBtn) favBtn.onclick = async e => {
@@ -311,7 +322,7 @@ const MediaLib = (() => {
         </div>
         <dl class="props" style="margin-top:4px">
           <dt>${esc(t("detail.resolution"))}</dt><dd>${it.w}×${it.h} · ${it.fps} fps · ${fmt(it.sec, 2)} s</dd>
-          <dt>${esc(t("detail.model"))}</dt><dd>${esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : (p.checkpoint || MODE[it.mode]))} · #${esc(it.seed)}</dd>
+          <dt>${esc(t("detail.model"))}</dt><dd>${it.mode === "upload" ? esc(t("vu.src_file", { name: (it.upload && it.upload.orig_name) || it.file })) : it.mode === "edit" ? esc(MODE.edit) : esc(it.mode === "upscale" ? (p.seedvr2_model || "SeedVR2") : (p.checkpoint || MODE[it.mode])) + " · #" + esc(it.seed)}</dd>
           ${p.prompt ? `<dt>${esc(t("detail.prompt"))}</dt><dd>${esc(p.prompt)}</dd>` : ""}
         </dl>
       </div>
@@ -341,7 +352,7 @@ const MediaLib = (() => {
       if (b.isConnected) b.disabled = false;
     };
     $("vmd_del").onclick = async () => {
-      if (!confirm(t("detail.confirm_remove"))) return;
+      if (!(await App.confirm(t("detail.confirm_remove"), t("detail.remove"), t("detail.remove")))) return;
       await App.removeMany([it.id]);
       m.hidden = true;
     };
@@ -359,7 +370,13 @@ const MediaLib = (() => {
     $("ml_q").oninput = e => { query = e.target.value; renderGallery(); };
     $("ml_upload_btn").onclick = () => $("ml_upload_file").click();
     $("ml_upload_file").onchange = e => { uploadMixed(e.target.files); e.target.value = ""; };
-    $("ml_aud_import").onclick = async () => { const b = $("ml_aud_import"); b.disabled = true; await AudioLib.importDrafts(); b.disabled = false; };
+    $("ml_import").onclick = () => {
+      const b = $("ml_import"), plain = s => s.replace(/^[^\p{L}\p{N}]+/u, "");      // the menu has its own icons
+      Menu.at(b, [
+        { label: plain(t("mu.btn")), title: t("mu.btn_tip"), icon: "♫", run: () => MusicImport.open() },
+        { label: plain(t("aud.import_btn")), title: t("aud.import_tip"), icon: "⤓", run: async () => { b.disabled = true; await AudioLib.importDrafts(); b.disabled = false; } },
+      ]);
+    };
     const center = $("ml_center");
     center.ondragover = e => { e.preventDefault(); center.classList.add("dragover"); };
     center.ondragleave = e => { if (!center.contains(e.relatedTarget)) center.classList.remove("dragover"); };
@@ -417,7 +434,7 @@ const MediaLib = (() => {
     };
 
     $("ml_bulk_del").onclick = async () => {
-      if (!bulkKeys.size || !confirm(t("img.confirm_bulk_delete", { n: bulkKeys.size }))) return;
+      if (!bulkKeys.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkKeys.size }), t("detail.remove"), t("detail.remove")))) return;
       const { vids, imgs, auds } = splitKeys();
       if (vids.length) await post("/api/library/bulk", { action: "delete", ids: vids });
       if (imgs.length) await post("/api/images/bulk", { action: "delete", ids: imgs });
@@ -446,7 +463,9 @@ const MediaLib = (() => {
     const arr = Array.from(files || []);
     const imgs = arr.filter(f => /^image\//i.test(f.type));
     const auds = arr.filter(f => !imgs.includes(f) && typeof AudioLib !== "undefined" && AudioLib.isAudioFile(f));
-    arr.filter(f => !imgs.includes(f) && !auds.includes(f)).forEach(f => toast(t("ml.upload_unsupported", { name: f.name }), true));
+    const vids = arr.filter(f => !imgs.includes(f) && !auds.includes(f) && typeof VideoUp !== "undefined" && VideoUp.isVideoFile(f));
+    arr.filter(f => !imgs.includes(f) && !auds.includes(f) && !vids.includes(f)).forEach(f => toast(t("ml.upload_unsupported", { name: f.name }), true));
+    if (vids.length) VideoUp.upload(vids);
     if (imgs.length && typeof Images !== "undefined") await Images.uploadFiles(imgs);
     if (auds.length) await AudioLib.uploadFiles(auds, catFilter !== "all" ? catFilter : "");
   }

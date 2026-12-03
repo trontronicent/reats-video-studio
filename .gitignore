@@ -8,3 +8,6 @@ library.json
 image_library.json
 audio_lib/
 audio_library.json
+editor_projects/
+editor_cache/
+screenshots/

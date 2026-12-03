@@ -258,7 +258,7 @@ def detect(y, sr=SR, max_seconds=8.0, fps=24, top_n=12):
             "score": round(100 * c["score"], 1), "similarity": round(c["sim"], 3), "rms_drift_db": round(c["rdrift"], 2),
             "has_vocals": c["has_vocals"], "clean_cut": c["clean"],
         })
-    return {"bpm": round(bpm, 2), "duration": round(dur, 3), "beats": int(len(beat_times)), "loops": loops,
+    return {"bpm": round(bpm, 2), "duration": round(dur, 3), "beats": int(len(beat_times)), "offset": round(t0, 4), "loops": loops,
             "lengths": [{"bars": b, "frames": f, "seconds": round(L, 3)} for b, _, f, L in lengths]}
 
 

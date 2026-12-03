@@ -11,9 +11,15 @@ import audio_library
 import common as C
 import create
 import drafts
+import editor
+import editor_export
+import editor_proxy
+import editor_titles
+import video_import
 import image_gen
 import img_library
 import loop_detector
+import music_import
 import tester
 
 UI_PORT = 8190
@@ -198,7 +204,7 @@ class H(BaseHTTPRequestHandler):
             raise C.Msg("err.bad_json", "Request body must be a JSON object")
         return obj
 
-    def _recv_to_file(self, dest, limit):
+    def _recv_to_file(self, dest, limit, too_big=("err.audio_lib_size", "Audio file is larger than {mb} MB")):
         """Stream a raw request body (Content-Length required) to `dest` in 1 MB chunks. Returns bytes written."""
         try:
             n = int(self.headers.get("Content-Length") or -1)
@@ -209,7 +215,7 @@ class H(BaseHTTPRequestHandler):
             raise C.Msg("err.upload_length", "Upload needs a Content-Length header")
         if n > limit:
             self.close_connection = True
-            raise C.Msg("err.audio_lib_size", "Audio file is larger than {mb} MB", mb=limit // 2 ** 20)
+            raise C.Msg(too_big[0], too_big[1], mb=limit // 2 ** 20)
         left = n
         try:
             with open(dest, "wb") as fh:
@@ -250,6 +256,35 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, image_gen.options())
             elif p == "/api/images/state":
                 self.send(200, image_gen.state())
+            elif p == "/api/editor/projects":
+                self.send(200, {"items": editor.list_projects()})
+            elif p == "/api/editor/project":
+                self.send(200, editor.get((urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id") or [""])[0]))
+            elif p == "/api/video/import/state":
+                self.send(200, video_import.state())
+            elif p == "/api/editor/export/state":
+                self.send(200, editor_export.state())
+            elif p == "/api/editor/export/preview":
+                f = editor_export.preview_file((urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("id") or [""])[0])
+                self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p == "/api/music/list":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                g = lambda k, d="": (q.get(k) or [d])[0]
+                self.send(200, music_import.listing(g("source", "all"), g("q"), editor._int(g("offset"), 0, 10 ** 6, 0), editor._int(g("limit"), 1, 100, 40), g("force") == "1"))
+            elif p == "/api/music/file":
+                f = music_import.file_path((urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("key") or [""])[0])
+                self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p == "/api/editor/proxy/info":
+                self.send(200, editor_proxy.info())
+            elif p == "/api/editor/proxy/file":
+                f = editor_proxy.file_path((urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("name") or [""])[0])
+                self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p == "/api/editor/title.png":
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                g = lambda k, d="": (q.get(k) or [d])[0]
+                w, h = editor._int(g("w"), 64, 3840, 1280), editor._int(g("h"), 64, 3840, 704)
+                png = editor_titles.png_bytes({"text": g("text"), "size": g("size", "12"), "color": g("color"), "pos": g("pos"), "box": g("box") == "1"}, w, h)
+                self.send(200, png, "image/png", {})
             elif p == "/api/audio_lib/library":
                 self.send(200, audio_library.list_all())
             elif p == "/api/audio/peaks":
@@ -331,6 +366,16 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         p = urllib.parse.urlparse(self.path).path
         try:
+            if p == "/api/video/upload":             # raw body streamed to disk, then imported by a background job
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                tmp = video_import.tmp_path()
+                try:
+                    self._recv_to_file(tmp, video_import.MAX_UPLOAD, ("err.vu_size", "Video file is larger than {mb} MB"))
+                except BaseException:
+                    video_import._rm(tmp)
+                    raise
+                self.send(200, {"job": video_import.submit(tmp, (q.get("name") or ["video"])[0])})
+                return
             if p == "/api/audio_lib/upload":         # raw body (no JSON / base64), streamed to disk
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 tmp = audio_library.upload_tmp_path()
@@ -340,6 +385,34 @@ class H(BaseHTTPRequestHandler):
             b = self.body()
             if p == "/api/advisor":
                 self.send(200, advisor.recommend(b.get("aspect", "16:9"), int(b.get("fps", 24)), current=b.get("current")))
+            elif p == "/api/editor/project/create":
+                self.send(200, editor.create(b.get("name", ""), b.get("settings")))
+            elif p == "/api/editor/project/save":
+                self.send(200, editor.save(b.get("project"), b.get("base_rev"), bool(b.get("force"))))
+            elif p == "/api/editor/project/rename":
+                self.send(200, editor.rename(b["id"], b.get("name")))
+            elif p == "/api/editor/project/duplicate":
+                self.send(200, editor.duplicate(b["id"], b.get("name")))
+            elif p == "/api/editor/project/delete":
+                editor.delete(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/editor/export":
+                self.send(200, editor_export.submit(b["id"], b.get("opts")))
+            elif p == "/api/video/import/cancel":
+                video_import.cancel(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/video/import/clear":
+                video_import.clear_done()
+                self.send(200, {"ok": True})
+            elif p == "/api/music/import":
+                self.send(200, music_import.import_items(b.get("keys")))
+            elif p == "/api/editor/proxy":
+                self.send(200, {"states": editor_proxy.ensure(b.get("ids"), b.get("h"), bool(b.get("retry")))})
+            elif p == "/api/editor/proxy/clear":
+                self.send(200, editor_proxy.clear())
+            elif p == "/api/editor/export/cancel":
+                editor_export.cancel(b["id"])
+                self.send(200, {"ok": True})
             elif p == "/api/audio_lib/update":
                 self.send(200, {"item": audio_library.update_item(b["id"], name=b.get("name"), category=b.get("category"), tags=b.get("tags"), rating=b.get("rating"), bpm=b.get("bpm"))})
             elif p == "/api/audio_lib/bulk":
@@ -527,5 +600,8 @@ if __name__ == "__main__":
     threading.Thread(target=create.worker, daemon=True).start()
     threading.Thread(target=image_gen.worker, daemon=True).start()
     threading.Thread(target=create.idle_watch, daemon=True).start()
+    threading.Thread(target=editor_export.worker, daemon=True).start()
+    threading.Thread(target=editor_proxy.worker, daemon=True).start()
+    threading.Thread(target=video_import.worker, daemon=True).start()
     print("Reat's Video Studio: http://127.0.0.1:%d" % UI_PORT, flush=True)
     srv.serve_forever()

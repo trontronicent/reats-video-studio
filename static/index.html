@@ -30,17 +30,30 @@
     <button class="navi on" data-tab="create"><span>✦</span><b data-i18n="nav.create"></b></button>
     <button class="navi" data-tab="images"><span>◈</span><b data-i18n="nav.images"></b></button>
     <button class="navi" data-tab="media"><span>▤</span><b data-i18n="nav.media"></b></button>
+    <button class="navi" data-tab="editor"><span>✂</span><b data-i18n="nav.editor"></b></button>
     <button class="navi" data-tab="tester"><span>◔</span><b data-i18n="nav.tester"></b></button>
   </div>
-  <div class="libhead"><span class="lbl" data-i18n="lib.title"></span><span class="libhr"><small id="libcount">0</small><button class="icon sm" id="libstack" data-i18n-title="lib.stack_toggle">⧉</button></span></div>
-  <div class="chips" id="libchips">
-    <span class="chip on" data-f="all" data-i18n="lib.f_all"></span><span class="chip" data-f="t2v" data-i18n="lib.f_t2v"></span><span class="chip" data-f="i2v" data-i18n="lib.f_i2v"></span><span class="chip" data-f="flf" data-i18n="lib.f_flf"></span><span class="chip" data-f="cont" data-i18n="lib.f_cont"></span><span class="chip" data-f="a2v" data-i18n="lib.f_a2v"></span>
+  <div class="libhead"><span class="lbl" data-i18n="lib.title"></span><span class="libhr"><small id="libcount">0</small>
+    <button class="icon sm" id="side_up" hidden data-i18n-title="ed.upload_tip">⤒</button>
+    <button class="icon sm" id="libfilter" data-i18n-title="lib.filter_toggle">⚲</button>
+    <button class="icon sm" id="libstack" data-i18n-title="lib.stack_toggle">⧉</button></span></div>
+  <div class="side-ed" id="side_ed" hidden>
+    <div class="chips" id="side_types">
+      <span class="chip on" data-t="video" data-i18n="ml.type_videos"></span><span class="chip" data-t="image" data-i18n="ml.type_images"></span><span class="chip" data-t="audio" data-i18n="ml.type_audio"></span><span class="chip" data-t="fx" data-i18n="ed.bin_fx"></span>
+    </div>
+    <div class="side-q"><input id="side_q" type="search" data-i18n-ph="ed.bin_search" autocomplete="off"></div>
+    <input type="file" id="side_file" accept="video/*,audio/*,image/png,image/jpeg,image/webp,.mkv,.mts,.m2ts,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus" multiple hidden>
   </div>
-  <div class="chips" id="libchips2">
-    <span class="chip on" data-o="all" data-i18n="lib.o_all"></span><span class="chip" data-o="landscape" data-i18n="lib.o_landscape"></span><span class="chip" data-o="portrait" data-i18n="lib.o_portrait"></span><span class="chip" data-o="square" data-i18n="lib.o_square"></span>
-  </div>
-  <div class="chips" id="libchips3">
-    <span class="chip on" data-r="all" data-i18n="lib.r_all"></span><span class="chip" data-r="fav" data-i18n="lib.r_fav"></span><span class="chip" data-r="unrated" data-i18n="lib.r_unrated"></span><span class="chip" data-r="nrej" data-i18n="lib.r_nrej"></span><span class="chip" data-r="rej" data-i18n="lib.r_rej"></span>
+  <div id="libfilters">
+    <div class="chips" id="libchips">
+      <span class="chip on" data-f="all" data-i18n="lib.f_all"></span><span class="chip" data-f="t2v" data-i18n="lib.f_t2v"></span><span class="chip" data-f="i2v" data-i18n="lib.f_i2v"></span><span class="chip" data-f="flf" data-i18n="lib.f_flf"></span><span class="chip" data-f="cont" data-i18n="lib.f_cont"></span><span class="chip" data-f="a2v" data-i18n="lib.f_a2v"></span><span class="chip" data-f="upload" data-i18n="lib.f_upload"></span><span class="chip" data-f="edit" data-i18n="lib.f_edit"></span>
+    </div>
+    <div class="chips" id="libchips2">
+      <span class="chip on" data-o="all" data-i18n="lib.o_all"></span><span class="chip" data-o="landscape" data-i18n="lib.o_landscape"></span><span class="chip" data-o="portrait" data-i18n="lib.o_portrait"></span><span class="chip" data-o="square" data-i18n="lib.o_square"></span>
+    </div>
+    <div class="chips" id="libchips3">
+      <span class="chip on" data-r="all" data-i18n="lib.r_all"></span><span class="chip" data-r="fav" data-i18n="lib.r_fav"></span><span class="chip" data-r="unrated" data-i18n="lib.r_unrated"></span><span class="chip" data-r="nrej" data-i18n="lib.r_nrej"></span><span class="chip" data-r="rej" data-i18n="lib.r_rej"></span>
+    </div>
   </div>
   <div class="lib" id="lib"></div>
   <div class="side-foot">made by <b>Reat Kay</b> / <b>rkayswiss</b> with <span class="heart">♥</span></div>
@@ -86,7 +99,7 @@
           <input type="range" id="c_aud_pan" class="aud-pan" min="0" max="1000" value="0" hidden>
           <div class="aud-wave-bar">
             <button type="button" class="btn sm" id="c_aud_play_sel">▶ <span data-i18n="a2v.play_sel"></span></button>
-            <button type="button" class="btn sm" id="c_aud_loop_sel">🔁 <span data-i18n="a2v.loop_sel"></span></button>
+            <button type="button" class="btn sm" id="c_aud_loop_sel"><span data-ic="repeat"></span> <span data-i18n="a2v.loop_sel"></span></button>
             <span class="aud-zoom">
               <button type="button" class="btn sm ghost" id="c_aud_zout" data-i18n-title="a2v.zoom_out">－</button>
               <span id="c_aud_zlvl" class="kv">1×</span>
@@ -98,7 +111,7 @@
         </div>
         <div id="c_aud_loops_wrap" class="aud-loops" hidden>
           <div class="aud-loops-bar">
-            <button type="button" class="btn sm" id="c_aud_detect">🔎 <span data-i18n="a2v.detect_loops"></span></button>
+            <button type="button" class="btn sm" id="c_aud_detect"><span data-ic="search"></span> <span data-i18n="a2v.detect_loops"></span></button>
             <label class="aud-loops-max"><span data-i18n="a2v.loop_max"></span>
               <input type="number" id="c_aud_loop_max" min="1" max="20" step="0.5" value="8"> s</label>
             <label class="aud-loops-max"><span data-i18n="a2v.loop_topn"></span>
@@ -112,7 +125,7 @@
           </div>
           <div id="c_aud_loops" class="aud-loops-list"></div>
         </div>
-        <div class="r3" style="margin-top:8px;align-items:end">
+        <div class="r2" style="margin-top:8px;align-items:end">
           <div>
             <label class="f" data-i18n="a2v.start_time"></label>
             <input type="number" id="c_aud_start" min="0" step="0.001" value="0">
@@ -133,9 +146,9 @@
               <button type="button" class="btn sm ghost" id="c_aud_e_p8" data-i18n-title="a2v.nudge_p8">+8F</button>
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:6px">
-            <button type="button" class="btn sm pri" id="c_aud_set_dur" style="width:100%" data-i18n="a2v.set_dur"></button>
-            <button type="button" class="btn sm" id="c_aud_match" style="width:100%" data-i18n="a2v.match_dur"></button>
+          <div class="aud-btns">
+            <button type="button" class="btn sm pri" id="c_aud_set_dur" data-i18n="a2v.set_dur"></button>
+            <button type="button" class="btn sm" id="c_aud_match" data-i18n="a2v.match_dur"></button>
           </div>
         </div>
         <label class="tg slim" style="margin-top:6px"><input type="checkbox" id="c_aud_match_tg" checked><span class="sw"></span><span class="t" data-i18n="a2v.match_auto"></span></label>
@@ -457,8 +470,8 @@
         <div class="cardtools">
           <input id="ml_q" class="cardsearch" type="search" data-i18n-ph="ml.search_ph">
           <button class="btn sm" id="ml_upload_btn" data-i18n="img.upload_btn"></button>
-          <input type="file" id="ml_upload_file" accept="image/*,audio/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus" multiple hidden>
-          <button class="btn sm ghost" id="ml_aud_import" data-i18n="aud.import_btn" data-i18n-title="aud.import_tip"></button>
+          <input type="file" id="ml_upload_file" accept="image/*,audio/*,video/*,.wav,.mp3,.flac,.ogg,.m4a,.aac,.opus,.mkv,.mts,.m2ts" multiple hidden>
+          <button class="btn sm ghost" id="ml_import" data-i18n="ml.import_menu" data-i18n-title="ml.import_menu_tip"></button>
           <button class="btn sm ghost" id="ml_bulk_toggle" data-i18n="img.select_mode"></button>
         </div>
       </div>
@@ -582,6 +595,76 @@
     <section><h3 data-i18n="t.log"></h3><pre class="log" id="t_log"></pre></section>
   </div>
 </section>
+<!-- ================= EDITOR ================= -->
+<section class="tab editor-tab" id="tab-editor" hidden>
+  <div class="ed-top">
+    <select id="ed_proj" class="ed-projsel" data-i18n-title="ed.project"></select>
+    <button class="btn sm" id="ed_new" data-i18n="ed.new"></button>
+    <button class="icon" id="ed_more" data-i18n-title="ed.project_menu">⋯</button>
+    <small id="ed_saved" class="ed-saved"></small>
+    <span class="grow"></span>
+    <button class="icon" id="ed_undo" data-i18n-title="ed.undo">↶</button>
+    <button class="icon" id="ed_redo" data-i18n-title="ed.redo">↷</button>
+    <button class="icon" id="ed_keys" data-i18n-title="keys.title">⌨</button>
+    <span class="ed-sep"></span>
+    <div id="ed_exp" class="ed-exp"></div>
+    <label class="ed-rangeopt" id="ed_range_opt" hidden data-i18n-title="ed.range_only_tip"><input type="checkbox" id="ed_range_only"><span data-i18n="ed.range_only"></span></label>
+    <select id="ed_crf" class="ed-crf" data-i18n-title="ed.quality">
+      <option value="14" data-i18n="ed.q_high"></option><option value="18" selected data-i18n="ed.q_good"></option><option value="23" data-i18n="ed.q_small"></option>
+    </select>
+    <button class="btn sm pri" id="ed_export" data-i18n="ed.export"></button>
+  </div>
+  <div class="ed-main">
+    <div class="ed-mon">
+      <div class="ed-screen-box" id="ed_screen_box"><canvas id="ed_screen"></canvas></div>
+      <div class="ed-transport">
+        <span class="ed-tc"><b id="ed_tc">00:00:00:00</b><span class="ed-tct"> / <span id="ed_tc_total">00:00:00:00</span></span></span>
+        <span class="grow"></span>
+        <button class="icon" id="ed_home" data-i18n-title="ed.to_start">⏮</button>
+        <button class="icon" id="ed_prev" data-i18n-title="ed.frame_back">◀︎|</button>
+        <button class="btn sm ed-play" id="ed_play" data-i18n-title="ed.play">▶</button>
+        <button class="icon" id="ed_next" data-i18n-title="ed.frame_fwd">|▶︎</button>
+        <button class="icon" id="ed_end" data-i18n-title="ed.to_end">⏭</button>
+        <span class="grow"></span>
+        <button class="icon" id="ed_in" data-i18n-title="ed.set_in">[</button>
+        <button class="icon" id="ed_out" data-i18n-title="ed.set_out">]</button>
+        <button class="icon" id="ed_loop" data-i18n-title="ed.loop"><span data-ic="repeat"></span></button>
+        <button class="icon" id="ed_follow" data-i18n-title="ed.follow"><span data-ic="follow"></span></button>
+        <button class="btn sm ghost" id="ed_range_play">◉ <span data-i18n="ed.preview_short"></span></button>
+        <button class="btn sm ghost" id="ed_proxy"></button>
+        <div class="ed-meter" data-i18n-title="ed.meter"><i><b id="ed_ml"></b></i><i><b id="ed_mr"></b></i></div>
+      </div>
+    </div>
+    <div class="ed-insp" id="ed_insp"></div>
+  </div>
+  <div class="ed-tlbar">
+    <div class="ed-hsplit" id="ed_split_h" data-i18n-title="ed.splitter"></div>
+    <button class="btn sm ghost" id="ed_add_v" data-i18n-title="ed.add_vtrack">＋V</button>
+    <button class="btn sm ghost" id="ed_add_a" data-i18n-title="ed.add_atrack">＋A</button>
+    <span class="ed-sep"></span>
+    <button class="btn sm ghost" id="ed_split" data-i18n-title="ed.split_tip">✂ <span data-i18n="ed.split"></span></button>
+    <button class="btn sm ghost" id="ed_xf" data-i18n-title="ed.xf_add_tip">⧖ <span data-i18n="ed.transition"></span></button>
+    <button class="btn sm ghost" id="ed_title" data-i18n-title="ed.title_tip">T <span data-i18n="ed.title"></span></button>
+    <button class="btn sm ghost" id="ed_marker" data-i18n-title="ed.marker_tip">◆ <span data-i18n="ed.marker"></span></button>
+    <button class="btn sm ghost" id="ed_curves_btn" data-i18n-title="ed.curves_tip">∿ <span data-i18n="ed.curves"></span></button>
+    <span class="ed-sep"></span>
+    <button class="btn sm ghost" id="ed_delete" data-i18n-title="ed.delete_tip"><span data-ic="trash"></span></button>
+    <button class="btn sm ghost" id="ed_ripple" data-i18n-title="ed.ripple_tip">⇤ <span data-i18n="ed.ripple"></span></button>
+    <button class="btn sm ghost" id="ed_link" data-i18n-title="ed.link_tip"><span data-ic="link"></span></button>
+    <span class="ed-sep"></span>
+    <button class="btn sm ghost on" id="ed_snap" data-i18n-title="ed.snap_tip"><span data-ic="magnet"></span> <span data-i18n="ed.snap"></span></button>
+    <button class="btn sm ghost" id="ed_beats" data-i18n-title="ed.beats_tip">♩ <span data-i18n="ed.beats"></span></button>
+    <span class="grow"></span>
+    <button class="icon" id="ed_zout" data-i18n-title="ed.zoom_out">－</button>
+    <button class="icon" id="ed_zfit" data-i18n-title="ed.zoom_fit">⤢</button>
+    <button class="icon" id="ed_zin" data-i18n-title="ed.zoom_in">＋</button>
+  </div>
+  <div class="ed-tl">
+    <div class="ed-heads" id="ed_heads"></div>
+    <div class="ed-lanes"><canvas id="ed_tl"></canvas></div>
+  </div>
+  <div class="ed-cv" id="ed_curves" hidden></div>
+</section>
 </main>
 </div>
 
@@ -677,6 +760,14 @@
   </div>
 </div>
 
+<div class="modal" id="m_ed_preview" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="edp_title"></b><span class="grow"></span><button class="icon" data-close="m_ed_preview">✕</button></div>
+    <div id="edp_box" class="player edp-box"></div>
+    <p class="hint" data-i18n="ed.preview_hint"></p>
+  </div>
+</div>
+
 <div id="keys_pinned" class="keys-pinned" hidden></div>
 
 <div class="modal" id="m_vid_detail" hidden>
@@ -693,6 +784,25 @@
   </div>
 </div>
 
+<div class="modal" id="m_music" hidden>
+  <div class="mbox wide mu-box">
+    <div class="mhead"><b data-i18n="mu.title"></b><span class="grow"></span><button class="icon" data-close="m_music">✕</button></div>
+    <div class="mu-tools"><div class="chips" id="mu_src"></div><input type="search" id="mu_q" data-i18n-ph="mu.search_ph"></div>
+    <div class="mu-list" id="mu_list"></div>
+    <button type="button" class="btn sm ghost mu-more" id="mu_more" hidden></button>
+    <p class="hint" data-i18n="mu.hint"></p>
+    <div class="mfoot"><small id="mu_count"></small><span class="grow"></span><button type="button" class="btn" id="mu_insert" data-i18n="mu.import_insert"></button><button type="button" class="btn pri" id="mu_import" data-i18n="mu.import"></button></div>
+  </div>
+</div>
+
+<div class="modal" id="m_prompt" hidden>
+  <div class="mbox" style="max-width:420px">
+    <div class="mhead"><b id="m_prompt_title"></b><button class="icon" data-close="m_prompt">✕</button></div>
+    <form id="m_prompt_form" autocomplete="off"><input type="text" id="m_prompt_in" maxlength="120">
+      <div class="mfoot"><span class="grow"></span><button type="button" class="btn" id="m_prompt_no" data-i18n="common.cancel"></button><button type="submit" class="btn pri" id="m_prompt_yes"></button></div></form>
+  </div>
+</div>
+
 <div class="modal" id="m_confirm" hidden>
   <div class="mbox" style="max-width:420px">
     <div class="mhead"><b id="m_conf_title"></b><button class="icon" data-close="m_confirm">✕</button></div>
@@ -702,14 +812,28 @@
 </div>
 
 <script src="/static/i18n.js"></script>
+<script src="/static/icons.js"></script>
+<script src="/static/menu.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/fit.js"></script>
 <script src="/static/create.js"></script>
 <script src="/static/images.js"></script>
 <script src="/static/audio_lib.js"></script>
+<script src="/static/music_import.js"></script>
+<script src="/static/uploads.js"></script>
 <script src="/static/media.js"></script>
 <script src="/static/compare.js"></script>
 <script src="/static/tester.js"></script>
+<script src="/static/editor_model.js"></script>
+<script src="/static/editor_player.js"></script>
+<script src="/static/editor_timeline.js"></script>
+<script src="/static/actions.js"></script>
+<script src="/static/editor_bin.js"></script>
+<script src="/static/editor_inspector.js"></script>
+<script src="/static/editor_curves.js"></script>
+<script src="/static/editor_menus.js"></script>
+<script src="/static/editor_proxy.js"></script>
+<script src="/static/editor.js"></script>
 <script src="/static/layout.js"></script>
 <script>Layout.init(); App.boot();</script>
 </body>

@@ -562,8 +562,11 @@ def lib_remove(item_id):
 def lib_remove_many(ids):
     ids = set(ids)
     with LK:
+        gone = [i for i in LIB["items"] if i["id"] in ids]
         LIB["items"] = [i for i in LIB["items"] if i["id"] not in ids]
         _lib_save()
+    import video_import
+    video_import.remove_files(gone)
     for item_id in ids:
         for f in (os.path.join(THUMBS, item_id + ".jpg"), os.path.join(drafts.LIBIMG, item_id + "_start.png"), os.path.join(drafts.LIBIMG, item_id + "_end.png")):
             try:

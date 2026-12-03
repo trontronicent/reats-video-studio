@@ -1,0 +1,278 @@
+// Editor timeline model (static/editor_model.js).  Run:  node --test tests/editor_model.test.cjs
+const test = require("node:test");
+const assert = require("node:assert");
+const M = require("../static/editor_model.js");
+
+const proj = () => ({
+  settings: { fps: 24, w: 320, h: 240 },
+  tracks: [{ id: "v1", kind: "video" }, { id: "a1", kind: "audio" }],
+  clips: [], markers: [],
+});
+const len = a => (a.type === "image" ? Infinity : 100);
+
+test("video with sound becomes a linked pair; audio-only goes to an audio track", () => {
+  const p = proj();
+  const ids = M.addAsset(p, { type: "video", id: "v", len: 48, audio: true }, 0);
+  assert.strictEqual(ids.length, 2);
+  const [v, a] = ids.map(id => M.clipOf(p, id));
+  assert.strictEqual(v.track, "v1"); assert.strictEqual(a.track, "a1");
+  assert.ok(v.link && v.link === a.link);
+  assert.strictEqual(a.asset.type, "video_audio");
+  // second video at the same place opens a new track pair instead of overlapping
+  M.addAsset(p, { type: "video", id: "v", len: 10, audio: true }, 5);
+  assert.strictEqual(p.tracks.length, 4);
+  assert.ok(!M.overlapsAny(p));
+});
+
+test("move keeps links together and refuses overlaps", () => {
+  const p = proj();
+  const [v] = M.addAsset(p, { type: "video", id: "v", len: 24, audio: true }, 0);
+  const [w] = M.addAsset(p, { type: "image", id: "i", len: 24 }, 48);
+  assert.ok(M.move(p, [v], 10));
+  assert.deepStrictEqual(p.clips.filter(c => c.link).map(c => c.start), [10, 10]);
+  assert.ok(!M.move(p, [v], 20));                 // would overlap the image at 48
+  assert.strictEqual(M.clipOf(p, v).start, 10);
+  assert.ok(!M.move(p, [v], -50));                // below 0
+  assert.ok(M.move(p, [w], -10));
+});
+
+test("trim clamps to source length, neighbours and minimum length", () => {
+  const p = proj();
+  const [v] = M.addAsset(p, { type: "video", id: "v", len: 50, audio: true }, 10);
+  assert.strictEqual(M.trim(p, v, "r", 80, len), 50);  // source has 100 frames
+  assert.strictEqual(M.clipOf(p, v).src_out, 100);
+  assert.strictEqual(M.trim(p, v, "l", -30, len), 0);  // src_in is 0 already
+  assert.strictEqual(M.trim(p, v, "l", 500, len), 99); // down to 1 frame
+  const c = M.clipOf(p, v);
+  assert.deepStrictEqual([c.start, c.src_in, c.src_out], [109, 99, 100]);
+  assert.ok(p.clips.every(x => x.src_in === 99));      // linked audio trimmed too
+  const [im] = M.addAsset(p, { type: "image", id: "i", len: 24 }, 200);
+  assert.strictEqual(M.trim(p, im, "l", -50, len), -50); // stills extend freely
+  assert.strictEqual(M.trim(p, im, "l", -500, len), -40); // ...up to the video clip ending at 110
+  assert.strictEqual(M.clipOf(p, im).start, 110);
+});
+
+test("split at the playhead keeps pairs linked separately", () => {
+  const p = proj();
+  M.addAsset(p, { type: "video", id: "v", len: 48, audio: true }, 0);
+  const made = M.split(p, [], 20);
+  assert.strictEqual(made.length, 2);
+  assert.strictEqual(p.clips.length, 4);
+  const right = made.map(id => M.clipOf(p, id));
+  assert.ok(right[0].link === right[1].link);
+  assert.ok(right.every(c => c.start === 20 && c.src_in === 20 && c.src_out === 48));
+  assert.ok(p.clips.filter(c => !made.includes(c.id)).every(c => c.src_out === 20));
+  assert.deepStrictEqual(M.split(p, [], 20), []);   // on an edge: nothing
+});
+
+test("ripple delete closes the gap per track", () => {
+  const p = proj();
+  const [a] = M.addAsset(p, { type: "image", id: "i", len: 10 }, 0);
+  const [b] = M.addAsset(p, { type: "image", id: "i", len: 10 }, 10);
+  assert.ok(M.remove(p, [a], true));
+  assert.strictEqual(M.clipOf(p, b).start, 0);
+  assert.ok(M.remove(p, [b], false));
+  assert.strictEqual(p.clips.length, 0);
+});
+
+test("locked tracks are untouchable", () => {
+  const p = proj();
+  const [v] = M.addAsset(p, { type: "image", id: "i", len: 10 }, 0);
+  p.tracks[0].lock = true;
+  assert.ok(!M.move(p, [v], 5));
+  assert.strictEqual(M.trim(p, v, "r", 5, len), 0);
+  assert.ok(!M.remove(p, [v]));
+  assert.deepStrictEqual(M.split(p, [], 5), []);
+});
+
+test("envelope and pan match the export maths", () => {
+  const c = { src_in: 0, src_out: 48, gain_db: -6.0206, fade_in: 12, fade_out: 12 };
+  assert.strictEqual(M.envAt(c, 0), 0);
+  assert.ok(Math.abs(M.envAt(c, 24) - 0.5) < 1e-4);
+  assert.ok(Math.abs(M.envAt(c, 42) - 0.25) < 1e-4);
+  const [l, r] = M.panGains(0);
+  assert.ok(Math.abs(l - 1) < 1e-9 && Math.abs(r - 1) < 1e-9);
+  assert.ok(Math.abs(M.panGains(-1)[1]) < 1e-9);
+});
+
+test("snap picks the nearest target in tolerance", () => {
+  assert.deepStrictEqual(M.snapTo(46, [0, 50, 44], 4), { f: 44, hit: 44 });
+  assert.deepStrictEqual(M.snapTo(30, [0, 50], 4), { f: 30, hit: null });
+});
+
+test("transition at a linked cut also crossfades the sound; prune follows edits", () => {
+  const p = proj();
+  const [v1] = M.addAsset(p, { type: "video", id: "v", len: 48, audio: true }, 0);
+  const [v2] = M.addAsset(p, { type: "video", id: "v", len: 48, audio: true }, 48);
+  const id = M.addTransition(p, "v1", 48, "wipeleft", 12);
+  assert.ok(id);
+  assert.strictEqual(p.transitions.length, 2);
+  const vx = p.transitions.find(x => x.track === "v1"), ax = p.transitions.find(x => x.track === "a1");
+  assert.deepStrictEqual([vx.type, ax.type, ax.track, vx.link === ax.link], ["wipeleft", "crossfade", "a1", true]);
+  M.setTransition(p, id, { dur: 20 });
+  assert.deepStrictEqual(p.transitions.map(x => x.dur), [20, 20]);
+  // what the track shows in the middle of the transition
+  const w = M.at(p, "v1", 48);
+  assert.strictEqual(w.x.id, id); assert.strictEqual(w.prog, 0.5);
+  // moving the second pair away breaks the cut -> both transitions disappear on prune
+  M.move(p, [v2], 5);
+  assert.ok(M.prune(p));
+  assert.strictEqual(p.transitions.length, 0);
+});
+
+test("split keeps a transition on the right piece; frozen frames are reported", () => {
+  const p = proj();
+  const [a] = M.addAsset(p, { type: "image", id: "i", len: 24 }, 0);
+  M.addAsset(p, { type: "video", id: "v", len: 24 }, 24);   // video from source frame 0: nothing before its in-point
+  const id = M.addTransition(p, "v1", 24, "fade", 10);
+  M.split(p, [a], 10);
+  M.prune(p);
+  const x = M.transOf(p, id);
+  assert.ok(x && x.a !== a && M.clipOf(p, x.a).start === 10);
+  assert.strictEqual(M.frozen(p, x, len), 5);                // B needs 5 frames before src_in 0
+  assert.ok(!M.addTransition(p, "v1", 3, "fade", 10));      // no cut there
+});
+
+test("crossfade envelope equals the export maths", () => {
+  const c = { src_in: 24, src_out: 72, gain_db: 0 };
+  const sp = { pre: 0, post: 12, tin: null, tout: { dur: 24 } };
+  const v = [-1, 0, 36, 48, 59.99, 60].map(k => Math.round(M.envAt(c, k, sp) * 1e4) / 1e4);
+  assert.deepStrictEqual(v, [0, 1, 1, Math.round(Math.cos(Math.PI / 4) * 1e4) / 1e4, 0.0007, 0]);
+});
+
+// the same table is checked in test_editor.py (editor.curve_at / editor_export.curve_np)
+const KEYS = [{ t: 0, v: 0, ease: "linear" }, { t: 10, v: 1, ease: "in" }, { t: 20, v: 0, ease: "inout" },
+  { t: 30, v: 1, ease: "hold" }, { t: 40, v: 0.5, ease: "out" }, { t: 50, v: 0 }];
+const FIXTURE = [[-5, 0], [0, 0], [5, 0.5], [10, 1], [15, 0.75], [20, 0], [22.5, 0.15625], [30, 1], [39, 1], [40, 0.5], [45, 0.125], [60, 0]];
+
+// bezier: same numbers in test_editor.py; 0.802403 is CSS "ease" at 50 %
+const BEZ = [{ t: 0, v: 0, ease: "bezier", cp: [0.25, 0.1, 0.25, 1] }, { t: 100, v: 1, ease: "bezier", cp: [0.34, 1.56, 0.64, 1] }, { t: 200, v: 0 }];
+const BEZ_FIX = [[0, 0], [25, 0.408511], [50, 0.802403], [100, 1], [150, -0.087401], [200, 0]];
+
+test("bezier segments: fixture, range limit, handles survive edits", () => {
+  for (const [t, v] of BEZ_FIX) assert.ok(Math.abs(M.curveAt(BEZ, t, 9) - v) < 2e-6, `t=${t}: ${M.curveAt(BEZ, t, 9)}`);
+  assert.strictEqual(M.curveAt(BEZ, 150, 9, { min: 0, max: 1 }), 0);
+  const c = { src_in: 0, src_out: 200 };
+  M.setKey(c, "video", "x", 0, 0, "in");
+  M.setKey(c, "video", "x", 100, 100, "linear");
+  const before = [...Array(101).keys()].map(t => M.valueAt(c, "video", "x", t));
+  M.setKey(c, "video", "x", 0, 0, "bezier");                                    // switching keeps the shape as handles
+  [...Array(101).keys()].forEach(t => assert.ok(Math.abs(M.valueAt(c, "video", "x", t) - before[t]) < 1e-4, `switch t=${t}`));
+  assert.ok(M.insertKey(c, "video", "x", 37));                                  // splitting keeps it too
+  assert.strictEqual(c.curves.x.length, 3);
+  [...Array(101).keys()].forEach(t => assert.ok(Math.abs(M.valueAt(c, "video", "x", t) - before[t]) < 1e-3, `insert t=${t}`));
+  const cp = c.curves.x[0].cp.slice();
+  assert.ok(M.moveKey(c, "video", "x", 0, 5, 3));
+  assert.deepStrictEqual(c.curves.x[0].cp, cp);
+  assert.ok(!M.moveKey(c, "video", "x", 5, 37, 3), "never onto another key");
+  M.shiftCurves(c, 5);
+  assert.deepStrictEqual(c.curves.x[0].cp, cp);
+  assert.deepStrictEqual(M.clampCp([-1, 99, 2, -99]), [0, 10, 1, -10]);
+  const o = { src_in: 0, src_out: 200 };                                        // a bulge between two nearly equal values
+  M.setKey(o, "video", "x", 0, 0, "bezier", [0.33, 5, 0.67, 5]);
+  M.setKey(o, "video", "x", 100, 40, "linear");
+  const was = [...Array(101).keys()].map(t => M.valueAt(o, "video", "x", t));
+  M.insertKey(o, "video", "x", 30);
+  [...Array(101).keys()].forEach(t => assert.ok(Math.abs(M.valueAt(o, "video", "x", t) - was[t]) < 0.05, `bulge t=${t}`));
+  assert.deepStrictEqual(M.clampCp("x"), M.BEZ_DEF);
+});
+
+test("keyframe curves match the export maths", () => {
+  for (const [t, v] of FIXTURE) assert.ok(Math.abs(M.curveAt(KEYS, t, 9) - v) < 1e-9, `t=${t}`);
+  assert.strictEqual(M.curveAt([], 3, 9), 9);
+  const c = { src_in: 0, src_out: 48, curves: { volume: [{ t: 0, v: 0 }, { t: 24, v: -6.0206 }] } };
+  assert.ok(Math.abs(M.envAt(c, 0) - 1) < 1e-9);
+  assert.ok(Math.abs(M.envAt(c, 24) - 0.5) < 1e-4);
+});
+
+test("keys follow their source moment through trim and split", () => {
+  const p = proj();
+  const [a] = M.addAsset(p, { type: "image", id: "i", len: 40 }, 0);
+  const c = M.clipOf(p, a);
+  M.setKey(c, "video", "opacity", 10, 0.5);
+  M.setKey(c, "video", "opacity", 30, 7);                       // clamped
+  assert.deepStrictEqual(c.curves.opacity.map(k => [k.t, k.v]), [[10, 0.5], [30, 1]]);
+  M.trim(p, a, "l", 4, len);
+  assert.deepStrictEqual(M.clipOf(p, a).curves.opacity.map(k => k.t), [6, 26]);
+  const [b] = M.split(p, [a], 24);
+  assert.deepStrictEqual(M.clipOf(p, b).curves.opacity.map(k => k.t), [-14, 6]);
+  assert.ok(M.removeKey(M.clipOf(p, a), "opacity", 6));
+  assert.deepStrictEqual(M.clipOf(p, a).curves.opacity.map(k => k.t), [26]);
+});
+
+test("placing on a chosen track never silently picks another one", () => {
+  const p = proj();
+  p.tracks.unshift({ id: "v2", kind: "video" });
+  M.addAsset(p, { type: "image", id: "i", len: 24 }, 0, "v1");
+  const spec = { type: "image", id: "j", len: 10 };
+  assert.deepStrictEqual(pick(M.placeAsset(p, spec, { mode: "track", track: "v1", at: 5 })), ["v1", 24]);    // busy at 5 -> end of V1
+  assert.deepStrictEqual(pick(M.placeAsset(p, spec, { mode: "track", track: "v2", at: 5 })), ["v2", 5]);
+  assert.deepStrictEqual(pick(M.placeAsset(p, spec, { mode: "end" })), ["v1", 34]);
+  const n = M.placeAsset(p, spec, { mode: "new", at: 3 });
+  assert.strictEqual(n.start, 3); assert.strictEqual(p.tracks[0].id, n.track);
+  assert.strictEqual(M.placeAsset(p, spec, { mode: "track", track: "a1", at: 0 }), null);                    // wrong kind
+  const au = M.placeAsset(p, { type: "audio", id: "s", len: 12 }, { mode: "end" });
+  assert.deepStrictEqual([au.track, au.start], ["a1", 44]);
+  assert.ok(!M.overlapsAny(p));
+});
+const pick = r => [r.track, r.start];
+
+test("copy, paste and duplicate keep links and transitions apart from the originals", () => {
+  const p = proj();
+  const [a] = M.addAsset(p, { type: "video", id: "v", len: 24, audio: true }, 0);
+  const [b] = M.addAsset(p, { type: "video", id: "v", len: 24, audio: true }, 24);
+  M.addTransition(p, "v1", 24, "fade", 8);
+  const board = M.copy(p, [a, b]);
+  assert.deepStrictEqual([board.len, board.clips.length, board.transitions.length], [48, 4, 2]);
+  const made = M.paste(p, board, 100);
+  assert.strictEqual(made.length, 4);
+  assert.strictEqual(p.transitions.length, 4);
+  assert.strictEqual(p.tracks.length, 2);
+  assert.strictEqual(new Set(p.clips.map(c => c.link)).size, 4);
+  assert.ok(!M.overlapsAny(p));
+  const dup = M.duplicate(p, [made[0]]);                          // right behind: busy -> must not overlap
+  assert.ok(dup.length === 2 && !M.overlapsAny(p));
+  M.paste(p, board, 0);                                           // occupied everywhere -> new tracks
+  assert.ok(p.tracks.length === 4 && !M.overlapsAny(p));
+});
+
+test("close gap, slip, markers, edit points, beats", () => {
+  const p = proj();
+  const [a] = M.addAsset(p, { type: "video", id: "v", len: 20, audio: true }, 0);
+  const [b] = M.addAsset(p, { type: "video", id: "v", len: 20, audio: true }, 50);
+  assert.deepStrictEqual(M.gapAt(p, "v1", 30), { from: 20, len: 30 });
+  assert.strictEqual(M.gapAt(p, "v1", 80), null);
+  assert.ok(M.closeGap(p, "v1", 30));
+  assert.ok(p.clips.filter(c => c.link === M.clipOf(p, b).link).every(c => c.start === 20));
+  assert.strictEqual(M.slip(p, a, -5, len), 0);
+  assert.strictEqual(M.slip(p, a, 500, len), 80);
+  assert.ok(p.clips.filter(c => c.link === M.clipOf(p, a).link).every(c => c.src_in === 80 && c.src_out === 100 && c.start === 0));
+  M.toggleMarker(p, 33); assert.strictEqual(M.editPoint(p, 20, 1), 33); assert.strictEqual(M.editPoint(p, 33, -1), 20);
+  M.toggleMarker(p, 33); assert.strictEqual(p.markers.length, 0);
+  assert.strictEqual(M.editPoint(p, 40, 1), null);
+  const q = proj();
+  M.addAsset(q, { type: "audio", id: "s", len: 48 }, 10);
+  assert.deepStrictEqual(M.beats(q, () => ({ bpm: 120, offset: 0.25 })), [16, 28, 40, 52]);
+  assert.deepStrictEqual(M.beats(q, () => null), []);
+});
+
+test("loop playback: range, wrapping playhead and clipping of what sounds", () => {
+  const p = proj();
+  assert.strictEqual(M.loopRange(p), null);                       // empty timeline
+  M.addAsset(p, { type: "audio", id: "s", len: 48 }, 0);
+  assert.deepStrictEqual(M.loopRange(p), [0, 48]);
+  p.range = [10, 30];
+  assert.deepStrictEqual(M.loopRange(p), [10, 30]);
+  p.range = [10, 12];
+  assert.strictEqual(M.loopRange(p), null);                       // too short
+  // started at 25 inside [10, 30): 5 frames to the end, then passes of 20
+  assert.deepStrictEqual(M.loopPos(0, 25, 10, 30), { f: 25, n: 0 });
+  assert.deepStrictEqual(M.loopPos(4, 25, 10, 30), { f: 29, n: 0 });
+  assert.deepStrictEqual(M.loopPos(5, 25, 10, 30), { f: 10, n: 1 });
+  assert.deepStrictEqual(M.loopPos(26, 25, 10, 30), { f: 11, n: 2 });
+  const c = { start: 8, src_in: 0, src_out: 40 }, sp = { pre: 0, post: 0 };
+  assert.deepStrictEqual(M.segment(c, sp, 10, 30), { k0: 2, k1: 22, at: 0 });     // clipped at both ends
+  assert.deepStrictEqual(M.segment(c, sp, 0, Infinity), { k0: 0, k1: 40, at: 8 });
+  assert.strictEqual(M.segment(c, sp, 48, 60), null);
+  assert.deepStrictEqual(M.segment(c, { pre: 3, post: 3 }, 6, 50), { k0: -2, k1: 42, at: 0 });
+});
