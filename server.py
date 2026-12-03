@@ -22,7 +22,7 @@ import loop_detector
 import music_import
 import tester
 
-UI_PORT = 8190
+UI_PORT = C.CFG.get_int("STUDIO_PORT", 8190)
 STARTING = {"on": False, "error": "", "error_key": "", "error_params": {}}
 
 
@@ -570,7 +570,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/library/bulk":
                 self.send(200, create.lib_bulk(b.get("ids") or [], b.get("action"), b.get("category"), b.get("tags"), b.get("rating")))
             elif p == "/api/server/start":
-                server_start(int(b.get("port", 8189)), b.get("args", ""))
+                server_start(int(b.get("port") or C.CFG.get_int("COMFYUI_PORT", 8189)), b.get("args", ""))
                 self.send(200, {"ok": True})
             elif p == "/api/server/stop":
                 server_stop()

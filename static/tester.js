@@ -119,8 +119,16 @@ const Tester = (() => {
     }
     timer = setTimeout(tick, active && S && S.status === "running" ? 700 : 1500);
   }
+  // saved or factory values follow COMFYUI_PORT / COMFYUI_EXTRA_ARGS from .env
+  async function envDefaults() {
+    try {
+      const d = (await get("/api/options")).defaults;
+      if (+T("port").value === DEF.port) T("port").value = d.port;
+      if (!T("server_args").value) T("server_args").value = d.server_args;
+    } catch (e) { }
+  }
   function init() {
-    load(); chips(); plan();
+    load(); chips(); plan(); envDefaults();
     document.querySelectorAll("#tab-tester input, #tab-tester select, #tab-tester textarea").forEach(el => el.addEventListener("input", () => { cfg(); sched(); if (el.id === "t_resolutions") chips(); }));
     T("bStart").onclick = async () => { try { sel = null; detailSig = ""; await post("/api/tester/start", cfg()); } catch (e) { toast(e.message, true); } };
     T("bStop").onclick = () => post("/api/tester/stop"); T("bClear").onclick = () => post("/api/tester/clear");

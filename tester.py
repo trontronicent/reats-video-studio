@@ -2,6 +2,8 @@
 import csv, datetime, glob, io, json, os, threading, time
 
 import common as C
+import config as CFG
+import modelpaths
 from common import LK, log
 
 T = {
@@ -13,6 +15,12 @@ CK = "ltx-2.3-22b-distilled-fp8.safetensors"
 TE = "gemma_3_12B_it_fp8_scaled.safetensors"
 SIGMAS = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
 NEG = "blurry, low quality, distorted, cartoon, silence, out of sync audio"
+
+
+def text_encoder():
+    """The default Gemma encoder, or another Gemma quantization when only that one is installed."""
+    have = modelpaths.gemma_encoders(C.COMFY, CFG.get_model_search_paths())
+    return TE if TE in have or not have else have[0]
 
 
 # ---------------------------------------------------------------- plan
@@ -77,7 +85,7 @@ def graph(cfg, c, tag):
     L, fps = c["frames"], float(cfg["fps"])
     return {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CK}},
-        "2": {"class_type": "LTXAVTextEncoderLoader", "inputs": {"text_encoder": TE, "ckpt_name": CK, "device": "default"}},
+        "2": {"class_type": "LTXAVTextEncoderLoader", "inputs": {"text_encoder": text_encoder(), "ckpt_name": CK, "device": "default"}},
         "3": {"class_type": "LTXVAudioVAELoader", "inputs": {"ckpt_name": CK}},
         "4": {"class_type": "CLIPTextEncode", "inputs": {"text": cfg["prompt"], "clip": ["2", 0]}},
         "5": {"class_type": "CLIPTextEncode", "inputs": {"text": NEG, "clip": ["2", 0]}},

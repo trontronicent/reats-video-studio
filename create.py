@@ -5,8 +5,10 @@ User-facing texts are translation keys (Msg / label keys); the browser translate
 import importlib.util, json, os, random, re, subprocess, threading, time, uuid
 
 import common as C
+import config as CFG
 import drafts
 import joiner
+import modelpaths
 from common import LK, Msg, log
 
 LIB_FILE = os.path.join(C.HERE, "library.json")
@@ -36,7 +38,8 @@ DEF = {
     "upscale_model": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors", "te_device": "default",
     "lora1": "", "lora1_strength": 1.0, "lora2": "", "lora2_strength": 1.0,
     "container": "auto", "codec": "auto", "crf": 18, "prefix": "studio/ltx",
-    "port": 8189, "server_args": "", "ram_guard": 0.5, "timeout": 3600, "idle_stop_min": 0,
+    "port": C.SRV["port"], "server_args": C.SRV["args"],          # from COMFYUI_PORT / COMFYUI_EXTRA_ARGS in .env
+    "ram_guard": 0.5, "timeout": 3600, "idle_stop_min": 0,
 }
 
 JOBS = []          # newest last, capped
@@ -503,16 +506,23 @@ def _resolve_attention(requested):
 
 
 # ---------------------------------------------------------------- options / library
+def _models(category):
+    return modelpaths.list_models(category, C.COMFY, CFG.get_model_search_paths())
+
+
+def _require_gemma(p):
+    """The prompt optimizer (TextGenerateLTX2Prompt) only works with a Gemma text encoder that is really there."""
+    name = str(p["text_encoder"])
+    if not modelpaths.is_gemma(name) or name not in _models("text_encoders"):
+        raise Msg("err.gemma_missing", "Prompt enhancement needs a Gemma text encoder, but '{name}' is not an available one", name=name[:80])
+
+
 def options():
-    def scan(sub):
-        d = os.path.join(C.COMFY, "models", sub)
-        try:
-            return sorted(f for f in os.listdir(d) if f.lower().endswith((".safetensors", ".ckpt", ".gguf", ".pt")))
-        except OSError:
-            return []
     caps = _attention_caps()
-    return {"checkpoints": scan("checkpoints"), "text_encoders": scan("text_encoders"), "upscale_models": scan("latent_upscale_models"),
-            "loras": scan("loras"), "samplers": SAMPLERS, "max_keyframes": MAX_KEYFRAMES,
+    encoders = _models("text_encoders")
+    return {"checkpoints": _models("checkpoints"), "text_encoders": encoders, "upscale_models": _models("latent_upscale_models"),
+            "gemma_encoders": [n for n in encoders if modelpaths.is_gemma(n)],
+            "loras": _models("loras"), "samplers": SAMPLERS, "max_keyframes": MAX_KEYFRAMES,
             "attention_caps": caps, "default_attention": "sageattn_2" if caps["sageattn_2"] else "sdpa"}
 
 
@@ -697,6 +707,8 @@ def submit(raw):
     base, notes = normalize(raw)
     if C.BUSY["owner"] == "tester":
         raise Msg("err.tester_busy", "The Limit Tester is using ComfyUI right now - stop it first")
+    if base["enhance"]:
+        _require_gemma(base)
     prepare_images(base)
     drafts.snapshot(raw, "submitted")
     ids = []
@@ -718,6 +730,7 @@ def submit_preview(raw):
     base, notes = normalize({**raw, "enhance": True})
     if C.BUSY["owner"] == "tester":
         raise Msg("err.tester_busy", "The Limit Tester is using ComfyUI right now - stop it first")
+    _require_gemma(base)
     base["seed"] = random.randrange(2 ** 32) if base["seed_random"] else base["seed"]
     base["enh_seed_used"] = _enh_seed(base)
     prepare_images(base)

@@ -24,6 +24,7 @@ const Create = (() => {
   let D = {}, O = {}, st = null, mode = "t2v", lenMode = "seconds", selId = null, detailSig = "", pendingSel = null, prevStatus = {}, checkTimer = null, timer = null;
   let imgs = { start: { file: "", w: 0, h: 0, fit: Fit.defaults() }, end: { file: "", w: 0, h: 0, fit: Fit.defaults() } };
   let aud = { file: "", name: "", duration: 0, sample_rate: 0 };
+  let enhWish = false;                   // "improve prompt" was on when it had to be switched off for lack of Gemma
   let kfs = [];                          // extra keyframes: {image, w, h, sec, strength, fit}
   const dims = {};                       // file -> {w,h} cache
 
@@ -48,6 +49,7 @@ const Create = (() => {
   }
   async function setCfg(o) {
     o = migrate(o);
+    if ("enhance" in o) enhWish = false;
     for (const [k, id, kind] of FS) {
       if (!(k in o)) continue; const el = $(id); if (!el) continue;
       if (kind === "b") el.checked = !!o[k];
@@ -613,13 +615,37 @@ const Create = (() => {
     for (const k of IMGS) if (imgs[k].file) fitSummary(k);
     renderKf(); onInput();
   }
+  /* ------------------------------------------------ the prompt optimizer needs a Gemma text encoder */
+  function syncGemma() {
+    const have = O.gemma_encoders || [], ok = have.includes($("c_text_encoder").value);
+    const box = $("c_enhance");
+    if (!ok) { if (box.checked) { enhWish = true; box.checked = false; } }
+    else if (enhWish) { enhWish = false; box.checked = true; }
+    box.disabled = !ok; $("c_enh_wrap").classList.toggle("off", !ok);
+    $("c_gemma_hint").hidden = ok;
+    if (!ok) $("c_gemma_text").textContent = t(have.length ? "gemma.wrong_encoder" : "gemma.missing");
+    const acc = $("c_gemma_acc"); acc.classList.toggle("off", !ok);
+    acc.querySelectorAll("input, button").forEach(el => el.disabled = !ok);
+    $("c_enh_preview").disabled = !ok || !!previewJob;
+  }
+  /** pick the first Gemma encoder when the chosen text encoder does not exist (any more) */
+  function encoderOr(name) {
+    return !(O.text_encoders || []).includes(name) && (O.gemma_encoders || []).length ? O.gemma_encoders[0] : name;
+  }
+  async function recheckGemma() {
+    try { O = (await get("/api/options")).options; } catch (e) { toast(e.message, true); return; }
+    fillSelect("c_text_encoder", O.text_encoders, encoderOr($("c_text_encoder").value));
+    onInput();
+    if (!(O.gemma_encoders || []).includes($("c_text_encoder").value)) toast(t("gemma.still_missing"), true);
+  }
   function syncDerived() {
+    syncGemma();
     const s = parseFloat($("c_seconds").value) || 0; $("c_seconds_r").value = s; $("c_sec_v").textContent = s;
     $("c_strength_start_v").textContent = $("c_strength_start").value; $("c_strength_end_v").textContent = $("c_strength_end").value;
     $("c_pcount").textContent = t("c.chars", { n: $("c_prompt").value.length });
     const w = +$("c_width").value, h = +$("c_height").value; $("c_mp").textContent = fmt(w * h / 1e6, 2) + " MP · " + t("orient." + App.orient(w, h));
     const n = Math.max(1, +$("c_count").value || 1); $("c_go").textContent = n > 1 ? t("c.generate_n", { n }) : t("c.generate");
-    $("c_enh_tools").hidden = !$("c_enhance").checked; $("c_enh_seed").disabled = $("c_enh_seed_follow").checked;
+    $("c_enh_tools").hidden = !$("c_enhance").checked; $("c_enh_seed").disabled = $("c_enh_seed").disabled || $("c_enh_seed_follow").checked;
     $("c_crf").max = $("c_codec").value === "av1" ? 63 : 51; $("c_crf").disabled = $("c_codec").value === "auto";
     for (const k of IMGS) if (imgs[k].file) fitSummary(k);
     if (mode === "cont") refreshCont(false);
@@ -779,10 +805,10 @@ const Create = (() => {
     if (!previewJob || !st) return;
     const j = st.jobs.find(x => x.id === previewJob); if (!j) return;
     if (j.status === "ok") {
-      previewJob = null; $("c_enh_preview").disabled = false; $("c_enh_state").textContent = t("enh.done", { s: fmt(j.wall_s, 0) });
+      previewJob = null; syncGemma(); $("c_enh_state").textContent = t("enh.done", { s: fmt(j.wall_s, 0) });
       $("c_enh_out").value = j.final_prompt || ""; $("c_enh_box").hidden = false; enhWords();
     } else if (j.status === "error" || j.status === "cancelled") {
-      previewJob = null; $("c_enh_preview").disabled = false;
+      previewJob = null; syncGemma();
       $("c_enh_state").textContent = j.status === "cancelled" ? t("job.cancelled") : I18N.msg({ key: j.error_key, params: j.error_params, error: j.error });
     } else $("c_enh_state").textContent = t("enh.running") + " " + t(j.label || "job.starting");
   }
@@ -1518,6 +1544,10 @@ const Create = (() => {
     if (dr && dr.data && Object.keys(dr.data).length) saved = dr.data;
     else { try { saved = JSON.parse(localStorage.getItem(LS) || "{}"); } catch (e) { } }
     const c = { ...D, ...migrate(saved) };
+    // drafts that still hold the factory values follow COMFYUI_PORT / COMFYUI_EXTRA_ARGS from .env
+    if (c.port === 8189) c.port = D.port;
+    if (!c.server_args) c.server_args = D.server_args;
+    c.text_encoder = encoderOr(c.text_encoder);
     fillSelect("c_sampler", O.samplers, c.sampler); fillSelect("c_checkpoint", O.checkpoints, c.checkpoint); fillSelect("c_text_encoder", O.text_encoders, c.text_encoder);
     fillSelect("c_upscale_model", O.upscale_models, c.upscale_model); fillSelect("c_lora1", O.loras, c.lora1, true); fillSelect("c_lora2", O.loras, c.lora2, true);
     if (!O.loras.length) $("c_lorahint").textContent = t("c.no_loras");
@@ -1749,6 +1779,7 @@ const Create = (() => {
     $("c_source").addEventListener("change", async () => { await refreshCont(true); onInput(); });
     $("c_cont_overlap").addEventListener("change", () => refreshCont(false));
     $("c_cont_match").onclick = async () => { await refreshCont(true); onInput(); };
+    $("c_gemma_recheck").onclick = recheckGemma;
     $("c_enh_preview").onclick = enhPreview; $("c_enh_hide").onclick = () => { $("c_enh_box").hidden = true; };
     $("c_enh_out").addEventListener("input", enhWords);
     $("c_enh_use").onclick = () => { $("c_prompt").value = $("c_enh_out").value; $("c_enhance").checked = false; $("c_enh_box").hidden = true; onInput(); toast(t("enh.used")); };

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reat's Video Studio — Installer</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<link rel="stylesheet" href="/installer.css">
+<script>window.__INSTALLER_TOKEN__ = "{{SESSION_TOKEN}}";</script>
+</head>
+<body class="is-loading">
+<!-- Startup Loading Splash (shown until bootstrap + first render are completely ready) -->
+<div class="splash" id="boot_splash" role="status" aria-live="polite">
+  <div class="splash-card">
+    <div class="splash-orb">
+      <div class="splash-ring"></div>
+      <img src="/logo.svg" alt="" class="splash-logo">
+    </div>
+    <div class="splash-brand">
+      <span>Reat's <i>Video</i> Studio</span>
+      <span class="badge-inst" data-i18n="app.badge">INSTALLER</span>
+    </div>
+    <div class="splash-msg" id="splash_msg">Checking system, GPU, Python &amp; ComfyUI…</div>
+    <div class="splash-bar" id="splash_bar"><div class="splash-bar-fill"></div></div>
+    <div class="splash-err" id="splash_err" hidden>
+      <div class="splash-err-title" id="splash_err_title"></div>
+      <div class="splash-err-detail" id="splash_err_detail"></div>
+      <button class="btn pri sm" id="splash_retry" type="button">Retry</button>
+    </div>
+  </div>
+</div>
+
+<header class="top">
+  <div class="logo">
+    <img src="/logo.svg" alt="" class="logo-icon">
+    <span>Reat's <i>Video</i> Studio</span>
+    <span class="badge-inst" data-i18n="app.badge">INSTALLER</span>
+  </div>
+  <div class="ver-pills">
+    <span class="ver-pill"><span data-i18n="app.ver_studio">Studio</span> <b id="v_studio">–</b></span>
+    <span class="ver-pill"><span data-i18n="app.ver_installer">Installer</span> <b id="v_inst">–</b></span>
+  </div>
+  <div class="grow"></div>
+  <button class="top-toggle" id="btn_expert" type="button">⚙ <span data-i18n="app.expert">Expert Mode</span></button>
+  <button class="btn sm ghost" id="btn_privacy" type="button">🛡 <span data-i18n="app.privacy_btn">Privacy & Credits</span></button>
+  <select id="lang_sel" class="langsel" aria-label="Language">
+    <option value="de">Deutsch</option>
+    <option value="en">English</option>
+  </select>
+</header>
+
+<div class="shell">
+  <aside class="side">
+    <div class="lbl">Setup Steps</div>
+    <nav class="steps" id="stepper"></nav>
+    <div class="side-foot">
+      made by <b>Reat Kay</b> / <b>rkayswiss</b> with <span class="heart">♥</span><br>
+      <span id="foot_ver"></span><br>
+      <a href="#" id="foot_credits" data-i18n="app.privacy_btn">Privacy & Credits</a>
+    </div>
+  </aside>
+
+  <div class="stage-wrap">
+    <main class="stage">
+      <div class="stage-inner" id="stage"></div>
+    </main>
+    <footer class="footbar">
+      <button class="btn" id="btn_back" type="button" data-i18n="btn.back">← Back</button>
+      <div id="foot_status" class="hint" style="margin:0"></div>
+      <button class="btn pri" id="btn_next" type="button" data-i18n="btn.next">Next →</button>
+    </footer>
+  </div>
+</div>
+
+<!-- Privacy, Credits & Disclaimer Modal -->
+<div class="modal-bg" id="modal_privacy" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal-h">
+      <b data-i18n="modal.privacy_title">Privacy, Credits & Disclaimer</b>
+      <button class="btn sm" id="modal_close" type="button" data-i18n="btn.close">Close</button>
+    </div>
+    <div class="modal-b" id="modal_privacy_body"></div>
+  </div>
+</div>
+
+<script src="/installer.js"></script>
+</body>
+</html>

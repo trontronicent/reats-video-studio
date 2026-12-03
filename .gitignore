@@ -1,4 +1,4 @@
-﻿__pycache__/
+__pycache__/
 drafts/
 img_library/
 lib_images/
@@ -11,3 +11,11 @@ audio_library.json
 editor_projects/
 editor_cache/
 screenshots/
+.env
+.env.bak.*
+.installer_runtime/
+installer/installer.log
+installer/__pycache__/
+start_video_studio.bat
+venv/
+ComfyUI/

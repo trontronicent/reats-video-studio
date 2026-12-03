@@ -1,0 +1,427 @@
+"""Pure-stdlib local HTTP + SSE server for the Reat's Video Studio Visual Browser Installer.
+
+Binds strictly to 127.0.0.1 with a random per-session token for all mutating endpoints.
+Zero third-party packages required so it runs on a freshly bootstrapped isolated Python.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import mimetypes
+import os
+import queue
+import secrets
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+# Ensure video_studio root is on sys.path
+INSTALLER_DIR = os.path.dirname(os.path.abspath(__file__))
+STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
+if STUDIO_DIR not in sys.path:
+    sys.path.insert(0, STUDIO_DIR)
+
+from installer import actions, envfile, models as M, probes as P  # noqa: E402
+
+STATIC_DIR = os.path.join(INSTALLER_DIR, "static")
+SESSION_TOKEN = secrets.token_urlsafe(24)
+RUNNER = actions.JobRunner()
+MANIFEST = P.load_manifest()
+VERSIONS = P.read_versions()
+NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _browse_folder_windows(title: str = "Select Folder", initial: str = "") -> str:
+    """Open a native Windows folder picker dialog (tkinter first, PowerShell fallback)."""
+    # Try tkinter in a short-lived thread/call (fastest, cleanest native dialog on Windows)
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        chosen = filedialog.askdirectory(
+            title=title or "Select Folder",
+            initialdir=initial if (initial and os.path.isdir(initial)) else None,
+        )
+        root.destroy()
+        return os.path.normpath(chosen) if chosen else ""
+    except Exception:
+        pass
+
+    # Fallback: PowerShell Shell.Application BrowseForFolder
+    ps = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+        f"$d.Description = '{(title or 'Select Folder').replace(chr(39), '')}'; "
+        "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
+    )
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-STA", "-Command", ps],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            creationflags=NOWIN,
+        )
+        out = (r.stdout or "").strip()
+        return os.path.normpath(out) if out else ""
+    except Exception:
+        return ""
+
+
+def _bootstrap_payload() -> dict[str, Any]:
+    env_path = os.path.join(STUDIO_DIR, ".env")
+    existing_env, env_warnings, env_existed = envfile.read_env_file(env_path)
+    env_warnings = list(env_warnings)
+    for key, default_key in (("COMFYUI_PORT", "comfyui_default"), ("STUDIO_PORT", "studio_default")):
+        if existing_env.get(key) and actions.parse_port(existing_env[key], 0) is None:
+            env_warnings.append(f"{key}={existing_env[key][:40]!r} is not a valid port; using {MANIFEST['ports'][default_key]}.")
+            existing_env[key] = str(MANIFEST["ports"][default_key])
+    comfy_port = actions.parse_port(existing_env.get("COMFYUI_PORT"), int(MANIFEST["ports"]["comfyui_default"]))
+
+    # Run independent hardware/tool/venv/ComfyUI probes in parallel to cut startup time
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_gpu = pool.submit(P.probe_gpu_and_cuda, MANIFEST)
+        f_tools = pool.submit(P.probe_tools)
+        f_venvs = pool.submit(P.discover_venvs, existing_env)
+        f_comfys = pool.submit(P.discover_comfyui, existing_env, port=comfy_port)
+        sys_info = P.probe_ram_and_os()
+        cpu = P.probe_cpu()
+        gpu = f_gpu.result()
+        tools = f_tools.result()
+        venvs = f_venvs.result()
+        comfys = f_comfys.result()
+
+    requirements = P.evaluate_requirements(gpu, sys_info, cpu, tools)
+
+    return {
+        "versions": VERSIONS,
+        "studio_dir": STUDIO_DIR,
+        "env_path": env_path,
+        "env_existed": env_existed,
+        "env_warnings": env_warnings,
+        "existing_env": envfile.mask_secrets(existing_env),
+        "has_hf_token": bool(existing_env.get("HF_TOKEN")),
+        "system": sys_info,
+        "cpu": cpu,
+        "gpu": gpu,
+        "tools": tools,
+        "requirements": requirements,
+        "discovered_venvs": venvs,
+        "discovered_comfyui": comfys,
+        "manifest": MANIFEST,
+        "job": RUNNER.snapshot(),
+    }
+
+
+def _tail(path: str, lines: int = 12) -> str:
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return "".join(f.readlines()[-lines:]).strip()[-1500:]
+    except OSError:
+        return ""
+
+
+def _launch_video_studio() -> dict[str, Any]:
+    env_path = os.path.join(STUDIO_DIR, ".env")
+    vals, _, _ = envfile.read_env_file(env_path)
+    py = vals.get("STUDIO_PYTHON") or P._resolve_python_exe(os.path.join(STUDIO_DIR, "venv"))
+    default_port = int(MANIFEST["ports"]["studio_default"])
+    port = actions.parse_port(vals.get("STUDIO_PORT"), default_port) or default_port
+    url = f"http://127.0.0.1:{port}"
+    port_check = P.probe_port(port)
+    if not port_check.get("free"):
+        if port_check.get("service") == "video_studio":
+            return {"ok": True, "already_running": True, "url": url}
+        return {"ok": False, "error": "port_busy", "port": port}
+    if not py or not os.path.isfile(py):
+        return {"ok": False, "error": "python_not_found"}
+    log_path = os.path.join(actions.RUNTIME_DIR, "studio_launch.log")
+    os.makedirs(actions.RUNTIME_DIR, exist_ok=True)
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8:replace", "PYTHONUNBUFFERED": "1"}
+    with open(log_path, "wb") as log:
+        proc = subprocess.Popen(
+            [py, os.path.join(STUDIO_DIR, "server.py")], cwd=STUDIO_DIR, env=env,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    # a studio that cannot start (missing package, broken .env) dies within the first seconds
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return {"ok": False, "error": "studio_crashed", "exit": proc.returncode, "detail": _tail(log_path), "log": log_path}
+        if not P.probe_port(port).get("free"):
+            break
+        time.sleep(0.4)
+    return {"ok": True, "already_running": False, "url": url}
+
+
+class InstallerHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        pass
+
+    def _send_json(self, code: int, data: Any) -> None:
+        raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(raw)
+        except OSError:
+            pass
+
+    def _read_json(self) -> dict[str, Any]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0 or length > 2 * 1024 * 1024:
+            self.close_connection = True        # the body stays unread: do not parse it as the next request
+            return {}
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _check_host(self) -> bool:
+        """Reject DNS-rebinding: a foreign web page may reach 127.0.0.1, but only under its own host name."""
+        port = self.server.server_address[1]
+        if (self.headers.get("Host") or "").strip().lower() in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return True
+        self.close_connection = True
+        self._send_json(403, {"ok": False, "error": "forbidden_host"})
+        return False
+
+    def _check_token(self, query: dict[str, list[str]]) -> bool:
+        hdr = self.headers.get("X-Installer-Token", "")
+        qtok = (query.get("token") or [""])[0]
+        return secrets.compare_digest(hdr, SESSION_TOKEN) or secrets.compare_digest(qtok, SESSION_TOKEN)
+
+    def _serve_static(self, rel_path: str) -> None:
+        if rel_path in ("", "/"):
+            rel_path = "index.html"
+        rel_path = rel_path.lstrip("/")
+        # Allow serving video_studio/static/logo.svg directly so the installer shares the exact studio logo
+        if rel_path == "logo.svg":
+            cand = os.path.join(STUDIO_DIR, "static", "logo.svg")
+        else:
+            cand = os.path.realpath(os.path.join(STATIC_DIR, rel_path))
+            base = os.path.realpath(STATIC_DIR)
+            if not (cand == base or cand.startswith(base + os.sep)):
+                self._send_json(403, {"error": "forbidden"})
+                return
+        if not os.path.isfile(cand):
+            self._send_json(404, {"error": "not_found"})
+            return
+        ctype = mimetypes.guess_type(cand)[0] or "application/octet-stream"
+        if cand.endswith(".svg"):
+            ctype = "image/svg+xml"
+        elif cand.endswith(".js"):
+            ctype = "application/javascript; charset=utf-8"
+        elif cand.endswith(".css"):
+            ctype = "text/css; charset=utf-8"
+        elif cand.endswith(".html"):
+            ctype = "text/html; charset=utf-8"
+        elif cand.endswith(".json"):
+            ctype = "application/json; charset=utf-8"
+
+        with open(cand, "rb") as f:
+            data = f.read()
+        # Inject session token cleanly into index.html (placeholder distinct from JS property name)
+        if rel_path == "index.html":
+            data = data.replace(b"{{SESSION_TOKEN}}", SESSION_TOKEN.encode("utf-8"))
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except OSError:
+            pass
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if not self._check_host():
+            return
+
+        try:
+            if path == "/api/bootstrap":
+                self._send_json(200, _bootstrap_payload())
+                return
+            if path == "/api/probe/system":
+                sys_info = P.probe_ram_and_os()
+                cpu = P.probe_cpu()
+                gpu = P.probe_gpu_and_cuda(MANIFEST)
+                tools = P.probe_tools()
+                self._send_json(200, {
+                    "system": sys_info,
+                    "cpu": cpu,
+                    "gpu": gpu,
+                    "tools": tools,
+                    "requirements": P.evaluate_requirements(gpu, sys_info, cpu, tools),
+                })
+                return
+            if path == "/api/install/state":
+                self._send_json(200, RUNNER.snapshot())
+                return
+            if path == "/api/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                q = RUNNER.subscribe()
+                try:
+                    init = f"event: state\ndata: {json.dumps(RUNNER.snapshot(), ensure_ascii=False)}\n\n"
+                    self.wfile.write(init.encode("utf-8"))
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            msg = q.get(timeout=15)
+                            self.wfile.write(msg.encode("utf-8"))
+                            self.wfile.flush()
+                        except queue.Empty:
+                            self.wfile.write(b": keepalive\n\n")
+                            self.wfile.flush()
+                except OSError:
+                    pass
+                finally:
+                    RUNNER.unsubscribe(q)
+                return
+
+            self._serve_static(path)
+        except Exception as e:
+            RUNNER.log(f"GET {path} error: {e}")
+            self._send_json(500, {"ok": False, **actions.classify_error(e)})
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        body = self._read_json()
+        if not self._check_host():
+            return
+        if not self._check_token(query):
+            self._send_json(403, {"ok": False, "error": "invalid_session_token"})
+            return
+
+        try:
+            if path == "/api/probe/python":
+                self._send_json(200, P.probe_python(body.get("path", ""), MANIFEST))
+                return
+            if path == "/api/probe/comfyui":
+                port = actions.parse_port(body.get("port"), 8189) or 8189
+                self._send_json(200, P.probe_comfyui(str(body.get("path") or ""), port, MANIFEST))
+                return
+            if path == "/api/probe/path":
+                self._send_json(200, P.probe_path(body.get("path", ""), warn_non_ascii=bool(body.get("warn_non_ascii"))))
+                return
+            if path == "/api/probe/port":
+                self._send_json(200, P.probe_port(body.get("port", 8189)))
+                return
+            if path == "/api/probe/models":
+                res = M.scan_models(
+                    body.get("search_paths") or [],
+                    body.get("comfy_dir") or "",
+                    body.get("hf_home") or "",
+                    MANIFEST,
+                )
+                self._send_json(200, res)
+                return
+            if path == "/api/probe/hf_token":
+                self._send_json(200, P.test_hf_token(body.get("token", "")))
+                return
+            if path == "/api/browse_folder":
+                chosen = _browse_folder_windows(body.get("title", "Select Folder"), body.get("initial", ""))
+                self._send_json(200, {"path": chosen})
+                return
+            if path == "/api/cuda/download":
+                self._send_json(200, RUNNER.start_cuda_download(MANIFEST))
+                return
+            if path == "/api/cuda/launch":
+                self._send_json(200, RUNNER.launch_cuda_installer())
+                return
+            if path == "/api/install/validate":
+                existing, _, _ = envfile.read_env_file(os.path.join(STUDIO_DIR, ".env"))
+                res = actions.validate_install_request(body, MANIFEST, has_saved_hf_token=bool(existing.get("HF_TOKEN")))
+                self._send_json(200, res)
+                return
+            if path == "/api/install/start":
+                existing, _, _ = envfile.read_env_file(os.path.join(STUDIO_DIR, ".env"))
+                has_saved = bool(existing.get("HF_TOKEN"))
+                if not body.get("hf_token") and not body.get("clear_hf_token") and has_saved:
+                    body["hf_token"] = existing["HF_TOKEN"]
+                val = actions.validate_install_request(body, MANIFEST, has_saved_hf_token=has_saved)
+                if not val["ok"]:
+                    self._send_json(400, {"ok": False, "validation": val})
+                    return
+                self._send_json(200, RUNNER.start_pipeline(body, MANIFEST))
+                return
+            if path == "/api/install/cancel":
+                self._send_json(200, {"ok": RUNNER.cancel()})
+                return
+            if path == "/api/studio/launch":
+                self._send_json(200, _launch_video_studio())
+                return
+
+            self._send_json(404, {"ok": False, "error": "unknown_endpoint"})
+        except Exception as e:
+            RUNNER.log(f"POST {path} error: {e}")
+            self._send_json(500, {"ok": False, **actions.classify_error(e)})
+
+
+class InstallerHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    daemon_threads = True
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Reat's Video Studio Visual Browser Installer")
+    ap.add_argument("--port", type=int, default=int(MANIFEST["ports"]["installer_default"]))
+    ap.add_argument("--no-browser", action="store_true")
+    args = ap.parse_args()
+
+    port = args.port
+    if not P.probe_port(port).get("free"):
+        port = P.find_free_port(port + 1, port + 60)
+    if not port:
+        print("ERROR: No free local port found for installer.", file=sys.stderr)
+        sys.exit(1)
+
+    srv = InstallerHTTPServer(("127.0.0.1", port), InstallerHandler)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Reat's Video Studio Installer v{VERSIONS['installer_version']} (Studio v{VERSIONS['studio_version']})", flush=True)
+    print(f"Local URL: {url}", flush=True)
+    print("Press Ctrl+C to stop the installer server.", flush=True)
+
+    if not args.no_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\nInstaller stopped.")
+    finally:
+        srv.server_close()
+
+
+if __name__ == "__main__":
+    main()

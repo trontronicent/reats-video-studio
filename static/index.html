@@ -170,7 +170,8 @@
       <div class="sec">
         <div class="lbl"><span data-i18n="c.prompt"></span> <span class="lbl-acts"><small id="c_pcount">0</small><button class="icon xs" id="c_pcopy" data-i18n-title="common.copy">⧉</button><button class="icon xs" id="c_pclr" data-i18n-title="c.prompt_clear">✕</button></span></div>
         <textarea id="c_prompt" rows="6" data-i18n-ph="c.prompt_ph"></textarea>
-        <label class="tg"><input type="checkbox" id="c_enhance"><span class="sw"></span><span class="t"><span data-i18n="c.enhance"></span><small data-i18n="c.enhance_hint"></small></span></label>
+        <label class="tg" id="c_enh_wrap"><input type="checkbox" id="c_enhance"><span class="sw"></span><span class="t"><span data-i18n="c.enhance"></span><small data-i18n="c.enhance_hint"></small></span></label>
+        <div id="c_gemma_hint" hidden><div class="hint warn" id="c_gemma_text"></div><button type="button" class="btn sm ghost" id="c_gemma_recheck" data-i18n="gemma.recheck"></button></div>
         <div id="c_enh_tools" hidden>
           <div class="r2"><button class="btn sm" id="c_enh_preview" data-i18n="enh.preview"></button><span class="hint" id="c_enh_state"></span></div>
           <div id="c_enh_box" hidden>
@@ -277,7 +278,7 @@
         <div class="hint" data-i18n="c.vae_hint"></div>
       </div></details>
 
-      <details class="acc"><summary data-i18n="c.gemma"></summary><div class="in">
+      <details class="acc" id="c_gemma_acc"><summary data-i18n="c.gemma"></summary><div class="in">
         <div class="r3"><div><label class="f" data-i18n="c.enh_max_len"></label><input type="number" id="c_enh_max_len"></div><div><label class="f" data-i18n="c.enh_temp"></label><input type="number" id="c_enh_temp" step="0.05"></div><div><label class="f" data-i18n="c.top_k"></label><input type="number" id="c_enh_top_k"></div></div>
         <div class="r3"><div><label class="f" data-i18n="c.top_p"></label><input type="number" id="c_enh_top_p" step="0.01"></div><div><label class="f" data-i18n="c.min_p"></label><input type="number" id="c_enh_min_p" step="0.01"></div><div><label class="f" data-i18n="c.enh_rep"></label><input type="number" id="c_enh_rep" step="0.01"></div></div>
         <label class="tg"><input type="checkbox" id="c_enh_thinking"><span class="sw"></span><span class="t" data-i18n="c.thinking"></span></label>

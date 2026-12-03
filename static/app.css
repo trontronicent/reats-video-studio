@@ -135,6 +135,8 @@ select{appearance:none;background-image:linear-gradient(45deg,transparent 50%,va
 .tg input{display:none}.tg .sw{width:34px;height:19px;background:var(--line2);border-radius:99px;position:relative;transition:.15s;flex:none}
 .tg .sw:after{content:"";position:absolute;left:2px;top:2px;width:15px;height:15px;border-radius:50%;background:#bdb6a9;transition:.15s}
 .tg input:checked+.sw{background:var(--acc)}.tg input:checked+.sw:after{left:17px;background:var(--acc-ink)}
+.tg.off{cursor:default}.tg.off .sw,.tg.off span.t{opacity:.45}
+.acc.off>summary{opacity:.45}.acc.off .in{opacity:.45}
 .tg span.t{font-size:13px}.tg small{display:block;color:var(--dim);font-size:11px}
 input[type=range]{width:100%;accent-color:var(--acc);margin:4px 0}
 .drop{border:1px dashed var(--line2);border-radius:8px;padding:10px;display:grid;grid-template-columns:72px 1fr;gap:10px;align-items:center;cursor:pointer;background:var(--panel)}

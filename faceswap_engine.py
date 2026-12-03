@@ -47,10 +47,28 @@ def _find_model(env_var: str, candidates: list[str]) -> str:
     return ""
 
 
+def _extra_search_dirs(subdirs: tuple[str, ...]) -> list[str]:
+    raw = os.environ.get("MODEL_SEARCH_PATHS", "").strip()
+    if not raw:
+        return []
+    out = []
+    for base in raw.split(";"):
+        b = base.strip().strip('"').strip("'")
+        if not b or not os.path.isdir(b):
+            continue
+        out.append(b)
+        for sub in subdirs:
+            cand = os.path.join(b, sub)
+            if os.path.isdir(cand):
+                out.append(cand)
+    return out
+
+
 def _find_upscalers() -> dict[str, str]:
     out = {}
     dirs = [
         os.path.join(HERE, "models", "upscalers"),
+        *_extra_search_dirs(("upscale_models", "upscalers", "RealESRGAN", "ESRGAN")),
         r"C:\SD\webui\models\RealESRGAN",
     ]
     for d in dirs:
@@ -67,6 +85,7 @@ def _find_swappers() -> dict[str, str]:
     out = {}
     dirs = [
         os.path.join(HERE, "models", "faceswap"),
+        *_extra_search_dirs(("faceswap", "insightface", "roop", "faceswaplab")),
         r"C:\SD\webui\models\roop",
         r"C:\SD\webui\models\faceswaplab",
     ]
@@ -82,25 +101,32 @@ def _find_swappers() -> dict[str, str]:
 def discover_models() -> dict:
     home = os.path.expanduser("~")
     local_dir = os.path.join(HERE, "models", "faceswap")
+    extra_fs = _extra_search_dirs(("faceswap", "insightface", "buffalo_l", "facerestore_models", "GFPGAN", "Codeformer"))
     swappers = _find_swappers()
     upscalers = _find_upscalers()
     return {
         "det": _find_model("VIDEO_STUDIO_DET_MODEL", [
             os.path.join(local_dir, "buffalo_l", "det_10g.onnx"),
+            *(os.path.join(d, "buffalo_l", "det_10g.onnx") for d in extra_fs),
+            *(os.path.join(d, "det_10g.onnx") for d in extra_fs),
             os.path.join(home, ".insightface", "models", "buffalo_l", "det_10g.onnx"),
         ]),
         "rec": _find_model("VIDEO_STUDIO_REC_MODEL", [
             os.path.join(local_dir, "buffalo_l", "w600k_r50.onnx"),
+            *(os.path.join(d, "buffalo_l", "w600k_r50.onnx") for d in extra_fs),
+            *(os.path.join(d, "w600k_r50.onnx") for d in extra_fs),
             os.path.join(home, ".insightface", "models", "buffalo_l", "w600k_r50.onnx"),
         ]),
         "swapper": _find_model("VIDEO_STUDIO_SWAPPER_MODEL", list(swappers.values())),
         "swappers": swappers,
         "gfpgan": _find_model("VIDEO_STUDIO_GFPGAN_MODEL", [
             os.path.join(local_dir, "GFPGANv1.4.pth"),
+            *(os.path.join(d, "GFPGANv1.4.pth") for d in extra_fs),
             r"C:\SD\webui\models\GFPGAN\GFPGANv1.4.pth",
         ]),
         "codeformer": _find_model("VIDEO_STUDIO_CODEFORMER_MODEL", [
             os.path.join(local_dir, "codeformer-v0.1.0.pth"),
+            *(os.path.join(d, "codeformer-v0.1.0.pth") for d in extra_fs),
             r"C:\SD\webui\models\Codeformer\codeformer-v0.1.0.pth",
         ]),
         "upscalers": upscalers,

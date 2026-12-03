@@ -7,11 +7,13 @@ import asyncio, collections, glob, json, os, shlex, subprocess, threading, time,
 
 import psutil
 
+import config as CFG
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-COMFY = os.path.join(ROOT, "ComfyUI")
-PY = os.path.join(ROOT, "venv", "Scripts", "python.exe")
-OUT = os.path.realpath(os.path.join(COMFY, "output"))
+COMFY = CFG.get_str("COMFYUI_DIR", os.path.join(ROOT, "ComfyUI"))
+PY = CFG.get_str("STUDIO_PYTHON", os.path.join(ROOT, "venv", "Scripts", "python.exe"))
+OUT = os.path.realpath(CFG.get_str("STUDIO_OUTPUT_DIR", os.path.join(COMFY, "output")))
 INP = os.path.realpath(os.path.join(COMFY, "input"))
 RESULTS = os.path.join(HERE, "results")
 STATIC = os.path.join(HERE, "static")
@@ -29,7 +31,7 @@ LOG = collections.deque(maxlen=500)
 ERRORS = collections.deque(maxlen=40)
 SAMPLES = collections.deque(maxlen=1500)   # dict per sample, see sampler()
 MON = {"vram_total": 24.0, "ram_total": 64.0, "gpu_ok": True, "gpu_error": ""}
-SRV = {"proc": None, "port": 8189, "args": "", "startup_s": None, "since": None, "run_tag": "idle", "log_file": ""}
+SRV = {"proc": None, "port": CFG.get_int("COMFYUI_PORT", 8189), "args": CFG.get_str("COMFYUI_EXTRA_ARGS", ""), "startup_s": None, "since": None, "run_tag": "idle", "log_file": ""}
 BUSY = {"owner": None}
 WATCH = {"cur": None, "guard": 0.0}        # job dict receiving peak updates + RAM guard threshold (GiB)
 WS = {"connected": False, "prompt_id": None, "node": None, "value": 0, "max": 0, "done": set(), "error": None,
@@ -57,8 +59,13 @@ def log(msg):
 
 
 def find_bin(name):
-    """Locate ffmpeg/ffprobe even when running under NT AUTHORITY\\SYSTEM without user PATH."""
+    """Locate ffmpeg/ffprobe via .env override, PATH, imageio-ffmpeg, or common Windows paths."""
     import glob, shutil
+    env_key = "FFMPEG_PATH" if name == "ffmpeg" else ("FFPROBE_PATH" if name == "ffprobe" else "")
+    if env_key:
+        cfg_bin = CFG.get_str(env_key, "")
+        if cfg_bin and os.path.isfile(cfg_bin):
+            return cfg_bin
     hit = shutil.which(name)
     if hit:
         return hit
@@ -455,7 +462,13 @@ def start_server(port, args=""):
     stop_server()
     SRV.update(port=int(port), args=args or "")
     free_port(int(port))
-    cmd = [PY, "main.py", "--port", str(int(port))] + shlex.split(args or "")
+    extra = shlex.split(args or "")
+    cmd = [PY, "main.py", "--port", str(int(port))] + extra
+    # a custom STUDIO_OUTPUT_DIR must also be where ComfyUI writes, else finished videos are "not found"
+    if os.path.normcase(OUT) != os.path.normcase(os.path.realpath(os.path.join(COMFY, "output"))) \
+            and not any(a.startswith("--output-directory") for a in extra):
+        os.makedirs(OUT, exist_ok=True)
+        cmd += ["--output-directory", OUT]
     os.makedirs(RESULTS, exist_ok=True)
     log_path = os.path.join(RESULTS, "server_%s.log" % time.strftime("%Y%m%d_%H%M%S"))
     SRV["log_file"] = log_path

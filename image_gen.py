@@ -68,10 +68,13 @@ ACTIVE_PROC = {"proc": None}
 
 
 def _find_flux_python():
-    """Locate the Python interpreter that has diffusers + onnxruntime + scipy (Reat's Music Studio venv)."""
+    """Locate the Python interpreter that has diffusers + onnxruntime + scipy."""
     candidates = [
+        os.environ.get("STUDIO_FLUX_PYTHON", ""),
         os.environ.get("VIDEO_STUDIO_FLUX_PYTHON", ""),
+        os.environ.get("STUDIO_PYTHON", ""),
         r"F:\acestep\ACE-Step-1.5\.venv\Scripts\python.exe",
+        C.PY,
     ]
     for p in candidates:
         if p and os.path.isfile(p):
@@ -85,6 +88,9 @@ def _hf_hub_roots():
         roots.append(os.environ["HF_HUB_CACHE"])
     if os.environ.get("HF_HOME"):
         roots.append(os.path.join(os.environ["HF_HOME"], "hub"))
+    for sp in C.CFG.get_model_search_paths():
+        roots.append(sp)
+        roots.append(os.path.join(sp, "hub"))
     roots.append(os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub"))
     # When launched under NT AUTHORITY\SYSTEM (e.g. via The Gateway), ~ resolves to systemprofile;
     # fall back to the interactive user's HuggingFace cache.
