@@ -19,3 +19,4 @@ installer/__pycache__/
 start_video_studio.bat
 venv/
 ComfyUI/
+poses.json

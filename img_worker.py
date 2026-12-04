@@ -141,6 +141,12 @@ def run_batch(req: dict) -> list[dict]:
             finally:
                 _src_eng.unload_gfpgan()
 
+    pose_ref = req.get("pose_ref") or {}
+    if pose_ref.get("path") and os.path.isfile(pose_ref["path"]):      # skeleton picture, never face swapped
+        ref_imgs.append(_prepare_ref_image(pose_ref["path"]))
+        valid_indices.add(int(pose_ref.get("index") or len(ref_imgs)))
+        prompt = normalize_ref_prompt(raw_prompt, valid_indices)
+
     pipe = None
     results = []
     fs_queue = []

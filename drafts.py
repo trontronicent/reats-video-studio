@@ -289,7 +289,7 @@ def gc(max_age_days=14):
     """Remove uploaded originals that no draft, history entry, named draft or library item references any more."""
     try:
         blob = ""
-        for f in [CUR, os.path.join(C.HERE, "library.json")] + glob.glob(os.path.join(HIST, "*.json")) + glob.glob(os.path.join(NAMED, "*.json")):
+        for f in [CUR, os.path.join(C.HERE, "library.json"), os.path.join(C.HERE, "image_library.json")] + glob.glob(os.path.join(HIST, "*.json")) + glob.glob(os.path.join(NAMED, "*.json")):
             try:
                 with open(f, encoding="utf8") as fh:
                     blob += fh.read()
@@ -300,7 +300,7 @@ def gc(max_age_days=14):
             if os.path.basename(f) not in blob and time.time() - os.path.getmtime(f) > max_age_days * 86400:
                 os.remove(f)
                 n += 1
-        for f in glob.glob(os.path.join(C.INP, "studio_p_*")) + glob.glob(os.path.join(C.INP, "a2v_*")):
+        for f in [x for pat in ("studio_p_*", "a2v_*", "pose_*", "posepic_*", "posetrack_*", "posedet_*", "motion_*") for x in glob.glob(os.path.join(C.INP, pat))]:
             if time.time() - os.path.getmtime(f) > 7 * 86400:
                 os.remove(f)
                 n += 1

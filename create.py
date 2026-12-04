@@ -9,6 +9,7 @@ import config as CFG
 import drafts
 import joiner
 import modelpaths
+import pose
 from common import LK, Msg, log
 
 LIB_FILE = os.path.join(C.HERE, "library.json")
@@ -33,6 +34,7 @@ DEF = {
     "strength_start": 0.7, "strength_end": 0.7, "img_compression": 18, "keyframes": [],
     "audio_file": "", "audio_start": 0.0, "audio_strength": 1.0, "audio_match_dur": True, "audio_bpm": 0.0,
     "source_video": "", "cont_overlap": 25, "strength_cont": 1.0,
+    "pose": dict(pose.CTRL_DEF),
     "tile_size": 768, "overlap": 64, "temporal_size": 4096, "temporal_overlap": 4,
     "checkpoint": "ltx-2.3-22b-distilled-fp8.safetensors", "text_encoder": "gemma_3_12B_it_fp8_scaled.safetensors",
     "upscale_model": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors", "te_device": "default",
@@ -114,7 +116,18 @@ def normalize(raw, need_prompt=True):
     if (p["mode"] == "flf" or (p["mode"] == "a2v" and p["image_end"])) and p["upscale"]:
         p["upscale"] = False
         notes.append(note("note.flf_no_upscale", "2-stage upscale is not supported in First + Last mode - turned off"))
-    q = 64 if p["upscale"] else 32
+    p["pose"] = pose.norm_control(p["pose"])
+    if p["pose"]["on"]:
+        if p["mode"] == "cont":
+            p["pose"]["on"] = False
+            notes.append(note("note.pose_no_cont", "Pose control is not supported when continuing a video - turned off"))
+        elif p["upscale"]:
+            p["upscale"] = False
+            notes.append(note("note.pose_no_upscale", "2-stage upscale is not supported with pose control - turned off"))
+        if p["pose"]["on"] and p["pose"]["source"] == "video":
+            p["pose_src_rel"] = source_info(p["pose"]["video"])["rel"]
+    # the pose IC-LoRA reads its guide at half size, so the latent must have even sides
+    q = 64 if p["upscale"] or p["pose"]["on"] else 32
     w, h = max(q, round(p["width"] / q) * q), max(q, round(p["height"] / q) * q)
     if (w, h) != (p["width"], p["height"]):
         notes.append(note("note.size_rounded", "Size rounded to {w}x{h} (multiple of {q})", w=w, h=h, q=q))
@@ -185,8 +198,53 @@ def prepare_images(p):
     if p["mode"] == "a2v" and p["audio_file"]:
         pr["audio"] = drafts.prepare_audio(p["audio_file"], p["audio_start"], p["frames"] / float(p["fps"]))
     pr["kf"] = [drafts.process(k["image"], k["fit"], W, H) for k in p["keyframes"]]
+    if p["pose"]["on"]:
+        prepare_pose(p, pr)
     p["proc"] = pr
     return p
+
+
+def prepare_pose(p, pr):
+    """Turn the pose settings into the control video ComfyUI loads (and a still of it for the library)."""
+    c, W, H, n, fps = p["pose"], p["width"], p["height"], p["frames"], p["fps"]
+    still = None
+    if c["source"] == "editor":
+        show = (c["hands"], c["face"], c["head"])
+        legs = c["legs"] or not c["anchors"]          # leaving out legs only does something with keyframe anchors
+        if c["tracks"]:
+            pr["pose"] = pose.track_video(c["doc"], W, H, n, fps)
+        elif c["anchors"]:
+            pr["pose_anchors"] = pose.anchor_pictures(c["doc"], W, H, n, fps, *show, legs)
+            pr["pose"] = pr["pose_anchors"][0]["file"]
+        else:
+            pr["pose"] = pose.control_video(c["doc"], W, H, n, fps, *show)
+        still = pose.render(pose.people_at(c["doc"], 0.0), c["doc"]["w"], c["doc"]["h"], W, H, *show, legs)
+    elif c["source"] == "image":
+        path = drafts.img_path(c["image"])
+        pr["pose"] = pose.control_picture_video(path, W, H, n, fps)
+        still = pose.fit_picture(path, W, H)
+    else:
+        m = pose.motion_source(os.path.join(C.OUT, p["pose_src_rel"]), c["video_start"], W, H, n, fps)
+        if m["frames"] < 9:
+            raise Msg("err.pose_video_short", "The source video is shorter than the chosen start time")
+        pr["pose"], pr["pose_crop"], pr["pose_frames"] = m["file"], m["crop"], min(m["frames"], n)
+    if still is not None:
+        pr["pose_still"] = pr["pose"] + ".png"
+        still.save(os.path.join(C.INP, pr["pose_still"]), "PNG")
+
+
+def _pose_lora(c):
+    return pose.LORA_TRACK if c.get("tracks") else pose.LORA
+
+
+def _require_pose_models(p):
+    c = p["pose"]
+    if not c["on"]:
+        return
+    if _pose_lora(c) not in _models("loras"):
+        raise Msg("err.pose_lora_missing", "Pose model missing: models/loras/{m}", m=_pose_lora(c))
+    if c["source"] == "video" and pose.DETECTOR not in _models("checkpoints"):
+        raise Msg("err.pose_detector_missing", "Pose detector missing: models/checkpoints/{m}", m=pose.DETECTOR)
 
 
 def _enh_seed(p):
@@ -222,6 +280,11 @@ def build_graph(p):
     te = add("LTXAVTextEncoderLoader", {"text_encoder": p["text_encoder"], "ckpt_name": p["checkpoint"], "device": p["te_device"]}, "node.text_encoder")
     av = add("LTXVAudioVAELoader", {"ckpt_name": p["checkpoint"]}, "node.audio_vae")
     model, vae = [ck, 0], [ck, 2]
+    iclora = None
+    if (p.get("pose") or {}).get("on") and p["mode"] != "cont":      # directly on the checkpoint: its metadata is read below
+        ic = add("LoraLoaderModelOnly", {"model": model, "lora_name": _pose_lora(p["pose"]), "strength_model": 1.0}, "node.pose_lora")
+        model = [ic, 0]
+        iclora = add("GetICLoRAParameters", {"iclora_model": [ic, 0]}, "node.pose_params")
     for i in (1, 2):
         if p["lora%d" % i]:
             k = add("LoraLoaderModelOnly", {"model": model, "lora_name": p["lora%d" % i], "strength_model": p["lora%d_strength" % i]}, "node.lora%d" % i)
@@ -239,7 +302,9 @@ def build_graph(p):
     if p["mode"] == "flf" or (p["mode"] == "a2v" and pr.get("end")):
         _r, img_end = load_img(pr["end"], w1, h1)
     kf_imgs = [load_img(nm, w1, h1)[1] for nm in pr["kf"]]
-    guided = p["mode"] in ("flf", "cont") or bool(kf_imgs) or (p["mode"] == "a2v" and img_end is not None)
+    pc = p.get("pose") or {}
+    posing = bool(pc.get("on")) and p["mode"] != "cont"
+    guided = p["mode"] in ("flf", "cont") or bool(kf_imgs) or (p["mode"] == "a2v" and img_end is not None) or posing
 
     text, ids = p["prompt"], {}
     if p["enhance"]:
@@ -255,9 +320,12 @@ def build_graph(p):
         k = add("LTXVImgToVideoInplace", {"vae": vae, "image": img_start, "latent": latent, "strength": p["strength_start"], "bypass": False}, "node.set_start")
         latent = [k, 0]
 
-    def guide(img, idx, strength, label):
+    def guide(img, idx, strength, label, params=None):
         nonlocal posr, negr, latent
-        g = add("LTXVAddGuide", {"positive": posr, "negative": negr, "vae": vae, "latent": latent, "image": img, "frame_idx": idx, "strength": strength}, label)
+        inp = {"positive": posr, "negative": negr, "vae": vae, "latent": latent, "image": img, "frame_idx": idx, "strength": strength}
+        if params:
+            inp["iclora_parameters"] = params
+        g = add("LTXVAddGuide", inp, label)
         posr, negr, latent = [g, 0], [g, 1], [g, 2]
 
     if p["mode"] == "flf":
@@ -274,6 +342,23 @@ def build_graph(p):
         ib = add("ImageFromBatch", {"image": [gv, 0], "batch_index": max(0, n_src - p["cont_overlap"]), "length": p["cont_overlap"]}, "node.pick_frames")
         sc = add("ImageScale", {"image": [ib, 0], "upscale_method": "lanczos", "width": w1, "height": h1, "crop": "center"}, "node.scale_image")
         guide([sc, 0], 0, p["strength_cont"], "node.set_overlap")
+    if posing and pr.get("pose_anchors"):            # keyframe anchors: one single-frame pose guide per keyframe
+        for a in pr["pose_anchors"]:
+            li = add("LoadImage", {"image": a["file"]}, "node.load_pose")
+            guide([li, 0], a["idx"], pc["strength"], "node.set_pose", [iclora, 0])
+    elif posing:
+        lv = add("LoadVideo", {"file": pr.get("pose") or "x.mp4"}, "node.load_pose")
+        frames = [add("GetVideoComponents", {"video": [lv, 0]}, "node.video_frames"), 0]
+        if pc["source"] == "video":                  # skeletons of every source frame, then back to the picture area
+            x, y, cw, ch = pr.get("pose_crop") or (0, 0, W, H)
+            sd = add("CheckpointLoaderSimple", {"ckpt_name": pose.DETECTOR}, "node.pose_detector")
+            ex = add("SDPoseKeypointExtractor", {"model": [sd, 0], "vae": [sd, 2], "image": frames, "batch_size": 16}, "node.pose_detect")
+            stick = int(clamp(round(4 * min(W, H) / 512.0), 2, 10))
+            dr = add("SDPoseDrawKeypoints", {"keypoints": [ex, 0], "draw_body": True, "draw_hands": pc["hands"], "draw_face": pc["face"] and pc["head"],
+                                             "draw_feet": False, "stick_width": stick, "face_point_size": max(1, stick // 2),
+                                             "score_threshold": 0.4, "draw_head": pc["head"]}, "node.pose_draw")
+            frames = [add("ImageCrop", {"image": [dr, 0], "width": cw, "height": ch, "x": x, "y": y}, "node.pose_crop"), 0]
+        guide(frames, 0, pc["strength"], "node.set_pose", [iclora, 0])
     la = None
     if p["mode"] == "a2v":
         la = add("LoadAudio", {"audio": pr.get("audio") or "x.wav"}, "node.load_audio")
@@ -520,9 +605,11 @@ def _require_gemma(p):
 def options():
     caps = _attention_caps()
     encoders = _models("text_encoders")
-    return {"checkpoints": _models("checkpoints"), "text_encoders": encoders, "upscale_models": _models("latent_upscale_models"),
+    checkpoints, loras = _models("checkpoints"), _models("loras")
+    return {"pose": {"lora": pose.LORA in loras, "detector": pose.DETECTOR in checkpoints, "lora_file": pose.LORA, "track_lora": pose.LORA_TRACK in loras, "track_file": pose.LORA_TRACK, "detector_file": pose.DETECTOR},
+            "checkpoints": [m for m in checkpoints if m != pose.DETECTOR], "text_encoders": encoders, "upscale_models": _models("latent_upscale_models"),
             "gemma_encoders": [n for n in encoders if modelpaths.is_gemma(n)],
-            "loras": _models("loras"), "samplers": SAMPLERS, "max_keyframes": MAX_KEYFRAMES,
+            "loras": [m for m in loras if m not in (pose.LORA, pose.LORA_TRACK)], "samplers": SAMPLERS, "max_keyframes": MAX_KEYFRAMES,
             "attention_caps": caps, "default_attention": "sageattn_2" if caps["sageattn_2"] else "sdpa"}
 
 
@@ -578,7 +665,8 @@ def lib_remove_many(ids):
     import video_import
     video_import.remove_files(gone)
     for item_id in ids:
-        for f in (os.path.join(THUMBS, item_id + ".jpg"), os.path.join(drafts.LIBIMG, item_id + "_start.png"), os.path.join(drafts.LIBIMG, item_id + "_end.png")):
+        for f in (os.path.join(THUMBS, item_id + ".jpg"), os.path.join(drafts.LIBIMG, item_id + "_start.png"), os.path.join(drafts.LIBIMG, item_id + "_end.png"),
+                  os.path.join(drafts.LIBIMG, item_id + "_pose.png")):
             try:
                 os.remove(f)
             except OSError:
@@ -696,10 +784,10 @@ def _summary(j):
     p = j["params"]
     s = {k: j.get(k) for k in ("id", "kind", "status", "label", "pct", "value", "max", "error", "error_key", "error_params",
                               "hint_key", "hint_params", "detail", "file", "file_mb", "wall_s", "dl_gb", "dl_file",
-                              "vram_peak", "ram_peak", "rss_peak", "swap_peak", "util_avg", "final_prompt", "t_submit", "t0", "t1", "notes", "cancel")}
+                              "vram_peak", "ram_peak", "rss_peak", "swap_peak", "util_avg", "final_prompt", "t_submit", "t0", "t1", "notes", "cancel", "pose")}
     s.update(mode=p["mode"], w=p["width"], h=p["height"], sec=round(p["frames"] / p["fps"], 2), frames=p["frames"], fps=p["fps"], seed=p["seed"],
              prompt=p["prompt"][:140], upscale=p["upscale"], audio=p["audio"], enhance=p["enhance"],
-             up_target_res=p.get("up_target_res"), seedvr2_model=p.get("seedvr2_model"))
+             up_target_res=p.get("up_target_res"), seedvr2_model=p.get("seedvr2_model"), posed=bool((p.get("pose") or {}).get("on")))
     return s
 
 
@@ -709,7 +797,11 @@ def submit(raw):
         raise Msg("err.tester_busy", "The Limit Tester is using ComfyUI right now - stop it first")
     if base["enhance"]:
         _require_gemma(base)
+    _require_pose_models(base)
     prepare_images(base)
+    have = base["proc"].get("pose_frames")
+    if base["pose"]["on"] and have and have < base["frames"]:
+        notes.append(note("note.pose_short", "The motion source covers only {n} of {m} frames - the rest moves freely", n=have, m=base["frames"]))
     drafts.snapshot(raw, "submitted")
     ids = []
     with COND:
@@ -731,6 +823,7 @@ def submit_preview(raw):
     if C.BUSY["owner"] == "tester":
         raise Msg("err.tester_busy", "The Limit Tester is using ComfyUI right now - stop it first")
     _require_gemma(base)
+    base["pose"] = {**base["pose"], "on": False}          # the Gemma step does not need the control video
     base["seed"] = random.randrange(2 ** 32) if base["seed_random"] else base["seed"]
     base["enh_seed_used"] = _enh_seed(base)
     prepare_images(base)
@@ -741,6 +834,70 @@ def submit_preview(raw):
         LAST["activity"] = time.time()
         COND.notify_all()
     return {"id": j["id"], "seed": base["seed"]}
+
+
+def submit_detect(raw):
+    """Read the skeleton(s) of one photo with SDPose (queued like any other ComfyUI job)."""
+    from PIL import Image, ImageOps
+    if C.BUSY["owner"] == "tester":
+        raise Msg("err.tester_busy", "The Limit Tester is using ComfyUI right now - stop it first")
+    if pose.DETECTOR not in _models("checkpoints"):
+        raise Msg("err.pose_detector_missing", "Pose detector missing: models/checkpoints/{m}", m=pose.DETECTOR)
+    name = str(raw.get("file") or "")
+    src = drafts.img_path(name)
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+    w, h = im.size
+    s = min(1.0, 1536.0 / max(w, h))
+    if s < 1.0:
+        im = im.resize((max(1, round(w * s)), max(1, round(h * s))), Image.LANCZOS)
+    PW, PH, left, top = pose.detection_canvas(*im.size)
+    pad = Image.new("RGB", (PW, PH), (0, 0, 0))
+    pad.paste(im, (left, top))
+    os.makedirs(C.INP, exist_ok=True)
+    inp = "posedet_%s.png" % drafts.hashlib.sha1(("%s|%s" % (name, os.path.getmtime(src))).encode()).hexdigest()[:14]
+    pad.save(os.path.join(C.INP, inp), "PNG")
+    p = {"mode": "pose", "prompt": str(raw.get("name") or name)[:80], "width": w, "height": h, "frames": 1, "fps": 1, "seed": 0,
+         "upscale": False, "audio": False, "enhance": False, "det_input": inp, "det_offset": [left, top], "det_scale": s,
+         "port": int(raw.get("port") or DEF["port"]), "server_args": str(raw.get("server_args") or ""),
+         "ram_guard": DEF["ram_guard"], "timeout": 900, "idle_stop_min": 0}
+    with COND:
+        j = {"id": uuid.uuid4().hex[:10], "kind": "pose", "params": p, "status": "queued", "t_submit": time.time(), "label": "job.waiting", "pct": 0, "notes": []}
+        JOBS.append(j)
+        del JOBS[:-60]
+        LAST["activity"] = time.time()
+        COND.notify_all()
+    return {"id": j["id"]}
+
+
+def build_detect_graph(p):
+    n, lab, cnt = {}, {}, [0]
+
+    def add(cls, inputs, label):
+        cnt[0] += 1
+        k = str(cnt[0])
+        n[k], lab[k] = {"class_type": cls, "inputs": inputs}, label
+        return k
+
+    li = add("LoadImage", {"image": p["det_input"]}, "node.load_image")
+    sd = add("CheckpointLoaderSimple", {"ckpt_name": pose.DETECTOR}, "node.pose_detector")
+    ex = add("SDPoseKeypointExtractor", {"model": [sd, 0], "vae": [sd, 2], "image": [li, 0], "batch_size": 1}, "node.pose_detect")
+    pv = add("PreviewAny", {"source": [ex, 0]}, "node.preview_text")
+    return n, lab, {"pose": pv}
+
+
+def _detect_result(p, text):
+    frames = json.loads(text)
+    left, top = p["det_offset"]
+    people = pose.from_openpose(frames[0], left, top)
+    s = p["det_scale"] or 1.0
+    if s != 1.0:
+        up = lambda q: [q[0] / s, q[1] / s] if q else None
+        people = [{"body": [up(q) for q in x["body"]], "face": [up(q) for q in x["face"]],
+                   **{k: ([up(q) for q in x[k]] if x[k] else None) for k in ("lhand", "rhand")}} for x in people]
+    if not people:
+        raise Msg("err.pose_nobody", "No person was found in this picture")
+    return {"w": p["width"], "h": p["height"], "people": [pose.norm_person(x) for x in people]}
 
 
 def submit_upscale(raw):
@@ -893,7 +1050,8 @@ def run_job(j):
             raise _Cancelled()
         for _attempt in range(2):
             hist = None
-            graph, labels, ids = build_preview_graph(p) if j["kind"] == "preview" else build_upscale_graph(p) if j["kind"] == "upscale" else build_graph(p)
+            builder = {"preview": build_preview_graph, "upscale": build_upscale_graph, "pose": build_detect_graph}.get(j["kind"], build_graph)
+            graph, labels, ids = builder(p)
             pid = C.api("/prompt", {"prompt": graph, "client_id": C.CLIENT_ID}, timeout=30)["prompt_id"]
             C.ws_reset(pid)
             j["label"] = "job.queued_comfy"
@@ -978,6 +1136,8 @@ def run_job(j):
             try:
                 if j["kind"] == "preview":
                     j["final_prompt"] = hist["outputs"].get(ids["text"], {}).get("text", [""])[0]
+                elif j["kind"] == "pose":
+                    j["pose"] = _detect_result(p, hist["outputs"][ids["pose"]]["text"][0])
                 else:
                     o = hist["outputs"][ids["save"]]["images"][0]
                     rel = (o["subfolder"] + "/" + o["filename"]) if o.get("subfolder") else o["filename"]
@@ -995,6 +1155,9 @@ def run_job(j):
                         except Exception as e:
                             log("joining failed, keeping the new part only: %s" % e)
                             j["join_failed"] = True
+            except Msg as e:
+                status = "error"
+                _err_classified(j, e, "create")
             except Exception as e:
                 status = "error"
                 _err(j, "err.output_missing", "Output not found: {m}", m=str(e))
@@ -1031,6 +1194,10 @@ def run_job(j):
             inputs["start"] = {"orig": p["image_start"], "kept": drafts.keep_for_library(pr["start"], tid + "_start"), "fit": p["fit_start"]}
         if pr.get("end"):
             inputs["end"] = {"orig": p["image_end"], "kept": drafts.keep_for_library(pr["end"], tid + "_end"), "fit": p["fit_end"]}
+        if (p.get("pose") or {}).get("on"):
+            still = pr.get("pose_still")
+            inputs["pose"] = {"source": p["pose"]["source"], "strength": p["pose"]["strength"],
+                              "kept": drafts.keep_for_library(still, tid + "_pose") if still else ""}
         w, h, frames, fps = p["width"], p["height"], p["frames"], p["fps"]
         if p["mode"] == "a2v" and p.get("audio_file"):
             a_start = round(float(p.get("audio_start") or 0), 4)

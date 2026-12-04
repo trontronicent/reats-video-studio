@@ -26,6 +26,11 @@ const Create = (() => {
   let aud = { file: "", name: "", duration: 0, sample_rate: 0 };
   let enhWish = false;                   // "improve prompt" was on when it had to be switched off for lack of Gemma
   let kfs = [];                          // extra keyframes: {image, w, h, sec, strength, fit}
+  let posePanel = null;                  // OpenPose control block
+  const posing = () => !!posePanel && mode !== "cont" && posePanel.get().on;
+  // 2-stage upscale is not possible with continuation, a fixed end frame, extra keyframes or pose control
+  const upscaleLocked = () => mode === "flf" || mode === "cont" || kfs.length > 0 || (mode === "a2v" && !!imgs.end.file) || posing();
+  const sizeQ = () => $("c_upscale").checked || posing() ? 64 : 32;                // pose guide and upscale need sides divisible by 64
   const dims = {};                       // file -> {w,h} cache
 
   /* ------------------------------------------------ config in/out */
@@ -34,6 +39,7 @@ const Create = (() => {
       mode, length_mode: lenMode, image_start: imgs.start.file, image_end: imgs.end.file, fit_start: imgs.start.fit, fit_end: imgs.end.fit,
       audio_file: aud.file, audio_bpm: aud.bpm || 0, keyframes: kfs.map(k => ({ image: k.image, sec: k.sec, strength: k.strength, fit: k.fit }))
     };
+    if (posePanel) c.pose = posePanel.get();
     for (const [k, id, kind] of FS) { const el = $(id); if (!el) continue; c[k] = kind === "b" ? el.checked : kind === "n" ? parseFloat(el.value) : el.value; if (kind === "n" && isNaN(c[k])) c[k] = D[k]; }
     return c;
   }
@@ -56,7 +62,10 @@ const Create = (() => {
       else { if (k === "fps" && ![...el.options].some(x => x.value === String(o[k]))) el.insertAdjacentHTML("beforeend", `<option value="${esc(o[k])}">${esc(o[k])} ${t("c.untested")}</option>`); el.value = o[k]; }
     }
     if ("width" in o || "height" in o) syncFormatSelects(+$("c_width").value, +$("c_height").value);
+    // a complete configuration without pose settings (older videos) means "no pose control"
+    if (posePanel && ("pose" in o || ("mode" in o && "prompt" in o && "seed" in o))) posePanel.set(o.pose);
     if (o.mode) setMode(o.mode, true);
+    else if (posePanel) syncUpscaleLock();
     if (o.length_mode) setLenMode(o.length_mode, true);
     for (const kind of IMGS) if ("image_" + kind in o) {
       const file = o["image_" + kind] || "", d = file ? (await imgInfo(file)) : null;
@@ -143,10 +152,27 @@ const Create = (() => {
     $("c_audio_wrap").hidden = m === "a2v";
     $("c_audio_a2v_note").hidden = m !== "a2v";
     $("c_audio").disabled = m === "a2v";
-    if (m === "flf" || m === "cont" || (m === "a2v" && imgs.end.file)) $("c_upscale").checked = false;
-    $("c_upscale").disabled = m === "flf" || m === "cont" || kfs.length > 0 || (m === "a2v" && !!imgs.end.file);
+    if ($("c_blk_pose")) $("c_blk_pose").hidden = m === "cont";
+    syncUpscaleLock();
+    if (posePanel) posePanel.sync();
     renderKf(); renderSlot();
     if (!silent) { persist(); scheduleCheck(); }
+  }
+  function syncUpscaleLock() {
+    const locked = upscaleLocked();
+    $("c_upscale").disabled = locked;
+    if (locked) $("c_upscale").checked = false;
+  }
+  let wasPosing = false;
+  function poseChanged() {
+    const on = posing();
+    syncUpscaleLock();
+    if (on && !wasPosing) {                       // switched on: snap the size to the grid of the pose guide
+      const w = snap(+$("c_width").value || 1280, 64), h = snap(+$("c_height").value || 704, 64);
+      if (w !== +$("c_width").value || h !== +$("c_height").value) { $("c_width").value = w; $("c_height").value = h; syncFormatSelects(w, h); toast(t("pose.size_snapped", { w, h })); }
+    }
+    wasPosing = on;
+    onInput(); posePanel.sync();
   }
   function setLenMode(m, silent) {
     lenMode = m;
@@ -494,7 +520,7 @@ const Create = (() => {
   // pct empty: keep the current pixel budget; pct set: video size = image size x pct (snapped to the model grid)
   function matchFormat(kind, pct) {
     const im = imgs[kind]; if (!im.file) return;
-    const rot = im.fit.rot % 180, rw = rot ? im.h : im.w, rh = rot ? im.w : im.h, q = $("c_upscale").checked ? 64 : 32;
+    const rot = im.fit.rot % 180, rw = rot ? im.h : im.w, rh = rot ? im.w : im.h, q = sizeQ();
     const P = pct ? rw * rh * (pct / 100) ** 2 : (+$("c_width").value) * (+$("c_height").value), asp = rw / rh;
     const h = Math.sqrt(P / asp), w = h * asp;
     const nw = Math.max(q, Math.round(w / q) * q), nh = Math.max(q, Math.round(h / q) * q);
@@ -577,8 +603,7 @@ const Create = (() => {
     const canEnd = mode === "flf" || mode === "a2v";
     $("c_kf_count").textContent = kfs.length ? `${kfs.length} / ${maxKf}` : "";
     $("c_kf_add").disabled = kfs.length >= maxKf;
-    $("c_upscale").disabled = mode === "flf" || mode === "cont" || kfs.length > 0 || (mode === "a2v" && !!imgs.end.file);
-    if (kfs.length) $("c_upscale").checked = false;
+    syncUpscaleLock();
     $("c_kf_list").innerHTML = kfs.map((k, i) => `<div class="kfrow" data-i="${i}"><div class="pv" style="background-image:url(${imgUrl(k.image)})"></div>
       <div><label class="f" title="${esc(t("tip.kf.at"))}">${t("kf.at")}</label><input type="number" class="kf_sec" min="0" step="0.01" value="${k.sec}" title="${esc(t("tip.kf.at"))}"></div>
       <div><label class="f">${t("c.strength")}</label><input type="number" class="kf_str" min="0" max="1" step="0.05" value="${k.strength}"></div>
@@ -605,7 +630,7 @@ const Create = (() => {
   /* ------------------------------------------------ derived UI: size, duration, frames, warnings */
   const snap = (x, q) => Math.max(q, Math.round(x / q - 1e-6) * q);
   function applySize() {
-    const [a, b] = $("c_aspect").value.split(":").map(Number), L = +$("c_longside").value, q = $("c_upscale").checked ? 64 : 32;
+    const [a, b] = $("c_aspect").value.split(":").map(Number), L = +$("c_longside").value, q = sizeQ();
     const [w, h] = a >= b ? [L, L * b / a] : [L * a / b, L];
     $("c_width").value = snap(w, q); $("c_height").value = snap(h, q);
   }
@@ -649,6 +674,7 @@ const Create = (() => {
     $("c_crf").max = $("c_codec").value === "av1" ? 63 : 51; $("c_crf").disabled = $("c_codec").value === "auto";
     for (const k of IMGS) if (imgs[k].file) fitSummary(k);
     if (mode === "cont") refreshCont(false);
+    if (posePanel) { wasPosing = posing(); posePanel.sync(); }
     $("c_strength_cont_v").textContent = $("c_strength_cont").value;
     $("c_aud_strength_v").textContent = $("c_aud_strength").value;
     if (aud.file && $("c_aud_end")) {
@@ -711,7 +737,7 @@ const Create = (() => {
       if (mode !== "i2v" && mode !== "flf" && mode !== "a2v") setMode("i2v");
       setImg("start", file, { w, h }, Fit.defaults());
       if (!$("c_prompt").value.trim() && prompt) $("c_prompt").value = prompt;
-      const q = $("c_upscale").checked ? 64 : 32;
+      const q = sizeQ();
       const nw = snap(w, q), nh = snap(h, q);
       $("c_width").value = nw; $("c_height").value = nh;
       syncFormatSelects(nw, nh);
@@ -1111,7 +1137,8 @@ const Create = (() => {
     const imgsHtml = thumbBox(inp.start && inp.start.orig ? imgUrl(inp.start.orig) : (!it.inputs && (p.mode === "i2v" || p.mode === "flf") && p.image_start ? imgUrl(p.image_start) : ""), t("detail.img_orig_start"))
       + thumbBox(inp.start && inp.start.kept ? "/libimg/" + inp.start.kept : "", t("detail.img_used_start"))
       + thumbBox(inp.end && inp.end.orig ? imgUrl(inp.end.orig) : (!it.inputs && p.mode === "flf" && p.image_end ? imgUrl(p.image_end) : ""), t("detail.img_orig_end"))
-      + thumbBox(inp.end && inp.end.kept ? "/libimg/" + inp.end.kept : "", t("detail.img_used_end"));
+      + thumbBox(inp.end && inp.end.kept ? "/libimg/" + inp.end.kept : "", t("detail.img_used_end"))
+      + thumbBox(inp.pose && inp.pose.kept ? "/libimg/" + inp.pose.kept : "", t("detail.img_pose"));
     const cardState = (() => { try { return JSON.parse(localStorage.getItem("vs_detail_cards") || "{}"); } catch { return {}; } })();
     const cardOpen = (k, def) => (k in cardState ? cardState[k] : def) ? " open" : "";
     const promptCard = ext ? "" : opt ? `<details class="card cmp acc" data-card="prompt"${cardOpen("prompt", true)}><summary class="lbl">${t("detail.prompt_cmp")}</summary>
@@ -1176,7 +1203,7 @@ const Create = (() => {
           <span class="grow"></span><button class="btn sm" id="d_fr_start" title="${esc(t("tip.frame.to_start"))}">${t("frame.to_start")}</button><button class="btn sm ghost" id="d_fr_end" title="${esc(t("tip.frame.to_end"))}">${t("frame.to_end")}</button><button class="btn sm ghost" id="d_fr_lib" title="${esc(t("frame.to_lib_tip"))}">${t("frame.to_lib")}</button></div></div>
       <div style="min-width:0">
         <div class="crumb">${t("detail.crumb")} / ${esc(it.id)}</div><div class="title-row"><h2 class="title" id="d_title" title="${esc(it.title || "")}">${esc(it.title) || t("lib.untitled")}</h2><button type="button" class="btn sm ghost" id="d_rename" title="${esc(t("detail.rename"))}">✎</button></div>
-        <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span><span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span>${bpmTxt ? `<span class="pill">${bpmTxt} BPM</span>` : ""}</div>
+        <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span>${inp.pose ? `<span class="pill">${t("pose.pill_" + inp.pose.source)}</span>` : ""}<span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span>${bpmTxt ? `<span class="pill">${bpmTxt} BPM</span>` : ""}</div>
         <div class="rate" id="d_rate"></div>${chainHtml(it, ch)}${upChain}
         <div class="acts">${ext ? "" : `<button class="btn pri" id="d_load" title="${esc(t("tip.detail.load_all"))}">${t("detail.load_all")}</button><button class="btn" id="d_prompt" title="${esc(t("tip.detail.only_prompt"))}">${t("detail.only_prompt")}</button><button class="btn" id="d_seed" title="${esc(t("tip.detail.take_seed"))}">${t("detail.take_seed")}</button>`}
           <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button><button class="btn" id="d_editor" title="${esc(t("send.editor_tip"))}">✂ ${esc(t("send.editor"))} ▾</button>
@@ -1463,6 +1490,7 @@ const Create = (() => {
   }
   function estimate(j) {               // j: {kind, w, h, frames, upscale, mode, enhance}
     if (j.kind === "preview") return 15;
+    if (j.kind === "pose") return 45;
     if (j.kind === "upscale") return null;
     const m = etaModel(); if (!m) return null;
     return Math.max(5, (m.a * work(j.w, j.h, j.frames) + m.b) * (j.upscale ? m.up : 1) * (j.mode === "cont" ? m.cont : 1) * (j.enhance ? m.enh : 1));
@@ -1552,10 +1580,12 @@ const Create = (() => {
     fillSelect("c_upscale_model", O.upscale_models, c.upscale_model); fillSelect("c_lora1", O.loras, c.lora1, true); fillSelect("c_lora2", O.loras, c.lora2, true);
     if (!O.loras.length) $("c_lorahint").textContent = t("c.no_loras");
     fillSource(c.source_video); fillOverlap(24, c.cont_overlap);
+    posePanel = PosePanel.create({ mount: $("c_pose"), video: true, available: () => O.pose, audio: () => mode === "a2v", onChange: poseChanged,
+      target: () => ({ ...target(), fps: +$("c_fps").value || 24, seconds: lenMode === "frames" ? (+$("c_frames_in").value || 121) / (+$("c_fps").value || 24) : parseFloat($("c_seconds").value) || 5 }) });
     await setCfg(c);
     await refreshCont(false);
     dstat(dr && dr.rev ? "saved" : "pending");
-    document.querySelectorAll("#cpb input, #cpb select, #cpb textarea").forEach(el => { if (!el.classList.contains("kf_sec") && !el.classList.contains("kf_str") && el.id !== "c_seconds_r") el.addEventListener("input", onInput); });
+    document.querySelectorAll("#cpb input, #cpb select, #cpb textarea").forEach(el => { if (!el.classList.contains("kf_sec") && !el.classList.contains("kf_str") && el.id !== "c_seconds_r" && !el.closest(".pp")) el.addEventListener("input", onInput); });
     $("c_mode").querySelectorAll("button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
     $("c_lenmode").querySelectorAll("button").forEach(b => b.onclick = () => setLenMode(b.dataset.lm));
     for (const k of ["aspect", "longside"]) $("c_" + k).addEventListener("input", () => { applySize(); onInput(); });

@@ -1,7 +1,7 @@
 /* Image Studio tab: unified categorized Image Library, multi-reference [1]..[4] FLUX.2 Klein
    prompting, standalone & inline Roop-equivalent Face Swap, and 1-click Create Tab integration. */
 const Images = (() => {
-  const { $, get, post, toast, esc, fmt, ago } = App;
+  const { $, get, post, toast, esc, fmt, ago, imgUrl } = App;
 
   const LS = "vs_images_v1";
   let opts = null, st = null, lib = [], cats = [], libRev = -1, timer = null, advData = null, prevStatus = {};
@@ -9,6 +9,7 @@ const Images = (() => {
   const bulkIds = new Set();
   let refIds = [];       // ordered library item IDs -> [1], [2], [3], [4]
   let fsSourceIds = [];  // ordered library item IDs for inline Face Swap source
+  let posePanel = null;  // OpenPose control block
 
   const libImgUrl = it => "/imglib/" + encodeURIComponent(it.file);
   const libThumbUrl = it => it.thumb ? "/imgthumb/" + encodeURIComponent(it.thumb) : libImgUrl(it);
@@ -35,6 +36,7 @@ const Images = (() => {
         lora2: $("img_lora2")?.value || "",
         lora2_strength: parseFloat($("img_lora2_str")?.value || 1),
         refIds, fsSourceIds,
+        pose: posePanel ? posePanel.get() : loadDraft().pose,
         fs_on: !!$("img_fs_on")?.checked,
         fs_idx: $("img_fs_idx")?.value || "0",
         fs_order: $("img_fs_order")?.value || "largest",
@@ -149,6 +151,7 @@ const Images = (() => {
     $("img_go").textContent = n > 1 ? t("img.generate_n", { n }) : t("img.generate");
     $("img_pcount").textContent = t("c.chars", { n: $("img_prompt").value.length });
     validatePromptRefs();
+    if (posePanel) posePanel.sync();
   }
 
   /* ------------------------------------------------ Reference Tray [1]..[4] */
@@ -451,6 +454,7 @@ const Images = (() => {
         <dl class="props" style="margin-top:4px">
           <dt>${t("img.size_lbl")}</dt><dd>${it.w}×${it.h} · ${esc(it.source)}</dd>
           ${meta.model ? `<dt>${t("img.model")}</dt><dd>${esc(meta.model)}${meta.seed != null ? " · #" + meta.seed : ""}</dd>` : ""}
+          ${meta.pose ? `<dt>${t("pose.title")}</dt><dd>${meta.pose.image ? `<img class="imd-pose" src="${imgUrl(meta.pose.image)}" alt="">` : `<canvas class="imd-pose" id="imd_pose"></canvas>`}</dd>` : ""}
           ${meta.prompt ? `<dt>${t("img.prompt")}</dt><dd style="word-break:break-word">${esc(meta.prompt)}</dd>` : ""}
           ${meta.refs && meta.refs.length ? `<dt>${t("img.refs_used")}</dt><dd><div class="imd-refs">${meta.refs.map(r => {
             const refIt = byId(r.id);
@@ -463,6 +467,13 @@ const Images = (() => {
       </div>
     </div>`;
     m.hidden = false;
+
+    if ($("imd_pose")) {
+      const c = $("imd_pose"), p = meta.pose, s = 160 / Math.max(p.w, p.h), g = c.getContext("2d");
+      c.width = Math.round(p.w * s); c.height = Math.round(p.h * s);
+      g.fillStyle = "#000"; g.fillRect(0, 0, c.width, c.height);
+      PoseModel.draw(g, p.people.map(PoseModel.normPerson), p.w, p.h, 0, 0, s, { hands: true, face: true });
+    }
 
     body.querySelectorAll(".imd-ref").forEach(btn => btn.onclick = () => {
       const ov = document.createElement("div");
@@ -507,6 +518,9 @@ const Images = (() => {
       $("img_width").value = it.w; $("img_height").value = it.h;
       if (meta.seed != null) { $("img_seed").value = meta.seed; $("img_seed_random").checked = false; }
       if (meta.model && [...$("img_model").options].some(o => o.value === meta.model && !o.disabled)) $("img_model").value = meta.model;
+      const mp = meta.pose;
+      posePanel.set(!mp ? { ...posePanel.get(), on: false } : mp.image ? { on: true, source: "image", image: mp.image }
+        : { on: true, source: "editor", doc: { w: mp.w, h: mp.h, keys: [{ sec: 0, people: mp.people }] } });
       syncInfo(); renderAdvChips(); saveDraft(); m.hidden = true; toast(t("detail.loaded"));
     };
   }
@@ -834,6 +848,7 @@ const Images = (() => {
       lora2: ($("img_lora2") ? $("img_lora2").value : ""),
       lora2_strength: parseFloat($("img_lora2_str") ? $("img_lora2_str").value : 1.0) || 1.0,
       ref_ids: [...refIds],
+      pose: posePanel ? posePanel.get() : null,
       faceswap: {
         enabled: fsOn,
         source_ids: [...fsSourceIds],
@@ -878,6 +893,9 @@ const Images = (() => {
     if ($("img_te_layers")) $("img_te_layers").value = d.text_encoder_out_layers || "9, 18, 27";
     if (Array.isArray(d.refIds)) refIds = d.refIds;
     if (Array.isArray(d.fsSourceIds)) fsSourceIds = d.fsSourceIds;
+    posePanel = PosePanel.create({ mount: $("img_pose"), video: false, onChange: saveDraft,
+      target: () => ({ W: +$("img_width").value || 960, H: +$("img_height").value || 544, seconds: 0, fps: 24 }) });
+    posePanel.set(d.pose);
     window.addEventListener("vs:lang", () => { renderCategories(); renderRefs(); renderGallery(); renderModels(); renderFsSources(); renderBulkBar(); renderAdvChips(); syncInfo(); });
     renderModels();
     if (d.model && [...$("img_model").options].some(o => o.value === d.model && !o.disabled)) { $("img_model").value = d.model; updateModelHint(); }

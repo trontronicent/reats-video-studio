@@ -24,3 +24,14 @@ Added since the version number was introduced:
 - Titles: the size is the height of the text; long text wraps instead of shrinking. S / M / L / XL, dragging a corner on the
   monitor sets the size, and one title's style can be applied to all. Existing titles keep their look.
 - Every transition is previewed like the export, and resting on one in the effect list shows it in motion.
+- Pose control with OpenPose skeletons: a pose editor (presets, hands, several figures, keyframes, saved poses, tracing,
+  reading pose pictures, OpenPose JSON, pose detection from photos), for videos through the LTX-2.3 union-control IC-LoRA
+  (pose, pose picture or motion taken from a video) and for images as an extra FLUX.2 Klein reference picture.
+  Not together with 2-stage upscale or video continuation; motion and photo detection read one person.
+- Pose control: a “Head” switch leaves out nose, eyes, ears and face points (editor and motion from video). In
+  Audio → Video the expression and lips then follow the sound while the arms keep following the pose.
+- Pose control: guidance “Keyframes only” puts a single pose picture at each keyframe, with a “Legs” switch; the legs are
+  freer then (dance, music), the arms hit less exactly, and it is not suited to speech. Measurements and everything
+  tried: `docs/pose-steuerung.md`.
+- Pose control: guidance “Hand tracks” (optional Motion Track Control IC-LoRA) drives only the wrists along the keyframes;
+  with music the legs clearly move along and the arms mostly hit.

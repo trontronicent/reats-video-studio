@@ -12,7 +12,9 @@ import time
 import uuid
 
 import common as C
+import drafts
 import img_library
+import pose
 from common import LK, Msg, log
 
 WORKER_SCRIPT = os.path.join(C.HERE, "img_worker.py")
@@ -42,6 +44,7 @@ IMG_DEF = {
     "lora2": "",
     "lora2_strength": 1.0,
     "ref_ids": [],
+    "pose": dict(pose.CTRL_DEF),
     "faceswap": {
         "enabled": False,
         "source_ids": [],
@@ -268,6 +271,7 @@ def normalize(raw):
     raw_refs = raw.get("ref_ids") or []
     ref_ids = [str(x).strip() for x in raw_refs if str(x).strip()][:6]
     p["ref_ids"] = ref_ids
+    p["pose"] = pose.norm_control(raw.get("pose"), video=False)
 
     fs_raw = raw.get("faceswap") if isinstance(raw.get("faceswap"), dict) else {}
     fs_enabled = bool(fs_raw.get("enabled"))
@@ -400,6 +404,22 @@ def _run_job(j):
                         pass
         fs_payload = {**fs_cfg, "source_paths": fs_source_paths}
 
+        gen_prompt, pose_ref, pose_meta = p["prompt"], None, None
+        pc = p.get("pose") or {}
+        if pc.get("on"):
+            if pc["source"] == "editor":
+                doc = pc["doc"]
+                im = pose.render(pose.people_at(doc, 0.0), doc["w"], doc["h"], p["width"], p["height"], pc["hands"], pc["face"], pc["head"])
+                pose_meta = {"w": doc["w"], "h": doc["h"], "people": pose.people_at(doc, 0.0)}
+            else:
+                im = pose.fit_picture(drafts.img_path(pc["image"]), p["width"], p["height"])
+                pose_meta = {"image": pc["image"]}
+            index = max([r["index"] for r in ref_images] or [0]) + 1
+            pose_path = os.path.join(tmp_dir, "pose_ref.png")
+            im.save(pose_path, "PNG")
+            pose_ref = {"index": index, "path": pose_path}
+            gen_prompt = pose.reference_prompt(p["prompt"], index, bool(ref_images))
+
         loras_payload = []
         for l_key, s_key in (("lora1", "lora1_strength"), ("lora2", "lora2_strength")):
             lpath = _resolve_lora(p.get(l_key))
@@ -408,7 +428,8 @@ def _run_job(j):
 
         payload = json.dumps({
             "job_id": j["id"],
-            "prompt": p["prompt"],
+            "prompt": gen_prompt,
+            "pose_ref": pose_ref,
             "model_key": p["model"],
             "count": p["count"],
             "width": p["width"],
@@ -491,6 +512,8 @@ def _run_job(j):
                     }
                     if ref_meta:
                         item_meta["refs"] = ref_meta
+                    if pose_meta:
+                        item_meta["pose"] = pose_meta
                     if is_sw:
                         item_meta["faceswap"] = {
                             "source_ids": fs_cfg.get("source_ids", []),

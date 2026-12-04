@@ -20,6 +20,7 @@ import image_gen
 import img_library
 import loop_detector
 import music_import
+import pose
 import tester
 
 UI_PORT = C.CFG.get_int("STUDIO_PORT", 8190)
@@ -327,6 +328,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, drafts.prefs_get())
             elif p == "/api/draft":
                 self.send(200, drafts.get())
+            elif p == "/api/pose/library":
+                self.send(200, pose.library())
             elif p == "/api/draft/history":
                 self.send(200, {"items": drafts.history()})
             elif p == "/api/draft/named":
@@ -517,6 +520,17 @@ class H(BaseHTTPRequestHandler):
                                 "cont": {"new_frames": prm["new_frames"], "src_frames": prm["src_frames"], "overlap": prm["cont_overlap"], "fps": prm["fps"]} if prm["mode"] == "cont" else None})
             elif p == "/api/create/preview":
                 self.send(200, create.submit_preview(b))
+            elif p == "/api/pose/save":
+                self.send(200, pose.lib_save(b.get("name"), b.get("doc")))
+            elif p == "/api/pose/delete":
+                pose.lib_delete(b["id"])
+                self.send(200, {"ok": True})
+            elif p == "/api/pose/parse":
+                self.send(200, pose.parse_upload(b["file"]))
+            elif p == "/api/pose/detect":
+                self.send(200, create.submit_detect(b))
+            elif p == "/api/pose/render":
+                self.send(200, pose.render_data(b))
             elif p == "/api/create/upscale":
                 self.send(200, create.submit_upscale(b))
             elif p == "/api/prefs":
