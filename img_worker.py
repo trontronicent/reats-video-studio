@@ -41,8 +41,8 @@ def _load_hf_token():
     token = os.environ.get("HF_TOKEN")
     if not token:
         try:
-            from huggingface_hub import HfFolder
-            token = HfFolder.get_token()
+            from huggingface_hub import get_token
+            token = get_token()
         except Exception:
             pass
     return token

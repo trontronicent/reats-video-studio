@@ -14,6 +14,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import sys
 import tempfile
 import urllib.error
@@ -47,22 +48,29 @@ def read_versions() -> dict[str, str]:
 
 
 def _run(cmd: list[str], timeout: int = 12, cwd: str | None = None) -> tuple[int, str, str]:
+    # Output goes to files, not pipes: a broken environment may leave a background process behind that keeps
+    # the pipe open, and reading it would then block long after the probed program has ended.
     try:
-        r = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            cwd=cwd,
-            creationflags=NOWIN,
-        )
-        return r.returncode, r.stdout or "", r.stderr or ""
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, creationflags=NOWIN)
+
+            def text(f: Any) -> str:
+                f.seek(0)
+                return f.read(4_000_000).decode("utf-8", "replace").replace("\r\n", "\n")
+
+            try:
+                rc = proc.wait(timeout)
+            except subprocess.TimeoutExpired:
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15, creationflags=NOWIN)
+                except Exception:
+                    pass
+                proc.kill()
+                proc.wait(15)
+                return -2, text(out), "timeout"
+            return rc, text(out), text(err)
     except FileNotFoundError:
         return -1, "", "not_found"
-    except subprocess.TimeoutExpired:
-        return -2, "", "timeout"
     except Exception as e:
         return -3, "", str(e)
 
@@ -152,7 +160,7 @@ def evaluate_requirements(
     # 2. Driver / CUDA
     drv_num = float(gpu.get("driver_num") or 0.0)
     if nvidia:
-        if drv_num >= 570.0:
+        if drv_num >= 580.0:
             checks["driver"] = {"level": "ok", "key": "req.drv_optimal"}
         elif drv_num >= 550.0:
             checks["driver"] = {"level": "ok", "key": "req.drv_ok"}
@@ -312,7 +320,7 @@ def probe_gpu_and_cuda(manifest: dict[str, Any] | None = None) -> dict[str, Any]
         # Extract max CUDA version from nvidia-smi header (always English/numeric)
         rc2, out2, _ = _run(["nvidia-smi"], timeout=10)
         if rc2 == 0:
-            mc = re.search(r"CUDA Version:\s*([0-9]+\.[0-9]+)", out2)
+            mc = re.search(r"CUDA(?: UMD)? Version:\s*([0-9]+\.[0-9]+)", out2)
             if mc:
                 res["driver_cuda_max"] = mc.group(1)
 
@@ -512,6 +520,75 @@ def find_free_port(start: int = 8199, end: int = 8260) -> int:
     return 0
 
 
+# ------------------------------------------------------------------ ComfyUI requirements
+_DIST_PROBE_SCRIPT = r"""
+import importlib.metadata, json, sys
+found = {}
+for name in json.loads(sys.argv[1]):
+    try:
+        found[name] = importlib.metadata.version(name) or ""
+    except Exception:
+        found[name] = None
+print("\n@@dists " + json.dumps(found), flush=True)
+"""
+
+
+def installed_versions(py_exe: str, names: list[str]) -> dict[str, str | None] | None:
+    """Registered version per distribution (None = not installed), or None when the interpreter cannot be asked."""
+    rc, out, _ = _run([py_exe, "-I", "-B", "-c", _DIST_PROBE_SCRIPT, json.dumps(names)], timeout=60)
+    for line in out.splitlines():
+        if line.startswith("@@dists "):
+            return json.loads(line[8:])
+    return None
+
+
+def parse_requirements(path: str) -> list[tuple[str, str, str, bool]]:
+    """(name, operator, version, essential) per plain line. ComfyUI marks its optional block with a comment."""
+    items, essential = [], True
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="ignore") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("#"):
+            if re.match(r"#\s*non[ -]essential", line, re.I):
+                essential = False
+            continue
+        line = line.split(" #")[0].strip()
+        if not line or line.startswith("-") or ";" in line or "@" in line or "://" in line:
+            continue
+        m = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:(==|>=|~=)\s*([0-9][0-9.]*))?", line)
+        if m:
+            items.append((m.group(1), m.group(2) or "", m.group(3) or "", essential))
+    return items
+
+
+def _release(ver: str) -> tuple[int, ...]:
+    nums = [int(x) for x in re.findall(r"\d+", ver.split("+")[0])[:4]]
+    return tuple(nums + [0] * (4 - len(nums)))
+
+
+def check_comfy_requirements(py_exe: str, comfy_dir: str) -> dict[str, list[str]]:
+    """What ComfyUI's requirements.txt asks for and this interpreter does not have (the studio starts ComfyUI with it)."""
+    res: dict[str, list[str]] = {"missing": [], "missing_optional": []}
+    reqs = parse_requirements(os.path.join(comfy_dir, "requirements.txt"))
+    have = installed_versions(py_exe, [r[0] for r in reqs]) if reqs else None
+    if have is None:
+        return res
+    for name, op, want, essential in reqs:
+        ver = have.get(name)
+        if ver is None:
+            label = name
+        elif op and (_release(ver) != _release(want) if op == "==" else _release(ver) < _release(want)):
+            label = f"{name} {ver} ({op}{want})"
+        else:
+            continue
+        res["missing" if essential else "missing_optional"].append(label)
+    return res
+
+
 # ------------------------------------------------------------------ Python & Venv Probe
 _PY_PROBE_SCRIPT = r"""
 import importlib.metadata, importlib.util, json, sys
@@ -523,7 +600,7 @@ for name in pkgs:
 dist_names = [
     "torch", "torchvision", "torchaudio", "numpy", "Pillow", "av", "aiohttp",
     "scipy", "psutil", "huggingface-hub", "diffusers", "transformers",
-    "accelerate", "safetensors", "onnx", "onnxruntime", "onnxruntime-gpu",
+    "accelerate", "safetensors", "peft", "onnx", "onnxruntime", "onnxruntime-gpu", "imageio-ffmpeg",
 ]
 versions = {}
 for dn in dist_names:
@@ -533,6 +610,21 @@ for dn in dist_names:
         pass
 
 torch_info = {"installed": False, "version": "", "cuda_available": False, "cuda_version": ""}
+def emit(tag):
+    # marked lines: plugins may print their own text, and importing a damaged torch can kill the interpreter
+    print("\n" + tag + json.dumps({
+        "executable": sys.executable,
+        "version": list(sys.version_info[:3]),
+        "version_str": ".".join(str(x) for x in sys.version_info[:3]),
+        "prefix": sys.prefix,
+        "base_prefix": getattr(sys, "base_prefix", sys.prefix),
+        "is_venv": sys.prefix != getattr(sys, "base_prefix", sys.prefix),
+        "torch": torch_info,
+        "packages": found,
+        "versions": versions,
+    }), flush=True)
+
+emit("@@base ")
 if importlib.util.find_spec("torch"):
     try:
         import torch
@@ -542,18 +634,97 @@ if importlib.util.find_spec("torch"):
         torch_info["cuda_available"] = bool(torch.cuda.is_available())
     except Exception as e:
         torch_info["error"] = str(e)[:180]
-print(json.dumps({
-    "executable": sys.executable,
-    "version": list(sys.version_info[:3]),
-    "version_str": ".".join(str(x) for x in sys.version_info[:3]),
-    "prefix": sys.prefix,
-    "base_prefix": getattr(sys, "base_prefix", sys.prefix),
-    "is_venv": sys.prefix != getattr(sys, "base_prefix", sys.prefix),
-    "torch": torch_info,
-    "packages": found,
-    "versions": versions,
-}))
+emit("@@full ")
 """
+
+# find_spec only proves that a folder exists: really import each package to notice damaged files
+_IMPORT_CHECK_SCRIPT = r"""
+import importlib, json, sys
+for name, module in json.loads(sys.argv[1]):
+    print("\n@@try " + name, flush=True)
+    try:
+        importlib.import_module(module)
+        print("\n@@ok " + name, flush=True)
+    except BaseException as e:
+        print("\n@@bad " + name + " " + json.dumps((type(e).__name__ + ": " + str(e))[:160]), flush=True)
+"""
+
+
+_DEPENDENCY_SCRIPT = r"""
+import importlib.metadata as md, json, re, sys
+norm = lambda n: re.sub(r"[-_.]+", "-", n).lower()
+seen, todo = set(), [norm(n) for n in json.loads(sys.argv[1])]
+found = []
+while todo:
+    name = todo.pop()
+    if name in seen or name in ("torch", "torchvision", "torchaudio"):
+        continue
+    seen.add(name)
+    try:
+        requires = md.requires(name) or []
+        md.version(name)
+    except Exception:
+        continue
+    found.append(name)
+    for line in requires:
+        if "extra ==" not in line:
+            m = re.match(r"[A-Za-z0-9._-]+", line.strip())
+            if m:
+                todo.append(norm(m.group(0)))
+print("@@deps " + json.dumps(sorted(found)))
+"""
+
+
+def dependency_closure(exe: str, packages: list[str]) -> list[str]:
+    """The installed packages and everything they need. PyTorch is left out: it must come from the CUDA index."""
+    out = _run([exe, "-I", "-B", "-c", _DEPENDENCY_SCRIPT, json.dumps(packages)], timeout=60)[1]
+    for line in out.splitlines():
+        if line.startswith("@@deps "):
+            return json.loads(line[7:])
+    return []
+
+
+def _marked_json(out: str, tag: str) -> dict[str, Any] | None:
+    for line in out.splitlines():
+        if line.startswith(tag):
+            try:
+                return json.JSONDecoder().raw_decode(line[len(tag):])[0]
+            except ValueError:
+                return None
+    return None
+
+
+def check_imports(exe: str, modules: list[tuple[str, str]], timeout: int = 120) -> dict[str, str]:
+    """{package: error} for every (package, module) that cannot be imported. A crash or hang is blamed on the
+    package being imported at that moment; the remaining ones are checked in a new process."""
+    broken: dict[str, str] = {}
+    todo = list(modules)
+    while todo:
+        rc, out, err = _run([exe, "-I", "-B", "-c", _IMPORT_CHECK_SCRIPT, json.dumps(todo)], timeout=timeout)
+        current, finished = "", set()
+        for line in out.splitlines():
+            tag, _, rest = line.partition(" ")
+            if tag == "@@try":
+                current = rest.strip()
+            elif tag == "@@ok":
+                finished.add(rest.strip())
+                current = ""
+            elif tag == "@@bad":
+                name, _, msg = rest.partition(" ")
+                try:
+                    broken[name] = json.loads(msg)
+                except ValueError:
+                    broken[name] = msg.strip()
+                finished.add(name)
+                current = ""
+        if current:
+            broken[current] = "import hangs" if rc == -2 else f"import crashes Python (exit code {rc})"
+            finished.add(current)
+        if not current or not finished:
+            break
+        todo = [m for m in todo if m[0] not in finished]
+    return broken
+
 
 
 def _parse_ver_tuple(ver_str: str) -> tuple[int, ...]:
@@ -586,7 +757,7 @@ def analyze_venv_conflicts(
     if torch_info.get("installed"):
         if not torch_info.get("cuda_available"):
             conflicts.append({"level": "warn", "code": "torch_cpu_only", "key": "venv.conflict_torch_cpu", "params": {"ver": t_ver}})
-        if t_tup and t_tup < (2, 4):
+        if t_tup and t_tup < (2, 7):              # ComfyUI's minimum
             conflicts.append({"level": "warn", "code": "torch_too_old", "key": "venv.conflict_torch_old", "params": {"ver": t_ver}})
         t_tag = _cuda_tag(t_ver)
         for peer in ("torchvision", "torchaudio"):
@@ -623,7 +794,7 @@ def analyze_venv_conflicts(
     # Diffusers version check for FLUX.2 Klein
     diff_ver = vers.get("diffusers", "")
     diff_tup = _parse_ver_tuple(diff_ver)
-    if diff_tup and diff_tup < (0, 32):
+    if diff_tup and diff_tup < (0, 37):          # Flux2KleinPipeline first shipped in 0.37
         conflicts.append({"level": "warn", "code": "diffusers_too_old", "key": "venv.conflict_diffusers_old", "params": {"ver": diff_ver}})
 
     # Existing pip check dependency conflicts
@@ -654,7 +825,8 @@ def _resolve_python_exe(path: str) -> str:
     return ""
 
 
-def probe_python(path: str, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+def probe_python(path: str, manifest: dict[str, Any] | None = None, *, deep: bool = True) -> dict[str, Any]:
+    """deep=False skips importing every package (used for the quick scan when the wizard starts)."""
     manifest = manifest or load_manifest()
     exe = _resolve_python_exe(path)
     if not exe or not os.path.isfile(exe):
@@ -667,14 +839,16 @@ def probe_python(path: str, manifest: dict[str, Any] | None = None) -> dict[str,
     all_pkgs = list(dict.fromkeys(core_pkgs + extra_pkgs))
 
     # the first "import torch" after a reboot can take far longer than the other probes
-    rc, out, err = _run([exe, "-I", "-c", _PY_PROBE_SCRIPT, json.dumps(all_pkgs)], timeout=90)
-    if rc != 0 or not out.strip():
-        return {"ok": False, "exists": True, "path": exe, "error": (err or "probe_failed")[:240]}
-
-    try:
-        info = json.loads(out.strip().splitlines()[-1])
-    except Exception:
-        return {"ok": False, "exists": True, "path": exe, "error": "invalid_probe_output"}
+    rc, out, err = _run([exe, "-I", "-B", "-c", _PY_PROBE_SCRIPT, json.dumps(all_pkgs)], timeout=90)
+    info = _marked_json(out, "@@full ")
+    if info is None:
+        info = _marked_json(out, "@@base ")
+        if info is None:
+            error = (err or "probe_failed") if rc != 0 else "invalid_probe_output"
+            return {"ok": False, "exists": True, "path": exe, "error": error[:240]}
+        # the interpreter works, but "import torch" never came back
+        why = "import torch hangs" if rc == -2 else f"import torch crashes Python (exit code {rc})"
+        info["torch"] = {"installed": False, "version": "", "cuda_available": False, "cuda_version": "", "error": why}
 
     ver = tuple(info.get("version") or [0, 0, 0])
     min_v = tuple(manifest.get("min_python") or [3, 10])
@@ -703,14 +877,32 @@ def probe_python(path: str, manifest: dict[str, Any] | None = None) -> dict[str,
     ]
     missing_extra = [p for p in manifest.get("python_packages", {}).get("image_and_faceswap", []) if not pkgs_map.get(p["import"])]
 
+    torch_ok = bool((info.get("torch") or {}).get("installed"))
+    to_check: list[tuple[str, str]] = []
+    pip_names: dict[str, str] = {}
+    for p in [*manifest.get("python_packages", {}).get("core", []), *manifest.get("python_packages", {}).get("image_and_faceswap", [])]:
+        if pkgs_map.get(p["import"]) and (torch_ok or p["import"] != "accelerate"):
+            to_check.append((p["import"], p.get("check") or p["import"]))
+            pip_names[p["import"]] = p["pip"]
+    if torch_ok:
+        for peer in ("torchvision", "torchaudio"):
+            to_check.append((peer, peer))
+            pip_names[peer] = peer
+    errors = check_imports(exe, to_check) if deep and version_ok else {}
+    broken = [pip_names.get(n, n) for n in errors]
+
     # Run fast `pip check` to surface pre-existing broken requirements in this venv
     pip_check_lines: list[str] = []
-    rc_pc, out_pc, _ = _run([exe, "-m", "pip", "check"], timeout=6)
+    rc_pc, out_pc, _ = _run([exe, "-B", "-m", "pip", "check"], timeout=6)
     if rc_pc != 0 and out_pc.strip():
         pip_check_lines = [ln.strip() for ln in out_pc.strip().splitlines() if ln.strip() and "no broken" not in ln.lower()]
 
     is_portable = "python_embeded" in exe.lower()
     conflicts = analyze_venv_conflicts(info, is_portable=is_portable, pip_check_lines=pip_check_lines)
+    if broken:
+        first = next(iter(errors.values()))
+        conflicts.insert(0, {"level": "warn", "code": "broken_pkg", "key": "venv.conflict_broken_pkg",
+                             "params": {"pkgs": ", ".join(broken), "msg": first}})
 
     return {
         "ok": version_ok,
@@ -726,6 +918,7 @@ def probe_python(path: str, manifest: dict[str, Any] | None = None) -> dict[str,
         "versions": info.get("versions") or {},
         "missing_core": [p["pip"] for p in missing_core],
         "missing_extra": [p["pip"] for p in missing_extra],
+        "broken": broken,
         "conflicts": conflicts,
         "warnings": warnings,
     }
@@ -751,7 +944,7 @@ def discover_venvs(existing_env: dict[str, str] | None = None) -> list[dict[str,
         if k in seen:
             continue
         seen.add(k)
-        found.append(probe_python(exe))
+        found.append(probe_python(exe, deep=False))
     return found
 
 

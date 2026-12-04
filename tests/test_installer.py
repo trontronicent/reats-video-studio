@@ -11,7 +11,7 @@ STUDIO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
-from installer import envfile, models as M, probes as P
+from installer import actions as A, envfile, models as M, probes as P
 
 
 class TestEnvFile(unittest.TestCase):
@@ -194,7 +194,7 @@ class TestProbesAndI18n(unittest.TestCase):
                     "comfy_dir": r"C:\does_not_exist_comfy_xyz",
                     "studio_port": 8189,
                     "comfy_port": 8189,
-                    "download_models": ["flux2_klein_4b"],
+                    "download_models": ["flux2_klein_9b"],
                     "hf_token": "",
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json", "X-Installer-Token": S.SESSION_TOKEN},
@@ -331,7 +331,7 @@ class TestInstallerRegressions(unittest.TestCase):
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         try:
             with tempfile.TemporaryDirectory() as td:
-                runner = actions.JobRunner()
+                runner = A.JobRunner()
                 runner.log = lambda text: None
                 dest = os.path.join(td, "model.safetensors")
                 with self.assertRaises(actions.InstallerError) as caught:
@@ -353,6 +353,79 @@ class TestInstallerRegressions(unittest.TestCase):
         raw.decode("ascii")
         self.assertEqual(raw.count(b"\n"), raw.count(b"\r\n"))
         actions.LAUNCHER.encode("ascii")
+
+
+class TestDamagedEnvironments(unittest.TestCase):
+    def test_import_check_names_only_what_really_fails(self):
+        broken = P.check_imports(sys.executable, [("fine", "json"), ("gone", "no_such_module_xyz"), ("also", "csv")])
+        self.assertEqual(list(broken), ["gone"])
+        self.assertIn("ModuleNotFoundError", broken["gone"])
+
+    def test_marked_probe_output_survives_foreign_prints(self):
+        out = "\n".join(["hello from a plugin", '@@base {"a": 1}', '@@full {"a": 2} trailing', "goodbye"])
+        self.assertEqual(P._marked_json(out, "@@full "), {"a": 2})
+        self.assertIsNone(P._marked_json("noise", "@@full "))
+
+    def test_probe_does_not_wait_for_background_processes(self):
+        import time
+        code = ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], close_fds=False); "
+                "print('done')")
+        t = time.time()
+        rc, out, _ = P._run([sys.executable, "-c", code], timeout=30)
+        self.assertEqual((rc, out.strip()), (0, "done"))
+        self.assertLess(time.time() - t, 6)
+
+    def test_dependency_closure_never_contains_torch(self):
+        deps = P.dependency_closure(sys.executable, ["aiohttp", "torch", "no-such-package"])
+        self.assertNotIn("torch", deps)
+        self.assertNotIn("no-such-package", deps)
+
+    def test_launchers_guard_against_emptied_python(self):
+        self.assertIn('if "%PY_SIZE%"=="0"', A.LAUNCHER)
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "install.bat"), encoding="ascii") as f:
+            self.assertIn('if "%CAND_SIZE%"=="0"', f.read())
+
+
+class TestRequirementsAudit(unittest.TestCase):
+    def _comfy(self, root, requirements):
+        os.makedirs(os.path.join(root, "comfy"))
+        for name, text in (("main.py", ""), ("requirements.txt", requirements)):
+            with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                f.write(text)
+        return root
+
+    def test_existing_comfy_requirements_are_installed_for_a_new_or_repaired_venv(self):
+        with tempfile.TemporaryDirectory() as td:
+            comfy = self._comfy(os.path.join(td, "ComfyUI"), "einops\n")
+            os.makedirs(os.path.join(comfy, "custom_nodes", "ComfyUI-SeedVR2_VideoUpscaler", "src"))
+            cfg = {"comfy_action": "existing", "comfy_dir": comfy}
+            for mode in ("fresh", "repair_venv"):
+                steps = [s["id"] for s in A.JobRunner()._plan_steps(cfg, mode)]
+                self.assertIn("comfyui", steps, mode)
+                self.assertIn("nodes", steps, mode)           # SeedVR2 is already there and needs its packages too
+            self.assertNotIn("comfyui", [s["id"] for s in A.JobRunner()._plan_steps(cfg, "config_only")])
+
+    def test_health_check_names_missing_comfy_requirements(self):
+        with tempfile.TemporaryDirectory() as td:
+            comfy = self._comfy(td + "/c", "pip>=1\nrvs-not-there\npip==0.0.1\n\n#non essential dependencies:\nrvs-optional~=2.0\n")
+            res = P.check_comfy_requirements(sys.executable, comfy)
+            self.assertEqual(res["missing"][0], "rvs-not-there")
+            self.assertTrue(res["missing"][1].startswith("pip "), res)
+            self.assertEqual(res["missing_optional"], ["rvs-optional"])
+
+    def test_manifest_facts(self):
+        man = P.load_manifest()
+        wheels = {w["id"]: w["min_driver"] for w in man["cuda_wheels"]}
+        self.assertEqual(wheels["cu130"], 580.0)              # CUDA 13.x applications need driver 580
+        self.assertEqual(P._select_cuda_wheel(575.0, man)["id"], "cu128")
+        self.assertIn("peft", [p["pip"] for p in man["python_packages"]["image_and_faceswap"]])
+        models = {m["id"]: m for m in man["models"]}
+        self.assertFalse(models["flux2_klein_4b"]["gated"])
+        self.assertTrue(models["flux2_klein_9b"]["gated"])
+        with open(os.path.join(STUDIO_DIR, "create.py"), encoding="utf-8") as f:
+            src = f.read()
+        for node in man["comfyui"]["required_native_nodes"]:
+            self.assertIn(f'"{node}"', src, node)
 
 
 class TestGemma(unittest.TestCase):

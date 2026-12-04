@@ -125,6 +125,9 @@ if not exist "%CAND%" goto :eof
 set "CAND_EXT="
 for %%E in ("%CAND%") do set "CAND_EXT=%%~xE"
 if /i not "%CAND_EXT%"==".exe" goto :eof
+rem an emptied python.exe would make cmd open a blocking Windows dialog (links also report size 0, they are fine)
+for %%E in ("%CAND%") do (set "CAND_SIZE=%%~zE" & set "CAND_ATTR=%%~aE")
+if "%CAND_SIZE%"=="0" if "%CAND_ATTR:l=%"=="%CAND_ATTR%" goto :eof
 "%CAND%" -I -X utf8 -c "import sys; sys.version_info >= (3, 9) or sys.exit(1); print(getattr(sys, '_base_executable', '') or sys.executable)" >"%PROBE%" 2>nul
 if not "%errorlevel%"=="0" goto candidate_done
 set /p "PY_EXE=" <"%PROBE%"

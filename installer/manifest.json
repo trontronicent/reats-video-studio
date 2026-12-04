@@ -11,22 +11,21 @@
     "comfyui_default": 8189
   },
   "cuda_wheels": [
-    { "id": "cu130", "label": "CUDA 13.0", "min_driver": 570.0, "index_url": "https://download.pytorch.org/whl/cu130" },
-    { "id": "cu128", "label": "CUDA 12.8", "min_driver": 565.0, "index_url": "https://download.pytorch.org/whl/cu128" },
-    { "id": "cu126", "label": "CUDA 12.6", "min_driver": 560.0, "index_url": "https://download.pytorch.org/whl/cu126" },
-    { "id": "cu124", "label": "CUDA 12.4", "min_driver": 550.0, "index_url": "https://download.pytorch.org/whl/cu124" },
+    { "id": "cu130", "label": "CUDA 13.0", "min_driver": 580.0, "index_url": "https://download.pytorch.org/whl/cu130" },
+    { "id": "cu128", "label": "CUDA 12.8", "min_driver": 570.0, "index_url": "https://download.pytorch.org/whl/cu128" },
+    { "id": "cu126", "label": "CUDA 12.6", "min_driver": 550.0, "index_url": "https://download.pytorch.org/whl/cu126" },
     { "id": "cpu",   "label": "CPU only",  "min_driver": 0.0,   "index_url": "https://download.pytorch.org/whl/cpu" }
   ],
   "cuda_downloads": {
     "toolkit_url": "https://developer.nvidia.com/cuda-downloads?target_os=Windows&target_arch=x86_64",
     "driver_url": "https://www.nvidia.com/Download/index.aspx",
     "toolkit_direct_win11": "https://developer.download.nvidia.com/compute/cuda/12.8.1/network_installers/cuda_12.8.1_windows_network.exe",
-    "toolkit_direct_label": "CUDA Toolkit 12.8.1 (Windows Network Installer, ~25 MB)"
+    "toolkit_direct_label": "CUDA Toolkit 12.8.1 (Windows Network Installer, ~14 MB)"
   },
   "python_packages": {
     "core": [
       { "import": "psutil", "pip": "psutil", "label": "psutil (VRAM/RAM monitoring)" },
-      { "import": "PIL", "pip": "Pillow", "label": "Pillow (image processing)" },
+      { "import": "PIL", "check": "PIL.Image", "pip": "Pillow", "label": "Pillow (image processing)" },
       { "import": "av", "pip": "av", "label": "PyAV (video/audio muxing & joiner)" },
       { "import": "aiohttp", "pip": "aiohttp", "label": "aiohttp (ComfyUI WebSocket client)" },
       { "import": "numpy", "pip": "numpy", "label": "NumPy" },
@@ -39,20 +38,51 @@
       { "import": "transformers", "pip": "transformers", "label": "Transformers" },
       { "import": "accelerate", "pip": "accelerate", "label": "Accelerate" },
       { "import": "safetensors", "pip": "safetensors", "label": "Safetensors" },
+      { "import": "peft", "pip": "peft", "label": "PEFT (LoRAs in the Image Studio)" },
       { "import": "onnx", "pip": "onnx", "label": "ONNX" },
       { "import": "onnxruntime", "pip": "onnxruntime-gpu", "label": "ONNX Runtime GPU (FaceSwap)" }
     ]
   },
   "comfyui": {
-    "repo_url": "https://github.com/comfyanonymous/ComfyUI.git",
+    "repo_url": "https://github.com/Comfy-Org/ComfyUI.git",
     "required_native_nodes": [
+      "CFGGuider",
+      "CLIPTextEncode",
       "CheckpointLoaderSimple",
-      "CLIPLoader",
+      "CreateVideo",
+      "EmptyLTXVLatentVideo",
+      "GetVideoComponents",
+      "ImageFromBatch",
+      "ImageScale",
+      "KSamplerSelect",
+      "LTXAVTextEncoderLoader",
       "LTXVAddGuide",
+      "LTXVAudioVAEDecode",
+      "LTXVAudioVAEEncode",
+      "LTXVAudioVAELoader",
+      "LTXVConcatAVLatent",
+      "LTXVConditioning",
       "LTXVCropGuides",
+      "LTXVEmptyLatentAudio",
+      "LTXVImgToVideoInplace",
+      "LTXVLatentUpsampler",
+      "LTXVModalityGuidance",
+      "LTXVPreprocess",
+      "LTXVSeparateAVLatent",
       "LatentUpscaleModelLoader",
-      "LTXVImgToVideo",
-      "LTXVScheduler"
+      "LoadAudio",
+      "LoadImage",
+      "LoadVideo",
+      "LoraLoaderModelOnly",
+      "ManualSigmas",
+      "PreviewAny",
+      "RandomNoise",
+      "SamplerCustomAdvanced",
+      "SaveVideo",
+      "SetLatentNoiseMask",
+      "SolidMask",
+      "TextGenerateLTX2Prompt",
+      "VAEDecodeTiled"
     ],
     "custom_nodes": [
       {
@@ -171,7 +201,7 @@
       "recommended": false,
       "comfy_subdir": "SEEDVR2",
       "filenames": ["seedvr2_ema_3b_fp8_e4m3fn.safetensors"],
-      "size_gb": 3.4,
+      "size_gb": 3.2,
       "min_bytes": 1000000000,
       "hf_repo": "numz/SeedVR2_comfyUI",
       "hf_file": "seedvr2_ema_3b_fp8_e4m3fn.safetensors",
@@ -187,7 +217,7 @@
       "recommended": false,
       "comfy_subdir": "SEEDVR2",
       "filenames": ["seedvr2_ema_7b_fp8_e4m3fn.safetensors"],
-      "size_gb": 7.4,
+      "size_gb": 7.7,
       "min_bytes": 2000000000,
       "hf_repo": "numz/SeedVR2_comfyUI",
       "hf_file": "seedvr2_ema_7b_fp8_e4m3fn.safetensors",
@@ -220,11 +250,12 @@
       "storage": "hf_cache",
       "hf_repo": "black-forest-labs/FLUX.2-klein-4B",
       "filenames": [],
-      "size_gb": 8.0,
+      "hf_ignore": ["flux-2-klein-4b.safetensors"],
+      "size_gb": 14.9,
       "min_bytes": 1000000000,
-      "gated": true,
-      "desc_en": "Fast 4-step image generator with multi-reference prompting (gated HF repo).",
-      "desc_de": "Schneller 4-Step-Bildgenerator mit Multi-Referenz-Prompting (HF-Token nötig)."
+      "gated": false,
+      "desc_en": "Fast 4-step image generator with multi-reference prompting.",
+      "desc_de": "Schneller 4-Step-Bildgenerator mit Multi-Referenz-Prompting."
     },
     {
       "id": "flux2_klein_9b",
@@ -235,11 +266,12 @@
       "storage": "hf_cache",
       "hf_repo": "black-forest-labs/FLUX.2-klein-9B",
       "filenames": [],
-      "size_gb": 18.0,
+      "hf_ignore": ["flux-2-klein-9b.safetensors"],
+      "size_gb": 32.4,
       "min_bytes": 2000000000,
       "gated": true,
-      "desc_en": "Higher-quality image generator for 12+ GB VRAM (gated HF repo).",
-      "desc_de": "Hochwertiger Bildgenerator ab 12 GB VRAM (HF-Token nötig)."
+      "desc_en": "Higher-quality image generator for 12+ GB VRAM (HF token and accepted licence required).",
+      "desc_de": "Hochwertiger Bildgenerator ab 12 GB VRAM (HF-Token und akzeptierte Lizenz nötig)."
     },
     {
       "id": "faceswap_inswapper",
@@ -346,7 +378,7 @@
       "note_de": "Entwickelt mit ♥ für lokale, private KI-Video- und Bildproduktion."
     },
     "third_party": [
-      { "name": "ComfyUI", "license": "GPL-3.0", "role": "Node-based AI workflow backend", "url": "https://github.com/comfyanonymous/ComfyUI" },
+      { "name": "ComfyUI", "license": "GPL-3.0", "role": "Node-based AI workflow backend", "url": "https://github.com/Comfy-Org/ComfyUI" },
       { "name": "LTX-2.3 (Lightricks)", "license": "LTX Open Weights License", "role": "Joint audio-video diffusion model", "url": "https://huggingface.co/Lightricks" },
       { "name": "Gemma 3 (Google)", "license": "Gemma Terms of Use", "role": "Text encoder & local prompt enhancement", "url": "https://ai.google.dev/gemma" },
       { "name": "FLUX.2 Klein (Black Forest Labs)", "license": "BFL Model License", "role": "Multi-reference local image generation", "url": "https://huggingface.co/black-forest-labs" },

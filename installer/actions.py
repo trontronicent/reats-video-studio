@@ -11,6 +11,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -148,6 +149,17 @@ def _runs(python_exe: str) -> bool:
     return os.path.isfile(python_exe) and P._run([python_exe, "-I", "-c", "pass"], timeout=30)[0] == 0
 
 
+def _wrong_python(python_exe: str, manifest: dict[str, Any]) -> str:
+    """Version of python_exe if the studio cannot use it, else ""."""
+    rc, out, _ = P._run([python_exe, "-I", "-c", "import sys; print('@@ver %d.%d' % sys.version_info[:2])"], timeout=30)
+    found = next((ln[6:].strip() for ln in out.splitlines() if ln.startswith("@@ver ")), "")
+    if rc != 0 or not found:
+        return ""
+    ver = tuple(int(x) for x in found.split("."))
+    ok = tuple(manifest.get("min_python") or [3, 10]) <= ver <= tuple(manifest.get("max_python") or [3, 12])
+    return "" if ok else found
+
+
 def default_venv_dir() -> str:
     return os.path.join(STUDIO_DIR, "venv")
 
@@ -252,6 +264,8 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
                         err("val.venv_dir_not_empty", path=vp["path"])
                     elif not _runs(os.path.join(raw, "Scripts", "python.exe")):
                         err("val.venv_broken", path=vp["path"])
+                    elif (wrong := _wrong_python(os.path.join(raw, "Scripts", "python.exe"), manifest)):
+                        err("val.venv_wrong_python", path=vp["path"], ver=wrong)
                     else:
                         warn("val.venv_reuse", path=vp["path"])
                 if "non_ascii_path" in (vp.get("warnings") or []):
@@ -262,7 +276,7 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
             if not py_path or not P._resolve_python_exe(py_path):
                 err("val.python_missing", path=py_path)
             else:
-                probe = P.probe_python(py_path, manifest)
+                probe = P.probe_python(py_path, manifest, deep=False)   # step 2 and the health check import everything
                 if not probe.get("ok"):
                     err("val.python_incompatible", path=py_path, ver=probe.get("version") or str(probe.get("error", "?")).strip()[-160:])
                 else:
@@ -506,12 +520,34 @@ class JobRunner:
         try:
             self.check_cancelled()
             assert proc.stdout is not None
-            for raw in proc.stdout:
+            lines: queue.Queue[str | None] = queue.Queue()
+
+            def read(stream: Any) -> None:
+                try:
+                    for raw_line in stream:
+                        lines.put(raw_line)
+                except (OSError, ValueError):
+                    pass
+                lines.put(None)
+
+            threading.Thread(target=read, args=(proc.stdout,), daemon=True).start()
+            ended = 0.0
+            while True:
+                try:
+                    raw = lines.get(timeout=0.2)
+                except queue.Empty:
+                    raw = ""
+                if raw is None:
+                    break
                 line = raw.rstrip()
                 if line:
                     self._tail.append(line)
                     self.log(line)
                 self.check_cancelled()
+                if proc.poll() is not None:
+                    ended = ended or time.monotonic()
+                    if time.monotonic() - ended > 5:    # someone else still holds the output open
+                        break
             rc = proc.wait()
             self.check_cancelled()          # a killed process ends the loop silently: report "cancelled", not "failed"
             return rc
@@ -726,11 +762,12 @@ class JobRunner:
         ids = []
         if mode in ("fresh", "repair_venv"):
             ids += ["venv", "packages"]
+        comfy_dir = _pipeline_comfy_dir(cfg)
+        if _installs_comfy(cfg, mode) or (mode in ("fresh", "repair_venv") and _is_comfy(comfy_dir)):
+            ids.append("comfyui")
+        if _node_ids(cfg, mode, comfy_dir):
+            ids.append("nodes")
         if mode in ("fresh", "manage_models"):
-            if cfg.get("comfy_action") == "install":
-                ids.append("comfyui")
-            if cfg.get("install_custom_nodes"):
-                ids.append("nodes")
             if cfg.get("download_models"):
                 ids.append("models")
         ids += ["config", "verify"]
@@ -822,8 +859,13 @@ class JobRunner:
         if "torch" not in info:
             raise make_error("venv_failed", {"path": py_exe}, str(info.get("error", "python probe failed")))
         torch, versions = info.get("torch") or {}, info.get("versions") or {}
-        reinstall = (mode == "repair_venv" and bool(cfg.get("reinstall_torch"))) or bool(torch.get("error"))
         trio = ["torch", "torchvision", "torchaudio"]
+        broken = set(info.get("broken") or [])
+        codes = {c.get("code") for c in info.get("conflicts") or []}
+        outdated = bool(codes & {"torch_abi_mismatch", "torch_too_old"})
+        # a package that is still registered but damaged or gone would be skipped as "already installed"
+        reinstall = ((mode == "repair_venv" and (bool(cfg.get("reinstall_torch")) or outdated)) or bool(torch.get("error"))
+                     or bool(broken.intersection(trio)) or (bool(versions.get("torch")) and not torch.get("installed")))
         if reinstall or not torch.get("installed") or any(not versions.get(n) for n in trio):
             self._set_step("packages", pct=20, detail=f"Installing PyTorch ({wheel})...")
             force: list[str] = []
@@ -837,10 +879,34 @@ class JobRunner:
                 if not (p.get("optional_if_tool") == "ffmpeg" and has_ffmpeg)]
         if cfg.get("install_image_faceswap_pkgs", True):
             pkgs.extend(p["pip"] for p in manifest.get("python_packages", {}).get("image_and_faceswap", []))
+        minimum = {"diffusers": "diffusers>=0.37"} if "diffusers_too_old" in codes else {}
+        damaged = broken | {n for n in [*(info.get("missing_core") or []), *(info.get("missing_extra") or [])] if versions.get(n)}
+        redo = [n for n in pkgs if n in damaged]
+        force = []
+        if redo:
+            self.log(f"Reinstalling damaged packages: {', '.join(redo)}")
+            if uv:
+                force = [a for n in redo for a in ("--reinstall-package", n)]
+            else:
+                self._pip(uv, py_exe, ["--force-reinstall", "--no-deps", *redo], "damaged packages")
         self._set_step("packages", pct=60, detail=f"Installing {len(pkgs)} packages...")
-        self._pip(uv, py_exe, pkgs, "Python packages")
+        self._pip(uv, py_exe, [*force, *(minimum.get(n, n) for n in pkgs)], "Python packages")
+        if redo:
+            self._repair_dependencies(uv, py_exe, manifest, pkgs)
         self._set_step("packages", status="done", pct=100, detail=f"{len(pkgs)} packages OK")
         self.milestone("done", "ms.pkgs_done", params={"count": len(pkgs)}, detail=wheel, log_text=f"✓ Python packages done ({len(pkgs)} packages)")
+
+    def _repair_dependencies(self, uv: str, py_exe: str, manifest: dict[str, Any], pkgs: list[str]) -> None:
+        """A package can still fail although it was just reinstalled: then something it depends on is damaged."""
+        still = [n for n in (P.probe_python(py_exe, manifest).get("broken") or []) if n in pkgs]
+        deps = P.dependency_closure(py_exe, still) if still else []
+        if not deps:
+            return
+        self.log(f"Still not loadable: {', '.join(still)}. Reinstalling their dependencies: {', '.join(deps)}")
+        if uv:
+            self._pip(uv, py_exe, [*(a for n in deps for a in ("--reinstall-package", n)), *still], "package dependencies")
+        else:
+            self._pip(uv, py_exe, ["--force-reinstall", "--no-deps", *deps], "package dependencies")
 
     def _requirements(self, uv: str, py_exe: str, folder: str, name: str, readonly: bool, *, required: bool) -> bool:
         """Install folder/requirements.txt. False = failed or skipped for a reason the user should see."""
@@ -852,14 +918,32 @@ class JobRunner:
             return False
         if not uv:
             self._ensure_pip(py_exe)
+        pins = self._torch_pins(py_exe)
         try:
-            self._pip(uv, py_exe, ["-r", req], f"{name} requirements")
+            self._pip(uv, py_exe, ["-r", req, *(["-c", pins] if pins else [])], f"{name} requirements")
         except InstallerError as e:
             if required:
                 raise
             self.milestone("warn", "ms.node_req_failed", params={"name": name}, detail=req, log_text=f"! {e}")
             return False
+        finally:
+            if pins:
+                try:
+                    os.remove(pins)
+                except OSError:
+                    pass
         return True
+
+    def _torch_pins(self, py_exe: str) -> str:
+        """Constraints file holding PyTorch at the installed build: a requirements file must never swap the CUDA wheels for PyPI's."""
+        have = P.installed_versions(py_exe, ["torch", "torchvision", "torchaudio"]) or {}
+        lines = [f"{n}=={v}" for n, v in have.items() if v]
+        if not lines:
+            return ""
+        fd, path = tempfile.mkstemp(prefix="rvs_torch_", suffix=".txt")
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write("\n".join(lines) + "\n")
+        return path
 
     def _download_models(self, cfg: dict[str, Any], manifest: dict[str, Any], py_exe: str, comfy_dir: str) -> None:
         dl_ids = cfg.get("download_models") or []
@@ -885,7 +969,8 @@ class JobRunner:
                     env["HF_TOKEN"] = token
                 if hf_home:
                     env["HF_HOME"] = hf_home
-                code = f"from huggingface_hub import snapshot_download; snapshot_download({spec['hf_repo']!r})"
+                code = ("from huggingface_hub import snapshot_download; "
+                        f"snapshot_download({spec['hf_repo']!r}, ignore_patterns={list(spec.get('hf_ignore') or [])!r})")
                 self.run_checked([py_exe, "-c", code], "download_failed", name, env=env)
                 detail = spec["hf_repo"]
             else:
@@ -917,6 +1002,13 @@ class JobRunner:
             issues.append(("verify.python", {"path": py_exe or "–"}))
         else:
             torch = py.get("torch") or {}
+            if py.get("broken"):
+                issues.append(("verify.broken_pkgs", {"pkgs": ", ".join(py["broken"])}))
+            found = {c.get("code") for c in py.get("conflicts") or []}
+            for code, key in (("torch_abi_mismatch", "verify.torch_mismatch"), ("torch_too_old", "verify.torch_old"),
+                              ("diffusers_too_old", "verify.diffusers_old")):
+                if code in found:
+                    issues.append((key, {}))
             if py.get("missing_core"):
                 issues.append(("verify.missing_pkgs", {"pkgs": ", ".join(py["missing_core"])}))
             if not torch.get("installed"):
@@ -928,6 +1020,12 @@ class JobRunner:
             issues.append(("verify.no_comfy", {"path": comfy_dir or "–"}))
         elif comfy.get("missing_native_nodes"):
             issues.append(("verify.nodes", {"nodes": ", ".join(comfy["missing_native_nodes"][:5])}))
+        if py.get("ok") and comfy.get("exists") and not comfy.get("error"):
+            reqs = P.check_comfy_requirements(py_exe, comfy["path"])
+            for kind, key in (("missing", "verify.comfy_reqs"), ("missing_optional", "verify.comfy_reqs_opt")):
+                if reqs[kind]:
+                    more = f" +{len(reqs[kind]) - 6}" if len(reqs[kind]) > 6 else ""
+                    issues.append((key, {"pkgs": ", ".join(reqs[kind][:6]) + more}))
         search = cfg.get("model_search_paths") or []
         if not any("ltx" in n.lower() for n in modelpaths.list_models("checkpoints", comfy_dir, search)):
             issues.append(("verify.no_checkpoint", {}))
@@ -940,7 +1038,7 @@ class JobRunner:
         py_exe = P._resolve_python_exe(raw_py) or raw_py.strip('"').strip("'")
         if cfg.get("venv_action", "create") == "create" and mode in ("config_only", "manage_models"):
             py_exe = P._resolve_python_exe(cfg.get("venv_dir") or "") or py_exe
-        comfy_dir = P.resolve_comfy_dir(cfg.get("comfy_dir") or "") or os.path.join(os.path.dirname(STUDIO_DIR), "ComfyUI")
+        comfy_dir = _pipeline_comfy_dir(cfg)
         studio_port = parse_port(cfg.get("studio_port"), 8190) or 8190
         comfy_port = parse_port(cfg.get("comfy_port"), 8189) or 8189
         readonly = cfg.get("venv_action") == "existing" and bool(cfg.get("venv_readonly")) and mode != "repair_venv"
@@ -958,20 +1056,24 @@ class JobRunner:
             else:
                 self._packages_step(cfg, manifest, mode, uv, py_exe)
 
-        # 3. ComfyUI install
-        if mode in ("fresh", "manage_models") and cfg.get("comfy_action") == "install":
+        # 3. ComfyUI: install it if asked. The studio starts ComfyUI with its own Python, so a new or repaired
+        #    venv also needs the requirements of a ComfyUI that was already there.
+        install = _installs_comfy(cfg, mode)
+        if install or (mode in ("fresh", "repair_venv") and _is_comfy(comfy_dir)):
             self._set_step("comfyui", status="running", pct=10, detail=comfy_dir)
-            if not _is_comfy(comfy_dir):
+            if install and not _is_comfy(comfy_dir):
                 self._clone(manifest["comfyui"]["repo_url"], comfy_dir, "ComfyUI")
             self._set_step("comfyui", pct=60, detail="Installing ComfyUI requirements...")
-            self._requirements(uv, py_exe, comfy_dir, "ComfyUI", readonly, required=True)
+            ready = self._requirements(uv, py_exe, comfy_dir, "ComfyUI", readonly, required=True)
             self._set_step("comfyui", status="done", pct=100, detail=comfy_dir)
-            self.milestone("done", "ms.comfy_done", detail=comfy_dir, log_text=f"✓ ComfyUI done ({comfy_dir})")
+            if install or ready:
+                key = "ms.comfy_done" if install else "ms.comfy_reqs_done"
+                self.milestone("done", key, detail=comfy_dir, log_text=f"✓ ComfyUI done ({comfy_dir})")
 
         # 4. Custom Nodes
         node_issues: list[tuple[str, dict[str, Any]]] = []
-        node_ids = cfg.get("install_custom_nodes") or []
-        if mode in ("fresh", "manage_models") and node_ids:
+        node_ids = _node_ids(cfg, mode, comfy_dir)
+        if node_ids:
             self._set_step("nodes", status="running", pct=10, detail=", ".join(node_ids))
             cn_root = os.path.join(comfy_dir, "custom_nodes")
             os.makedirs(cn_root, exist_ok=True)
@@ -1051,6 +1153,24 @@ class JobRunner:
                 "comfy_check": comfy_check, "issues": [{"key": k, "params": p} for k, p in issues], "studio_url": url}
 
 
+def _pipeline_comfy_dir(cfg: dict[str, Any]) -> str:
+    return P.resolve_comfy_dir(cfg.get("comfy_dir") or "") or os.path.join(os.path.dirname(STUDIO_DIR), "ComfyUI")
+
+
+def _installs_comfy(cfg: dict[str, Any], mode: str) -> bool:
+    return mode in ("fresh", "manage_models") and cfg.get("comfy_action") == "install"
+
+
+def _node_ids(cfg: dict[str, Any], mode: str, comfy_dir: str) -> list[str]:
+    """Selected custom nodes; for a new or repaired venv also the known ones already in ComfyUI (they need their requirements)."""
+    ids = list(cfg.get("install_custom_nodes") or []) if mode in ("fresh", "manage_models") else []
+    if mode in ("fresh", "repair_venv"):
+        for node in P.load_manifest().get("comfyui", {}).get("custom_nodes", []):
+            if node["id"] not in ids and _non_empty_dir(os.path.join(comfy_dir, "custom_nodes", node["dir_name"])):
+                ids.append(node["id"])
+    return ids
+
+
 LAUNCHER = r"""@echo off
 setlocal EnableExtensions DisableDelayedExpansion
 chcp 65001 >nul
@@ -1067,6 +1187,9 @@ if not defined STUDIO_PYTHON if exist "%~dp0..\venv\Scripts\python.exe" set "STU
 
 if not defined STUDIO_PYTHON goto repair
 if not exist "%STUDIO_PYTHON%" goto repair
+rem an emptied python.exe would make cmd open a blocking Windows dialog (links also report size 0, they are fine)
+for %%F in ("%STUDIO_PYTHON%") do (set "PY_SIZE=%%~zF" & set "PY_ATTR=%%~aF")
+if "%PY_SIZE%"=="0" if "%PY_ATTR:l=%"=="%PY_ATTR%" goto repair
 "%STUDIO_PYTHON%" -c "pass" >nul 2>&1
 if errorlevel 1 goto repair
 

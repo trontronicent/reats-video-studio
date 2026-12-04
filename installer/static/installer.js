@@ -279,7 +279,7 @@
       } else if (Number(S.cfg.studio_port) === Number(S.cfg.comfy_port)) {
         errs.push(t("val.same_port", { port: S.cfg.studio_port }));
       } else if (S.probes.studio_port && !S.probes.studio_port.free && S.probes.studio_port.service !== "video_studio") {
-        errs.push(t("val.studio_port_busy", { port: S.cfg.studio_port, service: S.probes.studio_port.service || "?" }));
+        errs.push(t("val.studio_port_busy", { port: S.cfg.studio_port, service: S.probes.studio_port.service === "comfyui" ? "ComfyUI" : t("s5.port_other") }));
       }
     }
 
@@ -862,6 +862,18 @@
       </div>`;
   }
 
+  function studioPortPill(sp) {
+    const [cls, key] = sp.free ? ["ok", "s3.port_free"]
+      : sp.service === "video_studio" ? ["info", "s5.port_studio"] : ["err", "s5.port_busy"];
+    return `<span class="pill ${cls}">Port ${sp.port}: ${esc(t(key))}</span>`;
+  }
+
+  // the same rule the server applies: drive letter plus slash, or a network share
+  const isFullPath = (p) => {
+    const m = /^(?:[^\\/]:|[\\/]{2}[^\\/]+[\\/][^\\/]+)([\\/].*)$/.exec(String(p || "").trim().replace(/^["']+|["']+$/g, ""));
+    return !!m && !/[<>:"|?*]/.test(m[1]);
+  };
+
   function renderS5() {
     const op = S.probes.output;
     const sp = S.probes.studio_port;
@@ -879,7 +891,9 @@
           </div>
           <div class="hint">${esc(t("s5.output_hint"))}</div>
           ${op ? `<div style="margin-top:8px">
-            ${!op.writable
+            ${S.cfg.output_dir.trim() && !isFullPath(S.cfg.output_dir)
+              ? `<span class="pill err">${esc(t("val.path_invalid", { path: S.cfg.output_dir }))}</span>`
+              : !op.writable
               ? `<span class="pill err">${esc(t("s5.not_writable"))}</span>`
               : (op.free_gb < 20
                 ? `<span class="pill warn">${esc(t("s5.disk_low", { free: op.free_gb, drive: op.drive }))}</span>`
@@ -891,7 +905,7 @@
           <div class="field" style="margin-bottom:0">
             <label>${esc(t("s5.studio_port"))}</label>
             <input id="in_studio_port" type="number" min="1024" max="65535" value="${esc(S.cfg.studio_port)}">
-            ${sp ? `<div style="margin-top:6px"><span class="pill ${sp.free ? "ok" : "warn"}">Port ${sp.port}: ${sp.free ? "free" : (sp.service || "busy")}</span></div>` : ""}
+            ${sp ? `<div style="margin-top:6px">${studioPortPill(sp)}</div>` : ""}
           </div>
           <div class="field expert-only" style="margin-bottom:0">
             <label>${esc(t("s5.comfy_args"))}</label>
@@ -979,6 +993,7 @@
     const valWarns = (val && val.warnings) || [];
     const blockedSteps = getAllBlockingSteps();
     const hasBlockers = valErrs.length > 0 || blockedSteps.length > 0;
+    const listed = new Set(blockedSteps.map((bs) => bs.errs[0]));   // do not repeat them below
     return `
       <h1 class="stitle">${esc(t("s6.title"))}</h1>
       <p class="ssub">${esc(t("s6.sub"))}</p>
@@ -992,7 +1007,7 @@
               <span>• <b>${esc(t(bs.key))}:</b> ${esc(bs.errs[0])}</span>
               <button class="btn sm err" data-jump-step="${bs.id}" type="button">${esc(t("val.fix_step"))} →</button>
             </div>`).join("")}
-          ${valErrs.map((e) => `<div>• ${esc(t(e.key, e.params || {}))}</div>`).join("")}
+          ${valErrs.map((e) => t(e.key, e.params || {})).filter((m) => !listed.has(m)).map((m) => `<div>• ${esc(m)}</div>`).join("")}
         </div>` : ""}
 
       ${valWarns.length ? `
@@ -1406,8 +1421,7 @@
       S.cfg.python_path = ex.STUDIO_PYTHON;
     } else if (boot.discovered_venvs && boot.discovered_venvs.length) {
       S.cfg.venv_action = "existing";
-      S.cfg.python_path = boot.discovered_venvs[0].path;
-      S.probes.python = boot.discovered_venvs[0];
+      S.cfg.python_path = boot.discovered_venvs[0].path;   // step 2 probes it again, including the import check
     }
     S.cfg.flux_python = ex.STUDIO_FLUX_PYTHON || "";
     S.cfg.comfy_port = Number(ex.COMFYUI_PORT) || boot.manifest.ports.comfyui_default;
