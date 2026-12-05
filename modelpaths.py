@@ -8,6 +8,16 @@ import os
 MODEL_EXTS = (".safetensors", ".ckpt", ".gguf", ".pt")
 ALIASES = {"text_encoders": ("text_encoders", "clip"), "diffusion_models": ("diffusion_models", "unet")}
 MAX_DEPTH = 4
+# the model folders the installer maps from a search path into extra_model_paths.yaml
+MODEL_SUBDIRS = ("checkpoints", "text_encoders", "clip", "latent_upscale_models", "loras", "vae", "diffusion_models", "unet",
+                 "upscale_models", "SEEDVR2")
+
+
+def is_flat(folder: str) -> bool:
+    """A search path without any model subfolder holds its models loose: it then stands for every model category.
+    One with subfolders is used only through them, or every file would be listed a second time under its
+    subfolder name (ComfyUI walks the folders recursively)."""
+    return not any(os.path.isdir(os.path.join(folder, s)) for s in MODEL_SUBDIRS)
 
 
 def _yaml_roots(comfy_dir: str, subs: tuple[str, ...]) -> list[str]:
@@ -39,10 +49,11 @@ def roots(category: str, comfy_dir: str, search_paths: list[str] | None = None) 
     subs = ALIASES.get(category, (category,))
     cands = [os.path.join(comfy_dir, "models", s) for s in subs] if comfy_dir else []
     for sp in search_paths or []:
-        for s in subs:
-            # same rule as the installer's extra_model_paths.yaml block: a folder without that subfolder is used flat
-            d = os.path.join(sp, s)
-            cands.append(d if os.path.isdir(d) else sp)
+        # same rule as the installer's extra_model_paths.yaml block: subfolders if there are any, else the folder itself
+        if is_flat(sp):
+            cands.append(sp)
+        else:
+            cands += [os.path.join(sp, s) for s in subs]
     cands += _yaml_roots(comfy_dir, subs)
     out, seen = [], set()
     for c in cands:
@@ -64,6 +75,23 @@ def list_models(category: str, comfy_dir: str, search_paths: list[str] | None = 
                 if fn.lower().endswith(MODEL_EXTS):
                     found.add(os.path.relpath(os.path.join(dirpath, fn), root))
     return sorted(found, key=str.lower)
+
+
+def model_copies(category: str, comfy_dir: str, search_paths: list[str] | None = None) -> list[list[str]]:
+    """Per name list_models gives: the full paths of every copy, in the order ComfyUI searches its folders.
+    ComfyUI loads the first one; the others are shadowed by it."""
+    folders = roots(category, comfy_dir, search_paths)
+    out = []
+    for name in list_models(category, comfy_dir, search_paths):
+        copies = [p for p in (os.path.join(r, name) for r in folders) if os.path.isfile(p)]
+        if copies:
+            out.append(copies)
+    return out
+
+
+def model_files(category: str, comfy_dir: str, search_paths: list[str] | None = None) -> list[str]:
+    """Full path of the copy ComfyUI loads, per name list_models gives."""
+    return [copies[0] for copies in model_copies(category, comfy_dir, search_paths)]
 
 
 def is_gemma(name: str) -> bool:

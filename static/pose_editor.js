@@ -8,6 +8,11 @@ const PoseEditor = (() => {
   let view = { s: 1, x: 0, y: 0, auto: true }, under = null, underAlpha = 0.45, drag = null, hover = null, space = false;
   let showHands = true, showFace = true, showHead = true, showLegs = true, anchored = false, detecting = null, saved = [], opener = null;
   const $ = s => root.querySelector(s);
+  const UNDER_DEF = () => ({ mode: "fit", zoom: 1, x: 0, y: 0, move: false });
+  let uview = UNDER_DEF();
+  const SIZES = [[768, 448], [448, 768], [960, 576], [576, 960], [768, 768], [1024, 1024], [1280, 704], [704, 1280], [1920, 1088], [1088, 1920]];
+  const grid = () => (o && o.video ? 64 : 32);          // same rounding the forms apply while a pose is on
+  const snapSide = v => Math.max(256, Math.min(2048, Math.round((+v || 0) / grid()) * grid()));
   const PRESET_NAMES = ["stand", "tpose", "arms_up", "hips", "wave", "point", "walk", "run", "sit", "kneel", "jump", "back"];
 
   function build() {
@@ -15,11 +20,18 @@ const PoseEditor = (() => {
     root.className = "modal pe-modal"; root.id = "m_pose"; root.hidden = true;
     root.innerHTML = `<div class="pe-box" role="dialog" aria-modal="true">
       <div class="pe-head">
-        <b data-i18n="pose.editor"></b><span class="kv pe-size"></span>
+        <b data-i18n="pose.editor"></b>
+        <div class="pe-res">
+          <select class="pe-sizes" data-i18n-title="pose.size_preset_tip"></select>
+          <input type="number" class="pe-w" min="256" max="2048" data-i18n-title="pose.width_tip">
+          <button class="btn sm ghost" data-a="swap" data-i18n-title="pose.swap_tip">⇄</button>
+          <input type="number" class="pe-h" min="256" max="2048" data-i18n-title="pose.height_tip">
+        </div>
         <span class="pe-sp"></span>
         <button class="btn sm ghost" data-a="undo" data-i18n-title="pose.undo">↶</button>
         <button class="btn sm ghost" data-a="redo" data-i18n-title="pose.redo">↷</button>
         <button class="btn sm ghost" data-a="fit" data-i18n="pose.fit_view"></button>
+        <button class="btn sm ghost" data-a="fitfig" data-i18n="pose.fit_figure"></button>
         <button class="btn sm" data-a="cancel" data-i18n="pose.cancel"></button>
         <button class="btn sm pri" data-a="apply" data-i18n="pose.apply"></button>
       </div>
@@ -63,21 +75,26 @@ const PoseEditor = (() => {
             <button class="btn sm" data-a="imp_png" data-i18n="pose.from_picture"></button>
             <button class="btn sm ghost" data-a="imp_json" data-i18n="pose.from_json"></button>
           </div>
+          <div class="hint warn pe-detnote" hidden></div>
           <div class="lbl" data-i18n="pose.underlay"></div>
           <div class="pe-row">
             <button class="btn sm ghost" data-a="under" data-i18n="pose.underlay_load"></button>
             <button class="btn sm ghost" data-a="under_off" data-i18n="pose.underlay_off" hidden></button>
           </div>
-          <input type="range" class="pe-alpha" min="0.05" max="1" step="0.05" value="0.45" hidden>
+          <input type="range" class="pe-alpha" min="0.05" max="1" step="0.05" value="0.45" data-i18n-title="pose.alpha_tip" hidden>
+          <div class="pe-uctl" hidden>
+            <div class="seg two pe-umode"><button type="button" data-u="fit" data-i18n="pose.u_fit"></button><button type="button" data-u="fill" data-i18n="pose.u_fill"></button></div>
+            <div class="pe-row"><button class="btn sm ghost" data-a="umove" data-i18n="pose.u_move"></button><button class="btn sm ghost" data-a="ureset" data-i18n="pose.u_reset"></button></div>
+          </div>
           <div class="lbl" data-i18n="pose.saved"></div>
-          <div class="pe-row"><input type="text" class="pe-name" data-i18n-ph="pose.name_ph" maxlength="60"><button class="btn sm" data-a="save" data-i18n="pose.save"></button></div>
+          <div class="pe-row"><input type="text" class="pe-name" data-i18n-title="pose.name_tip" data-i18n-ph="pose.name_ph" maxlength="60"><button class="btn sm" data-a="save" data-i18n="pose.save"></button></div>
           <div class="pe-lib"></div>
           <div class="lbl" data-i18n="pose.export"></div>
-          <div class="pe-row"><button class="btn sm ghost" data-a="exp_png">PNG</button><button class="btn sm ghost" data-a="exp_json">JSON</button></div>
+          <div class="pe-row"><button class="btn sm ghost" data-a="exp_png" data-i18n-title="pose.exp_png_tip">PNG</button><button class="btn sm ghost" data-a="exp_json" data-i18n-title="pose.exp_json_tip">JSON</button></div>
         </div>
       </div>
       <div class="pe-time">
-        <button class="btn sm" data-a="play">▶</button>
+        <button class="btn sm" data-a="play" data-i18n-title="pose.play_tip">▶</button>
         <span class="kv pe-clock"></span>
         <div class="pe-track" tabindex="0"><div class="pe-head-line"></div></div>
         <button class="btn sm" data-a="addkey" data-i18n="pose.add_key"></button>
@@ -92,6 +109,9 @@ const PoseEditor = (() => {
     root.querySelectorAll("[data-hand]").forEach(s => s.onchange = () => { const v = s.value; if (v === "keep") return; edit(p => M.makeHand(p, s.dataset.hand, v)); });
     root.querySelectorAll("[data-show]").forEach(c => c.onchange = () => { const k = c.dataset.show; if (k === "hands") showHands = c.checked; else if (k === "face") showFace = c.checked; else if (k === "legs") showLegs = c.checked; else showHead = c.checked; syncShow(); render(); });
     $(".pe-alpha").oninput = e => { underAlpha = +e.target.value; render(); };
+    $(".pe-sizes").onchange = e => { const [w, h] = e.target.value.split("x").map(Number); if (w) setSize(w, h); };
+    $(".pe-w").onchange = e => setSize(e.target.value, doc.h);
+    $(".pe-h").onchange = e => setSize(doc.w, e.target.value);
     cv.addEventListener("pointerdown", down);
     cv.addEventListener("pointermove", move);
     cv.addEventListener("pointerup", up);
@@ -119,6 +139,7 @@ const PoseEditor = (() => {
     o = opts; opener = document.activeElement;
     let d = opts.doc && M.docHasContent(opts.doc) ? M.normDoc(opts.doc) : { w: opts.W, h: opts.H, keys: [{ sec: 0, people: [M.preset("stand", opts.W, opts.H)] }] };
     if (d.w !== opts.W || d.h !== opts.H) d = M.fitInto(d, opts.W, opts.H);
+    uview.move = false;
     if (!opts.video) d.keys = [{ sec: 0, people: d.keys[0].people }];
     doc = d; sel = 0; selPt = null; sec = doc.keys[0].sec; undo = []; redo = []; dirty = false; view.auto = true; drag = null;
     const show = opts.show || {};
@@ -164,7 +185,27 @@ const PoseEditor = (() => {
   }
   function step(from, to) {
     if (!from.length) return;
-    to.push(snapshot()); doc = JSON.parse(from.pop()); dirty = true; sel = Math.max(0, Math.min(sel, people().length - 1)); ui();
+    const w = doc.w, h = doc.h;
+    to.push(snapshot()); doc = JSON.parse(from.pop()); dirty = true; sel = Math.max(0, Math.min(sel, people().length - 1));
+    if (doc.w !== w || doc.h !== h) fitView();
+    ui();
+  }
+  /** another canvas size: the pose is scaled uniformly and centred, "apply" hands the size back to the form */
+  function setSize(w, h) {
+    w = snapSide(w); h = snapSide(h);
+    if (w !== doc.w || h !== doc.h) { stopPlay(); const before = snapshot(); doc = M.fitInto(doc, w, h); remember(before); fitView(); }
+    ui();
+  }
+  function fitFigure() {
+    const before = snapshot();
+    M.fitFigures(doc); remember(before); fitView(); ui();
+    toast(t(before === snapshot() ? "pose.fit_figure_same" : "pose.fit_figure_done"));
+  }
+  /** "fit view": the canvas and every point, also those dragged outside */
+  function showAll() {
+    fitView(); render();
+    const n = M.outside(doc);
+    toast(n ? t("pose.view_outside", { n }) : t("pose.view_done"));
   }
   /** figures are added to / removed from every keyframe, so their numbering stays the same over time */
   function addPerson(p) {
@@ -197,8 +238,10 @@ const PoseEditor = (() => {
   /* ------------------------------------------------ canvas */
   function fitView() {
     const r = $(".pe-stage").getBoundingClientRect();
-    const s = Math.min((r.width - 40) / doc.w, (r.height - 40) / doc.h) || 1;
-    view = { s: Math.max(0.02, s), x: (r.width - doc.w * s) / 2, y: (r.height - doc.h * s) / 2, auto: true };
+    const b = M.docBounds(doc) || { x: 0, y: 0, w: 0, h: 0 };
+    const x0 = Math.min(0, b.x), y0 = Math.min(0, b.y), w = Math.max(doc.w, b.x + b.w) - x0, h = Math.max(doc.h, b.y + b.h) - y0;
+    const s = Math.max(0.02, Math.min((r.width - 40) / w, (r.height - 40) / h) || 1);
+    view = { s, x: (r.width - w * s) / 2 - x0 * s, y: (r.height - h * s) / 2 - y0 * s, auto: true };
   }
   const toDoc = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left - view.x) / view.s, (e.clientY - r.top - view.y) / view.s]; };
   const toScr = q => [view.x + q[0] * view.s, view.y + q[1] * view.s];
@@ -239,6 +282,7 @@ const PoseEditor = (() => {
   }
   function down(e) {
     cv.focus(); cv.setPointerCapture(e.pointerId); stopPlay();
+    if (uview.move && under && e.button === 0 && !space) { drag = { type: "under", x: e.clientX, y: e.clientY, ux: uview.x, uy: uview.y }; return; }
     if (e.button === 1 || space) { drag = { type: "pan", x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; e.preventDefault(); return; }
     const h = hit(e), at = toDoc(e);
     if (e.button === 2) {                                         // right click: hide a joint
@@ -255,8 +299,10 @@ const PoseEditor = (() => {
     ui();
   }
   function move(e) {
+    if (!drag && uview.move && under) { hover = null; cv.style.cursor = space ? "grab" : "move"; $(".pe-tip").hidden = true; render(); return; }
     if (!drag) { hover = hit(e); cv.style.cursor = space ? "grab" : !hover ? "default" : hover.type === "scale" ? "nwse-resize" : hover.type === "rotate" ? "crosshair" : hover.type === "person" ? "move" : "pointer"; tip(e); render(); return; }
     if (drag.type === "pan") { view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y; view.auto = false; render(); return; }
+    if (drag.type === "under") { uview.x = drag.ux + (e.clientX - drag.x) / view.s; uview.y = drag.uy + (e.clientY - drag.y) / view.s; render(); return; }
     const at = toDoc(e);
     if (!drag.moved && Math.hypot(at[0] - drag.from[0], at[1] - drag.from[1]) * view.s < 3) return;
     drag.moved = true;
@@ -279,7 +325,7 @@ const PoseEditor = (() => {
   }
   function up() { if (drag && drag.moved) { remember(drag.before); ui(); } drag = null; }
   function dbl(e) {                       // double click on empty space: new figure there
-    if (hit(e)) return;
+    if (uview.move || hit(e)) return;
     const at = toDoc(e);
     if (at[0] < 0 || at[1] < 0 || at[0] > doc.w || at[1] > doc.h) return;
     const p = M.preset("stand", doc.w, doc.h * 0.8), b = M.bbox(p);
@@ -287,6 +333,7 @@ const PoseEditor = (() => {
   }
   function wheel(e) {
     e.preventDefault();
+    if (uview.move && under) { uview.zoom = Math.max(0.05, Math.min(20, uview.zoom * (e.deltaY < 0 ? 1.05 : 1 / 1.05))); render(); return; }
     if (e.ctrlKey || e.metaKey) {                   // Ctrl+wheel: resize the selected figure
       const p = people()[sel]; if (!p) return; const b = M.bbox(p); if (!b) return;
       edit(q => M.scaleAbout(q, e.deltaY < 0 ? 1.04 : 1 / 1.04, b.x + b.w / 2, b.y + b.h / 2)); return;
@@ -310,8 +357,10 @@ const PoseEditor = (() => {
     const w = doc.w * view.s, h = doc.h * view.s;
     g.fillStyle = "#000"; g.fillRect(view.x, view.y, w, h);
     if (under) {
-      const s = Math.min(doc.w / under.width, doc.h / under.height) * view.s;
-      g.globalAlpha = underAlpha; g.drawImage(under, view.x + (w - under.width * s) / 2, view.y + (h - under.height * s) / 2, under.width * s, under.height * s); g.globalAlpha = 1;
+      const pick = uview.mode === "fill" ? Math.max : Math.min, s = pick(doc.w / under.width, doc.h / under.height) * uview.zoom * view.s;
+      g.save(); g.beginPath(); g.rect(view.x, view.y, w, h); g.clip();
+      g.globalAlpha = underAlpha; g.drawImage(under, view.x + (w - under.width * s) / 2 + uview.x * view.s, view.y + (h - under.height * s) / 2 + uview.y * view.s, under.width * s, under.height * s);
+      g.restore();
     }
     const css = n => getComputedStyle(root).getPropertyValue(n).trim();
     g.strokeStyle = css("--line2") || "#444"; g.lineWidth = 1; g.strokeRect(view.x - .5, view.y - .5, w + 1, h + 1);
@@ -344,8 +393,8 @@ const PoseEditor = (() => {
   function ui() {
     const list = people();
     sel = Math.max(0, Math.min(sel, list.length - 1));
-    $(".pe-size").textContent = `${doc.w}×${doc.h}`;
-    $(".pe-people").innerHTML = list.map((_, i) => `<span class="chip${i === sel ? " on" : ""}" data-p="${i}">${esc(t("pose.figure", { n: i + 1 }))}</span>`).join("") || `<span class="hint">${esc(t("pose.no_figure"))}</span>`;
+    sizeUi(); underUi();
+    $(".pe-people").innerHTML = list.map((_, i) => `<span class="chip${i === sel ? " on" : ""}" data-p="${i}" title="${esc(t("pose.figure_tip"))}">${esc(t("pose.figure", { n: i + 1 }))}</span>`).join("") || `<span class="hint">${esc(t("pose.no_figure"))}</span>`;
     const p = list[sel];
     root.querySelectorAll("[data-hand]").forEach(s => {
       const has = !!(p && p[s.dataset.hand]);
@@ -355,9 +404,27 @@ const PoseEditor = (() => {
     for (const a of ["dup", "mirror", "delp", "restore"]) $(`[data-a="${a}"]`).disabled = !p;
     $('[data-a="noface"]').disabled = !p || !p.face.length;
     $('[data-a="undo"]').disabled = !undo.length; $('[data-a="redo"]').disabled = !redo.length;
+    const canDet = detAvailable(), detMsg = canDet ? "" : detMissingMsg();
+    for (const a of ["imp_photo", "imp_photo_lib"]) { const el = $(`[data-a="${a}"]`); el.disabled = !canDet; el.title = detMsg; }
+    $(".pe-detnote").hidden = canDet;
+    if (!canDet) $(".pe-detnote").textContent = detMsg;
     $(".pe-presets").querySelectorAll("button").length || fillPresets();
     $(".pe-presets").querySelectorAll("button").forEach(b => b.title = t("pose.p_" + b.dataset.preset));
     timeline(); render();
+  }
+  function sizeUi() {
+    const cur = `${doc.w}x${doc.h}`, list = SIZES.some(([w, h]) => `${w}x${h}` === cur) ? SIZES : [[doc.w, doc.h], ...SIZES];
+    const sl = $(".pe-sizes");
+    sl.innerHTML = list.map(([w, h]) => `<option value="${w}x${h}">${w}×${h} · ${esc(t("orient." + App.orient(w, h)))}</option>`).join("");
+    sl.value = cur;
+    for (const [c, v] of [[".pe-w", doc.w], [".pe-h", doc.h]]) { const el = $(c); el.step = grid(); el.value = v; }
+  }
+  function underUi() {
+    $(".pe-uctl").hidden = !under;
+    if (!under) uview.move = false;
+    root.querySelectorAll("[data-u]").forEach(b => b.classList.toggle("on", b.dataset.u === uview.mode));
+    $('[data-a="umove"]').classList.toggle("on", uview.move);
+    $(".pe-stage").classList.toggle("umove", uview.move);
   }
   function fillPresets() {
     const box = $(".pe-presets");
@@ -436,7 +503,7 @@ const PoseEditor = (() => {
     return { ...(await post("/api/upload", { name: file.name, data: url })), url };
   }
   function setUnder(img) {
-    under = img; $('[data-a="under_off"]').hidden = !img; $(".pe-alpha").hidden = !img; render();
+    under = img; uview = UNDER_DEF(); $('[data-a="under_off"]').hidden = !img; $(".pe-alpha").hidden = !img; underUi(); render();
   }
   /** bring figures from another canvas into the current keyframe (replaces the figures) */
   function takePeople(src, list) {
@@ -491,6 +558,8 @@ const PoseEditor = (() => {
       else takePeople(d, d.keys[0].people);
     } catch (e) { toast(e instanceof SyntaxError ? t("pose.bad_json") : e.message, true); }
   }
+  const detAvailable = () => { const av = o && o.available ? o.available() : null; return !av || !!av.detector; };
+  const detMissingMsg = () => { const av = o && o.available ? o.available() : null; return t("pose.disabled_detect", { m: (av && av.detector_file) || "sdpose_wholebody_fp16.safetensors" }); };
   function dropFile(f) {
     if (/\.json$/i.test(f.name) || f.type === "application/json") { importJson(f); return; }
     if (!f.type.startsWith("image/")) return;
@@ -498,7 +567,9 @@ const PoseEditor = (() => {
     readUrl(f).then(loadImg).then(i => {
       const c = document.createElement("canvas"); c.width = c.height = 64; const x = c.getContext("2d"); x.drawImage(i, 0, 0, 64, 64);
       const d = x.getImageData(0, 0, 64, 64).data; let dark = 0; for (let n = 0; n < d.length; n += 4) if (Math.max(d[n], d[n + 1], d[n + 2]) < 40) dark++;
-      if (dark > 64 * 64 * 0.75) importPicture(f); else importPhoto(f);
+      if (dark > 64 * 64 * 0.75) importPicture(f);
+      else if (!detAvailable()) toast(detMissingMsg(), true);
+      else importPhoto(f);
     }).catch(() => toast(t("err.upload_type"), true));
   }
   function download(name, url) { const a = document.createElement("a"); a.href = url; a.download = name; a.click(); }
@@ -543,6 +614,7 @@ const PoseEditor = (() => {
     const sv = e.target.closest(".pe-saved"); if (sv) { useSaved(sv.dataset.id); return; }
     const pr = e.target.closest("[data-preset]"); if (pr) { stopPlay(); applyPreset(pr.dataset.preset); return; }
     const ch = e.target.closest("[data-p]"); if (ch) { sel = +ch.dataset.p; selPt = null; ui(); return; }
+    const um = e.target.closest("[data-u]"); if (um) { uview = { ...UNDER_DEF(), mode: um.dataset.u, move: uview.move }; underUi(); render(); return; }
     const b = e.target.closest("[data-a]"); if (!b) return;
     const a = b.dataset.a;
     if (a !== "play") stopPlay();
@@ -550,7 +622,11 @@ const PoseEditor = (() => {
     else if (a === "cancel") close(false);
     else if (a === "undo") step(undo, redo);
     else if (a === "redo") step(redo, undo);
-    else if (a === "fit") { fitView(); render(); }
+    else if (a === "fit") showAll();
+    else if (a === "fitfig") fitFigure();
+    else if (a === "swap") setSize(doc.h, doc.w);
+    else if (a === "umove") { uview.move = !uview.move; underUi(); render(); }
+    else if (a === "ureset") { uview = { ...UNDER_DEF(), mode: uview.mode, move: uview.move }; render(); }
     else if (a === "add") { const n = people().length; addPerson(M.preset("stand", doc.w, doc.h * 0.92, doc.w * [0.5, 0.25, 0.75, 0.12, 0.88, 0.38, 0.62, 0.5][n % 8])); }
     else if (a === "dup") { const p = M.clone(people()[sel]); M.translate(p, doc.w * 0.08, 0); addPerson(p); }
     else if (a === "delp") removePerson();
@@ -567,8 +643,8 @@ const PoseEditor = (() => {
     else if (a === "addkey") { const before = snapshot(); M.ensureKey(doc, sec); remember(before); ui(); }
     else if (a === "delkey") { const i = M.keyAt(doc, sec); if (i >= 0 && doc.keys.length > 1) { const before = snapshot(); doc.keys.splice(i, 1); remember(before); ui(); } }
     else if (a === "imp_png") pickFile("image/*", importPicture);
-    else if (a === "imp_photo") pickFile("image/*", importPhoto);
-    else if (a === "imp_photo_lib") Images.openPicker({ title: t("pose.from_photo_lib"), multi: false, onPick: it => detect(it.file, it.w, it.h, "/imglib/" + encodeURIComponent(it.file)) });
+    else if (a === "imp_photo") { if (!detAvailable()) { toast(detMissingMsg(), true); return; } pickFile("image/*", importPhoto); }
+    else if (a === "imp_photo_lib") { if (!detAvailable()) { toast(detMissingMsg(), true); return; } Images.openPicker({ title: t("pose.from_photo_lib"), multi: false, onPick: it => detect(it.file, it.w, it.h, "/imglib/" + encodeURIComponent(it.file)) }); }
     else if (a === "imp_json") pickFile(".json,application/json", importJson);
     else if (a === "under") pickFile("image/*", async f => { try { setUnder(await loadImg(await readUrl(f))); } catch (x) { toast(t("err.upload_type"), true); } });
     else if (a === "under_off") setUnder(null);
@@ -594,7 +670,7 @@ const PoseEditor = (() => {
     else if (k === "p" && o.video) togglePlay();
     else if (k === "k" && o.video) { const before = snapshot(); M.ensureKey(doc, sec); remember(before); ui(); }
     else if (k === "m") edit(p => M.mirror(p));
-    else if (k === "f") { fitView(); render(); }
+    else if (k === "f") { stopPlay(); e.shiftKey ? fitFigure() : showAll(); }
     else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
       if (e.shiftKey) { if (people().length) removePerson(); }

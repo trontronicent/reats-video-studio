@@ -14,12 +14,13 @@ import re
 import shutil
 import socket
 import subprocess
-import tempfile
 import sys
 import tempfile
 import urllib.error
 import urllib.request
 from typing import Any
+
+from installer import envfile
 
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTALLER_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -521,33 +522,55 @@ def find_free_port(start: int = 8199, end: int = 8260) -> int:
 
 
 # ------------------------------------------------------------------ ComfyUI requirements
+# Also notices a package that is still registered although its files are gone (antivirus quarantine, aborted update):
+# pip and uv would call it "already installed" and the metadata alone looks healthy.
 _DIST_PROBE_SCRIPT = r"""
-import importlib.metadata, json, sys
-found = {}
+import csv, importlib.metadata, json, os, platform, sys
+found, damaged = {}, []
 for name in json.loads(sys.argv[1]):
     try:
-        found[name] = importlib.metadata.version(name) or ""
+        dist = importlib.metadata.distribution(name)
+        found[name] = dist.version or ""
     except Exception:
         found[name] = None
-print("\n@@dists " + json.dumps(found), flush=True)
+        continue
+    try:
+        # read RECORD itself: since Python 3.12 dist.files silently leaves out files that no longer exist
+        for row in csv.reader((dist.read_text("RECORD") or "").splitlines()):
+            f = row[0] if row else ""
+            if f.endswith((".py", ".pyd")) and ".." not in f.split("/") and not os.path.exists(dist.locate_file(f)):
+                damaged.append(name)
+                break
+    except Exception:
+        pass
+env = {"sys_platform": sys.platform, "platform_system": platform.system(), "os_name": os.name,
+       "platform_machine": platform.machine(), "python_version": "%d.%d" % sys.version_info[:2],
+       "python_full_version": platform.python_version(), "implementation_name": sys.implementation.name,
+       "platform_python_implementation": platform.python_implementation()}
+print("\n@@dists " + json.dumps({"versions": found, "damaged": damaged, "env": env}), flush=True)
 """
+
+
+def dist_info(py_exe: str, names: list[str]) -> dict[str, Any] | None:
+    """{"versions": {name: version | None}, "damaged": [...], "env": marker values}, or None when the interpreter cannot be asked."""
+    rc, out, _ = _run([py_exe, "-I", "-B", "-c", _DIST_PROBE_SCRIPT, json.dumps(names)], timeout=90)
+    return _marked_json(out, "@@dists ")
 
 
 def installed_versions(py_exe: str, names: list[str]) -> dict[str, str | None] | None:
     """Registered version per distribution (None = not installed), or None when the interpreter cannot be asked."""
-    rc, out, _ = _run([py_exe, "-I", "-B", "-c", _DIST_PROBE_SCRIPT, json.dumps(names)], timeout=60)
-    for line in out.splitlines():
-        if line.startswith("@@dists "):
-            return json.loads(line[8:])
-    return None
+    info = dist_info(py_exe, names)
+    return None if info is None else info["versions"]
+
+
+_SPEC_RE = re.compile(r"\s*(===|==|~=|!=|>=|<=|>|<)\s*([A-Za-z0-9.*+!_-]+)\s*$")
 
 
 def parse_requirements(path: str) -> list[tuple[str, str, str, bool]]:
-    """(name, operator, version, essential) per plain line. ComfyUI marks its optional block with a comment."""
+    """(name, specifiers, marker, essential) per plain line. ComfyUI marks its optional block with a comment."""
     items, essential = [], True
     try:
-        with open(path, "r", encoding="utf-8-sig", errors="ignore") as f:
-            lines = f.read().splitlines()
+        lines = envfile.read_text(path).splitlines()
     except OSError:
         return []
     for raw in lines:
@@ -556,12 +579,15 @@ def parse_requirements(path: str) -> list[tuple[str, str, str, bool]]:
             if re.match(r"#\s*non[ -]essential", line, re.I):
                 essential = False
             continue
-        line = line.split(" #")[0].strip()
-        if not line or line.startswith("-") or ";" in line or "@" in line or "://" in line:
+        line = re.split(r"\s#", line)[0].strip()
+        if not line or line.startswith("-") or "://" in line:
             continue
-        m = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(?:(==|>=|~=)\s*([0-9][0-9.]*))?", line)
+        line, _, marker = line.partition(";")
+        if "@" in line:
+            continue
+        m = re.match(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*)$", line.strip())
         if m:
-            items.append((m.group(1), m.group(2) or "", m.group(3) or "", essential))
+            items.append((m.group(1), m.group(2).strip().strip("()"), marker.strip(), essential))
     return items
 
 
@@ -570,19 +596,91 @@ def _release(ver: str) -> tuple[int, ...]:
     return tuple(nums + [0] * (4 - len(nums)))
 
 
+def version_satisfies(ver: str, specifiers: str) -> bool:
+    """pip-style specifiers ("~=1.26", ">=9,<13", "==1.2.*"). A clause that cannot be read counts as satisfied."""
+    have = _release(ver)
+    for clause in (specifiers or "").split(","):
+        m = _SPEC_RE.match(clause)
+        if not m:
+            continue
+        op, want = m.group(1), m.group(2)
+        wild = want.endswith(".*")
+        base = want[:-2] if wild else want
+        parts = len(re.findall(r"\d+", base.split("+")[0]))
+        if not parts:
+            continue
+        target = _release(base)
+        same = have[:parts] == target[:parts] if wild else have == target
+        if op in ("==", "==="):
+            ok = same
+        elif op == "!=":
+            ok = not same
+        elif op == "~=":
+            ok = have >= target and have[:max(1, parts - 1)] == target[:max(1, parts - 1)]
+        else:
+            ok = {">=": have >= target, "<=": have <= target, ">": have > target, "<": have < target}[op]
+        if not ok:
+            return False
+    return True
+
+
+_ATOM_RE = re.compile(r"""^\s*([a-z_]+|'[^']*'|"[^"]*")\s*(===|==|~=|!=|>=|<=|>|<|not\s+in|in)\s*([a-z_]+|'[^']*'|"[^"]*")\s*$""")
+
+
+def marker_applies(marker: str, env: dict[str, str]) -> bool | None:
+    """Evaluate an environment marker made of and/or comparisons. None = not understood (the line is then ignored)."""
+    if not marker:
+        return True
+    if "(" in marker:
+        return None
+
+    def atom(text: str) -> bool | None:
+        m = _ATOM_RE.match(text)
+        if not m:
+            return None
+        left, op, right = m.groups()
+        quoted = ("'", '"')
+        var = left if left[0] not in quoted else right
+        if var[0] in quoted or var not in env:
+            return None
+        a, b = (v[1:-1] if v[0] in quoted else env[var] for v in (left, right))
+        if op.endswith("in"):
+            return (a in b) != op.startswith("not")
+        if var.startswith("python"):
+            if left[0] in quoted:                 # '3.9' < python_version
+                a, b = b, a
+                op = {">": "<", "<": ">", ">=": "<=", "<=": ">="}.get(op, op)
+            return version_satisfies(a, op + b)
+        return {"==": a == b, "!=": a != b}.get(op)
+
+    unknown = False
+    for alternative in re.split(r"\s+or\s+", marker.strip()):
+        results = [atom(t) for t in re.split(r"\s+and\s+", alternative)]
+        if all(r is True for r in results):
+            return True
+        unknown = unknown or (False not in results)
+    return None if unknown else False
+
+
 def check_comfy_requirements(py_exe: str, comfy_dir: str) -> dict[str, list[str]]:
     """What ComfyUI's requirements.txt asks for and this interpreter does not have (the studio starts ComfyUI with it)."""
-    res: dict[str, list[str]] = {"missing": [], "missing_optional": []}
+    res: dict[str, list[str]] = {"missing": [], "missing_optional": [], "damaged": []}
     reqs = parse_requirements(os.path.join(comfy_dir, "requirements.txt"))
-    have = installed_versions(py_exe, [r[0] for r in reqs]) if reqs else None
-    if have is None:
+    info = dist_info(py_exe, [r[0] for r in reqs]) if reqs else None
+    if info is None:
         return res
-    for name, op, want, essential in reqs:
+    have, damaged, env = info["versions"], set(info.get("damaged") or []), info.get("env") or {}
+    for name, spec, marker, essential in reqs:
+        if marker_applies(marker, env) is not True:
+            continue
         ver = have.get(name)
         if ver is None:
             label = name
-        elif op and (_release(ver) != _release(want) if op == "==" else _release(ver) < _release(want)):
-            label = f"{name} {ver} ({op}{want})"
+        elif name in damaged:
+            label = f"{name} {ver} (damaged)"
+            res["damaged"].append(name)
+        elif not version_satisfies(ver, spec):
+            label = f"{name} {ver} ({spec})"
         else:
             continue
         res["missing" if essential else "missing_optional"].append(label)
@@ -593,9 +691,14 @@ def check_comfy_requirements(py_exe: str, comfy_dir: str) -> dict[str, list[str]
 _PY_PROBE_SCRIPT = r"""
 import importlib.metadata, importlib.util, json, sys
 pkgs = json.loads(sys.argv[1])
+def present(name):
+    # a folder without __init__.py still yields a spec (namespace package): that is a gutted installation
+    spec = importlib.util.find_spec(name)
+    return spec is not None and spec.origin not in (None, "namespace")
+
 found = {}
 for name in pkgs:
-    found[name] = bool(importlib.util.find_spec(name))
+    found[name] = present(name)
 
 dist_names = [
     "torch", "torchvision", "torchaudio", "numpy", "Pillow", "av", "aiohttp",
@@ -625,7 +728,7 @@ def emit(tag):
     }), flush=True)
 
 emit("@@base ")
-if importlib.util.find_spec("torch"):
+if present("torch"):
     try:
         import torch
         torch_info["installed"] = True
@@ -643,7 +746,8 @@ import importlib, json, sys
 for name, module in json.loads(sys.argv[1]):
     print("\n@@try " + name, flush=True)
     try:
-        importlib.import_module(module)
+        if getattr(importlib.import_module(module), "__file__", None) is None:
+            raise ImportError("the package folder has lost its files")
         print("\n@@ok " + name, flush=True)
     except BaseException as e:
         print("\n@@bad " + name + " " + json.dumps((type(e).__name__ + ": " + str(e))[:160]), flush=True)
@@ -825,6 +929,20 @@ def _resolve_python_exe(path: str) -> str:
     return ""
 
 
+def _pip_check(exe: str) -> list[str]:
+    """Broken requirements as pip reports them; venvs created by uv have no pip, so uv is asked instead."""
+    rc, out, err = _run([exe, "-I", "-B", "-m", "pip", "check"], timeout=6)
+    if rc != 0 and out.strip():
+        return [ln.strip() for ln in out.strip().splitlines() if ln.strip() and "no broken" not in ln.lower()]
+    uv = _find_bin("uv") if "No module named pip" in err else ""
+    if not uv:
+        return []
+    rc, _, err = _run([uv, "pip", "check", "--python", exe], timeout=15)
+    if rc == 0:
+        return []
+    return [ln.strip() for ln in err.splitlines() if ln.strip().startswith("The package ")]
+
+
 def probe_python(path: str, manifest: dict[str, Any] | None = None, *, deep: bool = True) -> dict[str, Any]:
     """deep=False skips importing every package (used for the quick scan when the wizard starts)."""
     manifest = manifest or load_manifest()
@@ -892,10 +1010,7 @@ def probe_python(path: str, manifest: dict[str, Any] | None = None, *, deep: boo
     broken = [pip_names.get(n, n) for n in errors]
 
     # Run fast `pip check` to surface pre-existing broken requirements in this venv
-    pip_check_lines: list[str] = []
-    rc_pc, out_pc, _ = _run([exe, "-B", "-m", "pip", "check"], timeout=6)
-    if rc_pc != 0 and out_pc.strip():
-        pip_check_lines = [ln.strip() for ln in out_pc.strip().splitlines() if ln.strip() and "no broken" not in ln.lower()]
+    pip_check_lines = _pip_check(exe)
 
     is_portable = "python_embeded" in exe.lower()
     conflicts = analyze_venv_conflicts(info, is_portable=is_portable, pip_check_lines=pip_check_lines)
@@ -1037,7 +1152,10 @@ def probe_comfyui(path: str, port: int = 8189, manifest: dict[str, Any] | None =
     custom_nodes = []
     for cn in manifest.get("comfyui", {}).get("custom_nodes", []):
         cn_path = os.path.join(cn_dir, cn["dir_name"])
-        installed = os.path.isdir(cn_path)
+        try:
+            installed = os.path.isdir(cn_path) and bool(os.listdir(cn_path))
+        except OSError:
+            installed = False
         custom_nodes.append({
             **cn,
             "installed": installed,

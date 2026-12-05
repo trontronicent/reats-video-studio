@@ -27,11 +27,12 @@ STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
-from installer import actions, envfile, models as M, probes as P  # noqa: E402
+from installer import actions, envfile, launch, lifecycle, models as M, probes as P  # noqa: E402
 
 STATIC_DIR = os.path.join(INSTALLER_DIR, "static")
 SESSION_TOKEN = secrets.token_urlsafe(24)
 RUNNER = actions.JobRunner()
+LIFE = lifecycle.Lifecycle()
 MANIFEST = P.load_manifest()
 VERSIONS = P.read_versions()
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -77,6 +78,34 @@ def _browse_folder_windows(title: str = "Select Folder", initial: str = "") -> s
         return ""
 
 
+def _saved_token(env: dict[str, str]) -> str:
+    return (env.get("HF_TOKEN") or "").strip()
+
+
+class BadRequest(Exception):
+    def __init__(self, field: str):
+        super().__init__(field)
+        self.field = field
+
+
+def _text(body: dict[str, Any], key: str, default: str = "") -> str:
+    value = body.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str):
+        raise BadRequest(key)
+    return value
+
+
+def _texts(body: dict[str, Any], key: str) -> list[str]:
+    value = body.get(key)
+    if value is None:
+        return []
+    if not (isinstance(value, list) and all(isinstance(v, str) for v in value)):
+        raise BadRequest(key)
+    return value
+
+
 def _bootstrap_payload() -> dict[str, Any]:
     env_path = os.path.join(STUDIO_DIR, ".env")
     existing_env, env_warnings, env_existed = envfile.read_env_file(env_path)
@@ -109,7 +138,7 @@ def _bootstrap_payload() -> dict[str, Any]:
         "env_existed": env_existed,
         "env_warnings": env_warnings,
         "existing_env": envfile.mask_secrets(existing_env),
-        "has_hf_token": bool(existing_env.get("HF_TOKEN")),
+        "has_hf_token": bool(_saved_token(existing_env)),
         "system": sys_info,
         "cpu": cpu,
         "gpu": gpu,
@@ -131,37 +160,36 @@ def _tail(path: str, lines: int = 12) -> str:
 
 
 def _launch_video_studio() -> dict[str, Any]:
-    env_path = os.path.join(STUDIO_DIR, ".env")
-    vals, _, _ = envfile.read_env_file(env_path)
-    py = vals.get("STUDIO_PYTHON") or P._resolve_python_exe(os.path.join(STUDIO_DIR, "venv"))
-    default_port = int(MANIFEST["ports"]["studio_default"])
-    port = actions.parse_port(vals.get("STUDIO_PORT"), default_port) or default_port
-    url = f"http://127.0.0.1:{port}"
+    cfg = launch.settings(STUDIO_DIR)
+    port, url = cfg["port"], cfg["url"]
+    py = cfg["python"] or P._resolve_python_exe(os.path.join(STUDIO_DIR, "venv"))
+    if py and os.path.isdir(py):
+        py = P._resolve_python_exe(py)
     port_check = P.probe_port(port)
     if not port_check.get("free"):
         if port_check.get("service") == "video_studio":
             return {"ok": True, "already_running": True, "url": url}
         return {"ok": False, "error": "port_busy", "port": port}
-    if not py or not os.path.isfile(py):
-        return {"ok": False, "error": "python_not_found"}
+    problem = launch.python_problem(py)
+    if problem:
+        return {"ok": False, "error": problem, "detail": py}
     log_path = os.path.join(actions.RUNTIME_DIR, "studio_launch.log")
     os.makedirs(actions.RUNTIME_DIR, exist_ok=True)
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8:replace", "PYTHONUNBUFFERED": "1"}
-    with open(log_path, "wb") as log:
-        proc = subprocess.Popen(
-            [py, os.path.join(STUDIO_DIR, "server.py")], cwd=STUDIO_DIR, env=env,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        )
-    # a studio that cannot start (missing package, broken .env) dies within the first seconds
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        if proc.poll() is not None:
-            return {"ok": False, "error": "studio_crashed", "exit": proc.returncode, "detail": _tail(log_path), "log": log_path}
-        if not P.probe_port(port).get("free"):
-            break
-        time.sleep(0.4)
-    return {"ok": True, "already_running": False, "url": url}
+    env = {**launch.child_env(port), "PYTHONIOENCODING": "utf-8:replace", "PYTHONUNBUFFERED": "1"}
+    try:
+        with open(log_path, "wb") as log:
+            proc = subprocess.Popen(
+                [py, os.path.join(STUDIO_DIR, "server.py")], cwd=STUDIO_DIR, env=env,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
+    except OSError as e:
+        return {"ok": False, "error": "python_broken", "detail": f"{py}\n{e}"}
+    # a studio that cannot start (missing package, broken .env) dies early; a cold start may take a while
+    state = launch.wait_until_up(proc, port, 30)
+    if state == "exited":
+        return {"ok": False, "error": "studio_crashed", "exit": proc.returncode, "detail": _tail(log_path), "log": log_path}
+    return {"ok": True, "already_running": False, "starting": state == "starting", "url": url}
 
 
 class InstallerHandler(BaseHTTPRequestHandler):
@@ -244,7 +272,7 @@ class InstallerHandler(BaseHTTPRequestHandler):
         with open(cand, "rb") as f:
             data = f.read()
         # Inject session token cleanly into index.html (placeholder distinct from JS property name)
-        if rel_path == "index.html":
+        if os.path.samefile(cand, os.path.join(STATIC_DIR, "index.html")):
             data = data.replace(b"{{SESSION_TOKEN}}", SESSION_TOKEN.encode("utf-8"))
         self.send_response(200)
         self.send_header("Content-Type", ctype)
@@ -289,6 +317,8 @@ class InstallerHandler(BaseHTTPRequestHandler):
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
                 q = RUNNER.subscribe()
+                client = (urllib.parse.parse_qs(parsed.query).get("client") or [""])[0][:64]
+                LIFE.connect(client)
                 try:
                     init = f"event: state\ndata: {json.dumps(RUNNER.snapshot(), ensure_ascii=False)}\n\n"
                     self.wfile.write(init.encode("utf-8"))
@@ -305,8 +335,11 @@ class InstallerHandler(BaseHTTPRequestHandler):
                     pass
                 finally:
                     RUNNER.unsubscribe(q)
+                    LIFE.disconnect(client)
                 return
 
+            if path in ("", "/", "/index.html"):
+                LIFE.page_loaded()
             self._serve_static(path)
         except Exception as e:
             RUNNER.log(f"GET {path} error: {e}")
@@ -325,32 +358,32 @@ class InstallerHandler(BaseHTTPRequestHandler):
 
         try:
             if path == "/api/probe/python":
-                self._send_json(200, P.probe_python(body.get("path", ""), MANIFEST))
+                self._send_json(200, P.probe_python(_text(body, "path"), MANIFEST))
                 return
             if path == "/api/probe/comfyui":
                 port = actions.parse_port(body.get("port"), 8189) or 8189
                 self._send_json(200, P.probe_comfyui(str(body.get("path") or ""), port, MANIFEST))
                 return
             if path == "/api/probe/path":
-                self._send_json(200, P.probe_path(body.get("path", ""), warn_non_ascii=bool(body.get("warn_non_ascii"))))
+                self._send_json(200, P.probe_path(_text(body, "path"), warn_non_ascii=bool(body.get("warn_non_ascii"))))
                 return
             if path == "/api/probe/port":
                 self._send_json(200, P.probe_port(body.get("port", 8189)))
                 return
             if path == "/api/probe/models":
                 res = M.scan_models(
-                    body.get("search_paths") or [],
-                    body.get("comfy_dir") or "",
-                    body.get("hf_home") or "",
+                    _texts(body, "search_paths"),
+                    _text(body, "comfy_dir"),
+                    _text(body, "hf_home"),
                     MANIFEST,
                 )
                 self._send_json(200, res)
                 return
             if path == "/api/probe/hf_token":
-                self._send_json(200, P.test_hf_token(body.get("token", "")))
+                self._send_json(200, P.test_hf_token(_text(body, "token")))
                 return
             if path == "/api/browse_folder":
-                chosen = _browse_folder_windows(body.get("title", "Select Folder"), body.get("initial", ""))
+                chosen = _browse_folder_windows(_text(body, "title", "Select Folder"), _text(body, "initial"))
                 self._send_json(200, {"path": chosen})
                 return
             if path == "/api/cuda/download":
@@ -361,14 +394,14 @@ class InstallerHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/install/validate":
                 existing, _, _ = envfile.read_env_file(os.path.join(STUDIO_DIR, ".env"))
-                res = actions.validate_install_request(body, MANIFEST, has_saved_hf_token=bool(existing.get("HF_TOKEN")))
+                res = actions.validate_install_request(body, MANIFEST, has_saved_hf_token=bool(_saved_token(existing)))
                 self._send_json(200, res)
                 return
             if path == "/api/install/start":
                 existing, _, _ = envfile.read_env_file(os.path.join(STUDIO_DIR, ".env"))
-                has_saved = bool(existing.get("HF_TOKEN"))
+                has_saved = bool(_saved_token(existing))
                 if not body.get("hf_token") and not body.get("clear_hf_token") and has_saved:
-                    body["hf_token"] = existing["HF_TOKEN"]
+                    body["hf_token"] = _saved_token(existing)
                 val = actions.validate_install_request(body, MANIFEST, has_saved_hf_token=has_saved)
                 if not val["ok"]:
                     self._send_json(400, {"ok": False, "validation": val})
@@ -378,11 +411,17 @@ class InstallerHandler(BaseHTTPRequestHandler):
             if path == "/api/install/cancel":
                 self._send_json(200, {"ok": RUNNER.cancel()})
                 return
+            if path == "/api/bye":          # beacon of a page that is being closed
+                LIFE.goodbye((query.get("client") or [""])[0][:64])
+                self._send_json(200, {"ok": True})
+                return
             if path == "/api/studio/launch":
                 self._send_json(200, _launch_video_studio())
                 return
 
             self._send_json(404, {"ok": False, "error": "unknown_endpoint"})
+        except BadRequest as e:
+            self._send_json(400, {"ok": False, "error": "bad_request", "field": e.field})
         except Exception as e:
             RUNNER.log(f"POST {path} error: {e}")
             self._send_json(500, {"ok": False, **actions.classify_error(e)})
@@ -391,6 +430,28 @@ class InstallerHandler(BaseHTTPRequestHandler):
 class InstallerHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False
     daemon_threads = True
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], ConnectionError):      # a closing page drops its connections: not an error
+            super().handle_error(request, client_address)
+
+
+def _stop_with_page(srv: ThreadingHTTPServer) -> None:
+    """Stop the server (and so install.bat) once its page is gone; closing it on purpose also ends a running job."""
+    while True:
+        time.sleep(0.5)
+        why = LIFE.verdict()
+        if not why:
+            continue
+        if RUNNER.snapshot().get("status") == "running":
+            print("\nBrowser window closed - cancelling the running installation...", flush=True)
+            RUNNER.cancel()
+            deadline = time.monotonic() + 20
+            while RUNNER.snapshot().get("status") == "running" and time.monotonic() < deadline:
+                time.sleep(0.3)
+        print("\nBrowser window closed - installer stops.", flush=True)
+        srv.shutdown()
+        return
 
 
 def main() -> None:
@@ -410,11 +471,12 @@ def main() -> None:
     url = f"http://127.0.0.1:{port}/"
     print(f"Reat's Video Studio Installer v{VERSIONS['installer_version']} (Studio v{VERSIONS['studio_version']})", flush=True)
     print(f"Local URL: {url}", flush=True)
-    print("Press Ctrl+C to stop the installer server.", flush=True)
+    print("Closing the browser page (or Ctrl+C) stops the installer.", flush=True)
 
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
 
+    threading.Thread(target=_stop_with_page, args=(srv,), daemon=True).start()
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

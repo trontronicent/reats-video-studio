@@ -62,10 +62,14 @@
     launchUrl: "",
   };
 
+  // identifies this page to the server, which stops itself once the page is closed
+  const CLIENT = Math.random().toString(36).slice(2) + Date.now().toString(36);
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
   function t(key, params = {}) {
+    // the server cannot name an unknown program in the user's language
+    if (params.service === "") params = { ...params, service: t("s5.port_other") };
     let txt = S.dict[key] || key;
     for (const [k, v] of Object.entries(params)) {
       txt = txt.replaceAll(`{${k}}`, String(v));
@@ -165,7 +169,7 @@
 
   function connectSSE() {
     if (S.sse) S.sse.close();
-    const es = new EventSource("/api/events");
+    const es = new EventSource(`/api/events?client=${CLIENT}`);
     es.addEventListener("state", (ev) => {
       try {
         S.job = JSON.parse(ev.data);
@@ -191,6 +195,21 @@
     });
     S.sse = es;
   }
+
+  /** closing the page now would lose something: a running job, or a setup that was started but not finished */
+  function unfinished() {
+    if (S.leaving) return false;
+    if (S.job && S.job.status === "running") return true;
+    return S.step > 0 && S.step < 7;
+  }
+  window.addEventListener("beforeunload", (e) => {
+    if (!unfinished()) return;
+    e.preventDefault();
+    e.returnValue = "";          // browsers show their own wording
+  });
+  window.addEventListener("pagehide", () => {
+    navigator.sendBeacon(`/api/bye?token=${encodeURIComponent(TOKEN)}&client=${CLIENT}`);
+  });
 
   function visibleSteps() {
     const m = S.cfg.mode;
@@ -800,6 +819,7 @@
           <div style="margin-top:10px">
             ${[
               { id: "core_video", key: "s4.cat_core_video" },
+              { id: "pose_control", key: "s4.cat_pose_control" },
               { id: "video_upscale", key: "s4.cat_video_upscale" },
               { id: "image_gen", key: "s4.cat_image_gen" },
               { id: "faceswap", key: "s4.cat_faceswap" },
@@ -1071,11 +1091,17 @@
   }
 
   // ------------------------------------------------------------------ Events
+  function renderCloseNote() {
+    const el = $("foot_status");
+    if (el) el.textContent = S.job && S.job.status === "running" ? t("app.close_running") : "";
+  }
+
   function bindStageEvents() {
+    renderCloseNote();
     const bDismiss = $("b_dismiss_err");
     if (bDismiss) bDismiss.onclick = () => { S.uiError = null; renderStage(); };
     const bReload = $("b_reload_page");
-    if (bReload) bReload.onclick = () => window.location.reload();
+    if (bReload) bReload.onclick = () => { S.leaving = true; window.location.reload(); };
 
     document.querySelectorAll("[data-mode]").forEach((el) => {
       el.onclick = () => { S.cfg.mode = el.dataset.mode; render(); };
@@ -1296,7 +1322,7 @@
         S.launchUrl = r.url;
         window.open(r.url, "_blank");
       } else if (!S.uiError) {
-        const kind = ["python_not_found", "port_busy", "studio_crashed"].includes(r.error) ? r.error : "studio_crashed";
+        const kind = ["python_not_found", "python_broken", "port_busy", "studio_crashed"].includes(r.error) ? r.error : "studio_crashed";
         S.uiError = {
           title_key: "err.launch_title",
           msg_key: `err.launch_${kind}`,

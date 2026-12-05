@@ -27,6 +27,25 @@ LORA = "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
 LORA_TRACK = "ltx-2.3-22b-ic-lora-motion-track-control-ref0.5.safetensors"
 DETECTOR = "sdpose_wholebody_fp16.safetensors"
 LIB_FILE = os.path.join(C.HERE, "poses.json")
+
+
+def availability(loras=None, checkpoints=None):
+    """Which optional pose models are installed in ComfyUI / MODEL_SEARCH_PATHS."""
+    if loras is None or checkpoints is None:
+        import modelpaths
+        search = C.CFG.get_model_search_paths()
+        if loras is None:
+            loras = modelpaths.list_models("loras", C.COMFY, search)
+        if checkpoints is None:
+            checkpoints = modelpaths.list_models("checkpoints", C.COMFY, search)
+    return {
+        "lora": LORA in loras,
+        "track_lora": LORA_TRACK in loras,
+        "detector": DETECTOR in checkpoints,
+        "lora_file": LORA,
+        "track_file": LORA_TRACK,
+        "detector_file": DETECTOR,
+    }
 LK = threading.RLock()
 MAX_PEOPLE, MAX_KEYS, MAX_FACE = 8, 40, 80
 

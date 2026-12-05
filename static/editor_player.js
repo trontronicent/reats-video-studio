@@ -303,14 +303,16 @@ const EdPlayer = (() => {
     const used = new Set();
     let stale = false;                                              // a video on screen has no frame yet
     const vts = p.tracks.filter(x => x.kind === "video" && !x.mute).reverse();
-    /** draw clip c as it looks at timeline frame fr (fr may lie in a transition handle: clamp to the source) */
-    const paint = (c, dx, dy, into) => {
+    /** draw clip c as it looks at timeline frame fr (fr may lie in a transition handle: clamp to the source).
+        fx: {type, q} of an in/out effect that runs inside a tile */
+    const paint = (c, dx, dy, into, fx, grab) => {
       const m = media(c.asset);
       const url = c.asset.type === "title" ? titleUrl(c) : m && (m.viewUrl || m.url);
       if (!url) return;
       const k = fr - c.start, val = name => M.valueAt(c, "video", name, k), g = into || bg;
       /** draw a source with the clip's fit, transform and opacity: the fitted frame is scaled about the centre, then moved */
       const put = (src, sw, sh) => {
+        if (M.tiled(c)) { tile(g, c, k, src, sw, sh, dx, dy, fx, grab); return; }
         const r = M.fitRect(c.fit, sw, sh, W, H), sc = val("scale"), px = W / p.settings.w;
         g.save();
         g.globalAlpha *= Math.max(0, Math.min(1, val("opacity")));
@@ -343,6 +345,24 @@ const EdPlayer = (() => {
       const w = M.at(p, tr.id, fr);
       if (!w) continue;
       if (w.clip) { paint(w.clip, 0, 0); continue; }
+      const one = w.a && !w.b ? w.a : w.b && !w.a ? w.b : null, q = Math.max(0, Math.min(1, w.prog));
+      // effects of a tile run inside it - except a dip to black / white on the base track, which covers the picture
+      const dip = tr === vts[0] && (w.x.type === "fadeblack" || w.x.type === "fadewhite");
+      if (one && M.tiled(one) && !dip) { paint(one, 0, 0, null, { type: w.x.type, q, out: one === w.a }); continue; }
+      if (w.a && w.b && M.sameTile(w.a, w.b, sizeOf(w.a), sizeOf(w.b))) {      // two clips of one tile: the transition stays in it
+        const A = grabCv(0), B = grabCv(1);
+        A.meta = B.meta = null;
+        paint(w.a, 0, 0, null, null, A); paint(w.b, 0, 0, null, null, B);
+        if (A.meta && B.meta) {
+          const pic = grabCv(2);
+          pic.width = B.width; pic.height = B.height;
+          const eg = pic.getContext("2d");
+          eg.clearRect(0, 0, pic.width, pic.height);
+          EdXfade.draw(eg, w.x.type, q, (ctx, ox, oy) => ctx.drawImage(A, ox, oy), (ctx, ox, oy) => ctx.drawImage(B, ox, oy), pic.width, pic.height, tr !== vts[0], playing);
+          place(bg, w.b, B.meta, pic, 0, 0);
+          continue;
+        }
+      }
       transition(bg, w, paint, W, H, tr !== vts[0]);
     }
     // while playing, keep the last picture for a moment instead of flashing the background
@@ -359,6 +379,100 @@ const EdPlayer = (() => {
       }
     }
     for (const [id, v] of spares) if (!M.clipOf(p, id)) { unload(v); spares.delete(id); }
+  }
+
+  let tileCv = null, fxCv = null;
+  const grabs = [];
+  const grabCv = i => grabs[i] || (grabs[i] = document.createElement("canvas"));
+  const sizeOf = c => { const m = media(c.asset); return m && m.w ? { sw: m.w, sh: m.h } : null; };
+  /** a tile, drawn like the export (editor_export._tile): the picture cut to its region (in frame pixels: the whole
+      picture while the crop is animated, else just the visible part), crop masks, the in/out effect inside the region,
+      then turned about the visible centre, scaled and moved */
+  function tile(g, c, k, src, sw, sh, dx, dy, fx, grab) {
+    const p = P(), pw = p.settings.w, ph = p.settings.h, W = g.canvas.width, px = W / pw;
+    const inner = c.asset.type === "title" && window.EdStage && EdStage.innerOf ? EdStage.innerOf(c) : null;
+    const geo = { sw, sh, inner }, Pr = M.innerRect(c, geo, pw, ph), cr = M.cropAt(c, k);
+    const anim = ["l", "r", "t", "b"].some(e => M.keysOf(c, "crop_" + e).length);
+    const R = anim ? Pr : M.cutRect(Pr, cr), V = M.cutRect(Pr, cr);
+    let w = Math.max(1, Math.round(R[2] * px)), h = Math.max(1, Math.round(R[3] * px));
+    if (!tileCv) tileCv = document.createElement("canvas");
+    if (tileCv.width !== w || tileCv.height !== h) { tileCv.width = w; tileCv.height = h; }
+    const og = tileCv.getContext("2d");
+    og.setTransform(1, 0, 0, 1, 0, 0); og.clearRect(0, 0, w, h);
+    const F = M.fitRect(c.fit, sw, sh, pw, ph);
+    og.setTransform(px, 0, 0, px, -R[0] * px, -R[1] * px);
+    og.drawImage(src, F[0], F[1], F[2], F[3]);
+    og.setTransform(1, 0, 0, 1, 0, 0);
+    if (anim) {
+      og.clearRect(0, 0, cr.l * w, h); og.clearRect(w - cr.r * w, 0, cr.r * w + 1, h);
+      og.clearRect(0, 0, w, cr.t * h); og.clearRect(0, h - cr.b * h, w, cr.b * h + 1);
+    }
+    const meta = { k, R, V };
+    let cut = tileCv;
+    const d = M.lookOf(c);
+    if (d) ({ cut, w, h, R: meta.R } = look(og, c, d, w, h, R, px));
+    if (grab) {                                          // just the cut picture, for a transition inside one tile
+      grab.width = w; grab.height = h;
+      const gg = grab.getContext("2d"); gg.clearRect(0, 0, w, h); gg.drawImage(cut, 0, 0);
+      grab.meta = meta;
+      return;
+    }
+    let pic = cut;
+    if (fx) {
+      if (!fxCv) fxCv = document.createElement("canvas");
+      if (fxCv.width !== w || fxCv.height !== h) { fxCv.width = w; fxCv.height = h; }
+      const eg = fxCv.getContext("2d");
+      eg.setTransform(1, 0, 0, 1, 0, 0); eg.clearRect(0, 0, w, h);
+      const side = (ctx, ox, oy) => ctx.drawImage(cut, ox, oy);
+      EdXfade.draw(eg, fx.type, fx.q, fx.out ? side : null, fx.out ? null : side, w, h, true, playing);
+      pic = fxCv;
+    }
+    place(g, c, meta, pic, dx, dy);
+  }
+  let lookCv = null;
+  const FAR = 100000;
+  /** corners, border and shadow of a cut tile (og: its w x h canvas, R: its rect in frame pixels), like
+      editor_export._look: alpha cut to the rounded rect, the border ring over it, the whole on its shadow with a margin
+      on every side (the centre stays). -> {cut, w, h, R} of the bigger picture */
+  function look(og, c, d, w, h, R, px) {
+    const g = M.lookGeometry(c, d, R[2], R[3]), r = g.r * px, b = g.b * px;
+    if (r > 0) {
+      og.globalCompositeOperation = "destination-in";
+      og.beginPath(); og.roundRect(0, 0, w, h, r); og.fill();
+      og.globalCompositeOperation = "source-over";
+    }
+    if (b > 0) {
+      og.fillStyle = d.border_color;
+      og.beginPath(); og.roundRect(0, 0, w, h, r); og.roundRect(b, b, w - 2 * b, h - 2 * b, Math.max(0, r - b)); og.fill("evenodd");
+    }
+    if (!g.m) return { cut: og.canvas, w, h, R };
+    const m = Math.ceil(g.m * px), W2 = w + 2 * m, H2 = h + 2 * m;
+    if (!lookCv) lookCv = document.createElement("canvas");
+    if (lookCv.width !== W2 || lookCv.height !== H2) { lookCv.width = W2; lookCv.height = H2; }
+    const lg = lookCv.getContext("2d");
+    lg.setTransform(1, 0, 0, 1, 0, 0); lg.clearRect(0, 0, W2, H2);
+    lg.save();                                           // only the shadow of the shape lands on the canvas: the shape itself is far off
+    lg.shadowColor = "rgba(0,0,0," + d.shadow + ")"; lg.shadowBlur = 2 * g.sig * px;
+    lg.shadowOffsetX = g.ox * px + FAR; lg.shadowOffsetY = g.oy * px;
+    lg.fillStyle = "#000"; lg.beginPath(); lg.roundRect(m - FAR, m, w, h, r); lg.fill();
+    lg.restore();
+    lg.drawImage(og.canvas, m, m);
+    const e = m / px;
+    return { cut: lookCv, w: W2, h: H2, R: [R[0] - e, R[1] - e, R[2] + 2 * e, R[3] + 2 * e] };
+  }
+  /** a cut tile picture onto the frame: turned about the visible centre, scaled and moved (meta: {k, R, V}) */
+  function place(g, c, meta, pic, dx, dy) {
+    const p = P(), pw = p.settings.w, ph = p.settings.h, px = g.canvas.width / pw, { k, R, V } = meta;
+    const t = M.transformAt(c, k), s = t.scale;
+    const S = (x, y) => [pw / 2 + t.x + s * (x - pw / 2), ph / 2 + t.y + s * (y - ph / 2)];
+    const rc = S(R[0] + R[2] / 2, R[1] + R[3] / 2), vc = S(V[0] + V[2] / 2, V[1] + V[3] / 2);
+    g.save();
+    g.globalAlpha *= Math.max(0, Math.min(1, M.valueAt(c, "video", "opacity", k)));
+    g.translate(dx + vc[0] * px, dy + vc[1] * px);
+    g.rotate((t.rot || 0) * Math.PI / 180);
+    g.translate(-vc[0] * px, -vc[1] * px);
+    g.drawImage(pic, (rc[0] - R[2] * s / 2) * px, (rc[1] - R[3] * s / 2) * px, R[2] * s * px, R[3] * s * px);
+    g.restore();
   }
 
   /** an xfade transition of the timeline, drawn like the export (EdXfade) */
@@ -382,5 +496,7 @@ const EdPlayer = (() => {
   }
 
   return { init, play, pause, toggle, seek, refresh, setLoop, draw, revive, prefetch, levels, resize, release,
-    time: () => (playing ? now() : t), isPlaying: () => playing, isLoading: () => loading };
+    time: () => (playing ? now() : t), isPlaying: () => playing, isLoading: () => loading,
+    /** the preview's audio context and its master bus (metronome clicks go through it, so meters and mute apply) */
+    audio: () => { ensureAc(); return { ac, out: master }; } };
 })();

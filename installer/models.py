@@ -1,25 +1,19 @@
 """Multi-path model discovery, deduplication, and non-destructive ComfyUI extra_model_paths.yaml sync."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
+import struct
 import time
 from typing import Any
 
+import modelpaths
+from installer import envfile
+
 SKIP_DIRS = {".git", "__pycache__", "venv", ".venv", "node_modules", ".installer_runtime", "$recycle.bin", "system volume information"}
-COMFY_SUBDIRS = [
-    "checkpoints",
-    "text_encoders",
-    "clip",
-    "latent_upscale_models",
-    "loras",
-    "vae",
-    "diffusion_models",
-    "unet",
-    "upscale_models",
-    "SEEDVR2",
-]
+COMFY_SUBDIRS = list(modelpaths.MODEL_SUBDIRS)
 
 MARKER_BEGIN = "# >>> REATS_VIDEO_STUDIO_BEGIN (managed by Reat's Video Studio Installer)"
 MARKER_END = "# <<< REATS_VIDEO_STUDIO_END"
@@ -54,6 +48,79 @@ def _walk_files(root: str, target_names_lower: set[str], max_depth: int = 5) -> 
     return hits
 
 
+def model_file_problem(path: str, min_bytes: int = 0, name: str = "") -> str:
+    """"" if path can be a model file, else why not. name: the final file name when path is still a .part file."""
+    try:
+        size = os.path.getsize(path)
+        if size < max(1, min_bytes):
+            return f"only {size} bytes"
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if head.lstrip().lower().startswith((b"<html", b"<!doctype")):
+                return "a web page, not a model"
+            if not head.strip(b"\0"):
+                return "starts with nothing but zero bytes"
+            if not (name or path).lower().endswith(".safetensors"):
+                return ""
+            # safetensors states its own length: 8 bytes header size, JSON header, then exactly the tensor data
+            f.seek(0)
+            length = struct.unpack("<Q", f.read(8).ljust(8, b"\0"))[0]
+            if not 2 <= length <= min(size - 8, 100_000_000):
+                return "not a safetensors file"
+            header = json.loads(f.read(length).decode("utf-8"))
+        end = max((t["data_offsets"][1] for k, t in header.items() if k != "__metadata__"), default=0)
+        if 8 + length + end != size:
+            return f"cut off or damaged: {size} bytes instead of {8 + length + end}"
+        return ""
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return "unreadable or not a safetensors file"
+
+
+def _filled(path: str) -> bool:
+    try:
+        return os.path.getsize(path) > 0            # follows links; a dangling one raises
+    except OSError:
+        return False
+
+
+def _snapshot_usable(snap: str, unfinished: bool) -> bool:
+    """Every component and every weight shard the snapshot itself announces is there. unfinished: the cache also holds
+    a download that never ended. That may be a stale leftover, so it only counts against a snapshot without weights."""
+    files = [os.path.join(d, fn) for d, _, names in os.walk(snap) for fn in names]
+    if not any(_filled(f) for f in files):
+        return False
+    try:
+        for f in files:
+            name = os.path.basename(f)
+            if name == "model_index.json":
+                with open(f, "r", encoding="utf-8") as fh:
+                    parts = json.load(fh)
+                for key, value in parts.items():
+                    if not key.startswith("_") and isinstance(value, list) and any(value):
+                        folder = os.path.join(os.path.dirname(f), key)
+                        if not os.path.isdir(folder) or not os.listdir(folder):
+                            return False
+            elif name.endswith(".index.json"):
+                with open(f, "r", encoding="utf-8") as fh:
+                    shards = set((json.load(fh).get("weight_map") or {}).values())
+                if not all(_filled(os.path.join(os.path.dirname(f), s)) for s in shards):
+                    return False
+    except (OSError, ValueError, AttributeError, TypeError):
+        return False
+    weights = (".safetensors", ".bin", ".gguf", ".ckpt", ".pt", ".pth", ".onnx")
+    return not unfinished or any(f.lower().endswith(weights) and _filled(f) for f in files)
+
+
+def _hf_snapshot_complete(repo_dir: str) -> bool:
+    try:
+        blobs = os.path.join(repo_dir, "blobs")
+        unfinished = os.path.isdir(blobs) and any(n.endswith(".incomplete") for n in os.listdir(blobs))
+        snaps = os.path.join(repo_dir, "snapshots")
+        return any(_snapshot_usable(os.path.join(snaps, s), unfinished) for s in os.listdir(snaps))
+    except OSError:
+        return False
+
+
 def _find_hf_repo_in_roots(repo_id: str, roots: list[str]) -> list[str]:
     if not repo_id:
         return []
@@ -64,15 +131,11 @@ def _find_hf_repo_in_roots(repo_id: str, roots: list[str]) -> list[str]:
         if not r or not os.path.isdir(r):
             continue
         for cand in (os.path.join(r, sub), os.path.join(r, "hub", sub)):
-            snaps = os.path.join(cand, "snapshots")
-            try:
-                if os.path.isdir(snaps) and any(os.scandir(snaps)):
-                    norm = os.path.normpath(cand)
-                    if norm.lower() not in seen:
-                        seen.add(norm.lower())
-                        matches.append(norm)
-            except OSError:
-                pass
+            if _hf_snapshot_complete(cand):
+                norm = os.path.normpath(cand)
+                if norm.lower() not in seen:
+                    seen.add(norm.lower())
+                    matches.append(norm)
     return matches
 
 
@@ -87,16 +150,19 @@ def scan_models(
     seen_roots: set[str] = set()
 
     def _add_root(p: str) -> None:
-        if not p:
+        if not isinstance(p, str):
             return
-        norm = os.path.normpath(os.path.abspath(p.strip().strip('"').strip("'")))
+        raw = p.strip().strip('"').strip("'")
+        if not os.path.splitdrive(raw)[0]:      # "\\" or "." would silently mean a whole drive or the current folder
+            return
+        norm = os.path.normpath(os.path.abspath(raw))
         k = norm.lower()
         if k not in seen_roots and os.path.isdir(norm):
             seen_roots.add(k)
             ordered_roots.append(norm)
 
     # User-defined X search paths first (in priority order)
-    for sp in search_paths or []:
+    for sp in search_paths if isinstance(search_paths, list) else []:
         _add_root(sp)
     # ComfyUI's own models folder
     if comfy_dir:
@@ -140,7 +206,7 @@ def scan_models(
             for root_path, hit_map in per_root_hits:
                 for fn in m.get("filenames") or []:
                     for fp, sz in hit_map.get(fn.lower(), []):
-                        if sz < min_bytes:
+                        if model_file_problem(fp, min_bytes):
                             continue
                         fk = os.path.normpath(fp).lower()
                         if fk not in seen_files:
@@ -200,15 +266,32 @@ def build_extra_model_paths_block(comfy_dir: str, search_paths: list[str]) -> st
     for idx, root in enumerate(external_roots, start=1):
         lines.append(f"reats_video_studio_{idx}:")
         lines.append(f"    base_path: {_yaml_quote(root)}")
+        flat = modelpaths.is_flat(root)
         for sub in COMFY_SUBDIRS:
-            sub_dir = os.path.join(root, sub)
-            if os.path.isdir(sub_dir):
+            if flat:
+                lines.append(f"    {sub}: .")          # models placed loose in the folder: it serves every category
+            elif os.path.isdir(os.path.join(root, sub)):
                 lines.append(f"    {sub}: {sub}")
-            else:
-                # Also allow flat model folders (models placed directly in root)
-                lines.append(f"    {sub}: .")
     lines.append(MARKER_END)
     return "\n".join(lines) + "\n"
+
+
+def _strip_broken_block(text: str) -> str:
+    """Remove what is left of a managed block whose begin or end marker got lost: our sections and stray markers."""
+    out, ours = [], False
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped in (MARKER_BEGIN, MARKER_END):
+            ours = False
+            continue
+        if re.match(r"reats_video_studio_\d+\s*:", line):
+            ours = True
+            continue
+        if ours and (not stripped or line[0] in " \t"):
+            continue
+        ours = False
+        out.append(line)
+    return "\n".join(out)
 
 
 def sync_extra_model_paths(comfy_dir: str, search_paths: list[str]) -> dict[str, Any]:
@@ -220,15 +303,16 @@ def sync_extra_model_paths(comfy_dir: str, search_paths: list[str]) -> dict[str,
     existing_text = ""
     existed = os.path.isfile(yaml_path)
     if existed:
-        with open(yaml_path, "r", encoding="utf-8-sig", errors="replace") as f:
-            existing_text = f.read()
+        existing_text = envfile.read_text(yaml_path)
+        if "\0" in existing_text:
+            raise ValueError(f"{yaml_path} contains binary data; it is left untouched")
 
     # Strip previous managed block if present
     pattern = re.compile(
         re.escape(MARKER_BEGIN) + r".*?" + re.escape(MARKER_END) + r"\r?\n?",
         re.DOTALL,
     )
-    cleaned = pattern.sub("", existing_text).rstrip()
+    cleaned = _strip_broken_block(pattern.sub("", existing_text)).rstrip()
     block = build_extra_model_paths_block(comfy_dir, search_paths)
 
     if not block and not existed:
@@ -237,21 +321,17 @@ def sync_extra_model_paths(comfy_dir: str, search_paths: list[str]) -> dict[str,
         return {"ok": True, "skipped": True, "path": yaml_path, "reason": "unchanged"}
 
     new_text = (cleaned + ("\n\n" if cleaned and block else "") + block).lstrip("\n")
-    backup = ""
-    if existed:
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        backup = f"{yaml_path}.bak.{stamp}"
-        shutil.copy2(yaml_path, backup)
+
+    def make_backup(path: str) -> str:
+        target = f"{path}.bak.{time.strftime('%Y%m%d-%H%M%S')}"
+        shutil.copy2(path, target)
+        return target
 
     # ComfyUI crashes on startup when the file parses to nothing ("'NoneType' object is not iterable"), so drop it instead
     if not any(ln.strip() and not ln.lstrip().startswith("#") for ln in new_text.splitlines()):
+        backup = make_backup(yaml_path)
         os.remove(yaml_path)
         return {"ok": True, "skipped": False, "path": yaml_path, "backup": backup, "removed": True}
 
-    tmp = f"{yaml_path}.tmp.{os.getpid()}"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(new_text)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, yaml_path)
+    backup = envfile.replace_file(yaml_path, new_text, backup=make_backup)
     return {"ok": True, "skipped": False, "path": yaml_path, "backup": backup}

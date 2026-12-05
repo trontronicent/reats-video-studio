@@ -32,7 +32,9 @@ rem --- 1. Isolated installer runtime from an earlier start
 call :find_runtime
 if defined PY_EXE goto run
 rem --- 2. STUDIO_PYTHON from .env   3. local or parent venv. Broken ones are skipped so they can be repaired.
-if exist ".env" for /f "usebackq tokens=1,* delims==" %%A in (".env") do if /i "%%A"=="STUDIO_PYTHON" set "CAND=%%~B"
+set "CAND="
+call :env_python
+if defined CAND if exist "%CAND%\Scripts\python.exe" set "CAND=%CAND%\Scripts\python.exe"
 if defined CAND call :candidate
 if defined PY_EXE goto run
 set "CAND=%~dp0venv\Scripts\python.exe"
@@ -110,9 +112,21 @@ if not exist "%CAND%" set "CAND=%~1\Scripts\python.exe"
 call :candidate
 goto :eof
 
+:env_python
+rem same .env the studio and start_video_studio.bat use: its own folder first, then the parent folder
+set "ENV_FILE=%~dp0.env"
+if not exist "%ENV_FILE%" set "ENV_FILE=%~dp0..\.env"
+if not exist "%ENV_FILE%" goto :eof
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0installer\read_env.ps1" -Path "%ENV_FILE%" -Key STUDIO_PYTHON -Out "%PROBE%" >nul
+if exist "%PROBE%" set /p "CAND=" <"%PROBE%"
+if exist "%PROBE%" del /f /q "%PROBE%" >nul 2>&1
+goto :eof
+
 :check_uv
 set "UV_OK="
 if not exist "%UV_EXE%" goto :eof
+rem an emptied uv.exe would make cmd open a blocking Windows dialog
+for %%U in ("%UV_EXE%") do if "%%~zU"=="0" goto :eof
 "%UV_EXE%" --version >nul 2>&1
 if "%errorlevel%"=="0" set "UV_OK=1"
 goto :eof

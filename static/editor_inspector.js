@@ -6,7 +6,7 @@ const EdInspector = (() => {
   const api = () => Editor.api;
   const sec = f => fmt(f / api().F(), 2);
   const signed = (v, d) => (v > 0 ? "+" : "") + fmt(v || 0, d);
-  const digits = name => (name === "x" || name === "y" ? 0 : name === "volume" ? 1 : 2);
+  const digits = name => (name === "x" || name === "y" ? 0 : name === "volume" || name === "rot" || name.startsWith("crop_") ? 1 : 2);
 
   function render() {
     const box = $("ed_insp"), p = api().proj();
@@ -28,10 +28,12 @@ const EdInspector = (() => {
     const s = p.settings, r = p.range;
     box.innerHTML = `${head(t("ed.project"))}
       <label class="f">${esc(t("ed.format"))}</label>
-      <div class="r2"><input type="number" id="ed_s_w" min="64" max="3840" step="2" value="${s.w}"><input type="number" id="ed_s_h" min="64" max="3840" step="2" value="${s.h}"></div>
-      <div class="chips ed-presets">${PRESETS.map(([w, h]) => `<span class="chip${w === s.w && h === s.h ? " on" : ""}" data-w="${w}" data-h="${h}">${w}×${h}</span>`).join("")}</div>
-      <div class="r2"><div><label class="f">FPS</label><select id="ed_s_fps">${api().FPS.map(f => `<option value="${f}" ${f === s.fps ? "selected" : ""}>${f}</option>`).join("")}</select></div>
-        <div><label class="f">${esc(t("ed.bg"))}</label><input type="color" id="ed_s_bg" value="${esc(s.bg || "#000000")}"></div></div>
+      <div class="r2"><input type="number" id="ed_s_w" title="${esc(t("ed.s_w_tip"))}" min="64" max="3840" step="2" value="${s.w}"><input type="number" id="ed_s_h" title="${esc(t("ed.s_h_tip"))}" min="64" max="3840" step="2" value="${s.h}"></div>
+      <div class="chips ed-presets">${PRESETS.map(([w, h]) => `<span class="chip${w === s.w && h === s.h ? " on" : ""}" data-w="${w}" data-h="${h}" title="${esc(t("ed.s_preset_tip", { w, h }))}">${w}×${h}</span>`).join("")}</div>
+      <div class="r2"><div><label class="f">FPS</label><select id="ed_s_fps" title="${esc(t("ed.s_fps_tip"))}">${api().FPS.map(f => `<option value="${f}" ${f === s.fps ? "selected" : ""}>${f}</option>`).join("")}</select></div>
+        <div><label class="f">${esc(t("ed.bg"))}</label><input type="color" id="ed_s_bg" title="${esc(t("ed.s_bg_tip"))}" value="${esc(s.bg || "#000000")}"></div></div>
+      <label class="f">${esc(t("ed.gap"))}</label>
+      <input type="number" id="ed_s_gap" title="${esc(t("ed.gap_tip"))}" min="0" max="200" step="1" value="${s.gap || 0}">
       <dl class="props"><dt>${esc(t("ed.duration"))}</dt><dd>${sec(M.projectEnd(p))} s · ${M.projectEnd(p)} ${esc(t("c.frames_word"))}</dd>
         <dt>${esc(t("ed.clips"))}</dt><dd>${p.clips.length}</dd>
         <dt>${esc(t("ed.range"))}</dt><dd>${r ? `${sec(r[0])} – ${sec(r[1])} s` : "–"}</dd>
@@ -44,6 +46,7 @@ const EdInspector = (() => {
     box.querySelectorAll(".ed-presets .chip").forEach(c => c.onclick = () => setWH(+c.dataset.w, +c.dataset.h));
     $("ed_s_fps").onchange = () => api().setFps(+$("ed_s_fps").value);
     $("ed_s_bg").onchange = () => api().commit(x => { x.settings.bg = $("ed_s_bg").value; return true; });
+    $("ed_s_gap").onchange = () => api().commit(x => { x.settings.gap = Math.max(0, Math.min(200, Math.round(+$("ed_s_gap").value) || 0)); return true; });
     if (r) { $("ed_s_rplay").onclick = () => api().previewRange(); $("ed_s_rclr").onclick = () => api().setRange(null); }
   }
 
@@ -53,10 +56,12 @@ const EdInspector = (() => {
     box.innerHTML = `${head(t("ed.n_selected", { n: cs.length }))}
       <div class="ed-ibtns">${canLink ? `<button class="btn sm" id="ed_i_link">${Icon("link")} ${esc(t("ed.link"))}</button>` : ""}
       ${cs.some(c => c.link) ? `<button class="btn sm" id="ed_i_unlink">${esc(t("ed.unlink"))}</button>` : ""}
+      ${cs.filter(c => M.trackOf(p, c.track).kind === "video").length > 1 ? `<button class="btn sm" id="ed_i_align">${esc(t("ed.align"))} ▾</button>` : ""}
       <button class="btn sm" id="ed_i_dup">${esc(t("ed.duplicate_clips"))}</button>
       <button class="btn sm danger" id="ed_i_del">${esc(t("ed.delete"))}</button></div>`;
     if ($("ed_i_link")) $("ed_i_link").onclick = () => api().toggleLink();
     if ($("ed_i_unlink")) $("ed_i_unlink").onclick = () => api().toggleLink();
+    if ($("ed_i_align")) $("ed_i_align").onclick = () => Menu.at($("ed_i_align"), EdStage.alignMenu());
     $("ed_i_dup").onclick = () => api().duplicate();
     $("ed_i_del").onclick = () => api().del(false);
   }
@@ -72,10 +77,10 @@ const EdInspector = (() => {
         : one ? "" : `<p class="hint">${esc(t("ed.xf_audio_hint"))}</p>`}
       ${note ? `<p class="hint">${esc(note)}</p>` : ""}
       <label class="f">${esc(t("ed.xf_dur"))}</label>
-      <input type="number" id="ed_x_dur" min="0.1" step="0.05" value="${fmt(x.dur / api().F(), 2)}">
+      <input type="number" id="ed_x_dur" title="${esc(t("meta.xf_dur_tip"))}" min="0.1" step="0.05" value="${fmt(x.dur / api().F(), 2)}">
       ${frz ? `<p class="hint ed-warn">⚠ ${esc(t("ed.xf_frozen", { n: frz }))}</p>` : ""}
-      ${isV && x.link ? `<label class="tg slim ed-tg"><input type="checkbox" id="ed_x_aud" checked><span class="sw"></span><span class="t">${esc(t("ed.xf_with_audio"))}</span></label>` : ""}
-      <div class="ed-ibtns"><button class="btn sm danger" id="ed_x_del">${esc(t(one ? "ed.fx_remove" : "ed.xf_remove"))}</button></div>`;
+      ${isV && x.link ? `<label class="tg slim ed-tg" title="${esc(t("meta.xf_audio_tip"))}"><input type="checkbox" id="ed_x_aud" checked><span class="sw"></span><span class="t">${esc(t("ed.xf_with_audio"))}</span></label>` : ""}
+      <div class="ed-ibtns"><button class="btn sm danger" id="ed_x_del" title="${esc(t("meta.xf_del_tip"))}">${esc(t(one ? "ed.fx_remove" : "ed.xf_remove"))}</button></div>`;
     EdXfade.hide();
     box.querySelectorAll(".ed-xf").forEach(b => { b.onmouseenter = () => EdXfade.hover(b, b.dataset.k, t("ed.xf_" + b.dataset.k)); b.onmouseleave = EdXfade.hide; });
     box.querySelectorAll(".ed-xf").forEach(b => b.onclick = () => { api().setLastXf(b.dataset.k); api().commit(q => M.setTransition(q, x.id, { type: b.dataset.k })); });
@@ -93,12 +98,12 @@ const EdInspector = (() => {
       ${Object.keys(M.PARAMS[kind]).map(name => {
         const P = M.PARAMS[kind][name], on = M.keysOf(c, name).length > 0;
         return `<div class="ed-curve${on ? " on" : ""}" data-p="${name}">
-          <span class="ed-cl" title="${esc(t("ed.p_" + name))}">${esc(t("ed.p_" + name))}</span>
-          <input type="number" min="${P.min}" max="${P.max}" step="${P.step}" aria-label="${esc(t("ed.p_" + name))}">
+          <span class="ed-cl" title="${esc(t("ed.p_" + name) + " · " + t("ed.scrub_tip"))}">${esc(t("ed.p_" + name))}</span>
+          <input type="number" min="${P.min}" max="${P.max}" step="${P.step}" aria-label="${esc(t("ed.p_" + name))}" title="${esc(t("meta.anim_tip", { name: t("ed.p_" + name) }))}">
           <button class="ed-kb" data-a="prev" title="${esc(t("ed.key_prev"))}" ${on ? "" : "disabled"}>‹</button>
           <button class="ed-kb key" data-a="key" title="${esc(t("ed.key_toggle"))}">◆</button>
           <button class="ed-kb" data-a="next" title="${esc(t("ed.key_next"))}" ${on ? "" : "disabled"}>›</button>
-          <div class="ed-ease" hidden><select>${M.EASES.map(e => `<option value="${e}">${esc(t("ed.ease_" + e))}</option>`).join("")}</select>
+          <div class="ed-ease" hidden><select title="${esc(t("meta.ease_tip"))}">${M.EASES.map(e => `<option value="${e}">${esc(t("ed.ease_" + e))}</option>`).join("")}</select>
             <button class="ed-kb" data-a="curve" title="${esc(t("ed.cv_handles"))}">∿</button>
             <button class="ed-kb" data-a="clear" title="${esc(t("ed.key_clear"))}">✕</button></div></div>`;
       }).join("")}</div>`;
@@ -126,6 +131,28 @@ const EdInspector = (() => {
         }
       });
       ease.onchange = () => edit(y => { const k = localTime(y), key = M.keysOf(y, name).find(q => q.t === k); return key ? M.setKey(y, kind, name, k, key.v, ease.value) : false; });
+      // drag on the name changes the value (Shift fine, Ctrl coarse); double-click: the default
+      const lbl = row.querySelector(".ed-cl"), P = M.PARAMS[kind][name];
+      lbl.onpointerdown = e => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const x0 = e.clientX, c0 = cur(), v0 = M.valueAt(c0, kind, name, localTime(c0));
+        let moved = false;
+        lbl.setPointerCapture(e.pointerId);
+        lbl.onpointermove = ev => {
+          const d = ev.clientX - x0;
+          if (!moved && Math.abs(d) < 3) return;
+          if (!moved) { moved = true; api().base(); }
+          const f = ev.shiftKey ? 0.1 : ev.ctrlKey ? 10 : 1, r = 10 ** digits(name);
+          const v = Math.max(P.min, Math.min(P.max, Math.round((v0 + d * P.step * f) * r) / r));
+          api().preview(q => { const x = M.clipOf(q, c.id); return !!x && M.setParam(x, kind, name, localTime(x), v); });
+          tick(api().time());
+        };
+        const stop = keep => { lbl.onpointermove = lbl.onpointerup = lbl.onpointercancel = null; if (moved) api().endGesture(keep); };
+        lbl.onpointerup = () => stop(true);
+        lbl.onpointercancel = () => stop(false);
+      };
+      lbl.ondblclick = () => edit(x => M.setParam(x, kind, name, localTime(x), P.def));
     });
     const open = box.querySelector("#ed_open_curves");
     if (open) open.onclick = () => EdCurves.open(c.id);
@@ -153,29 +180,32 @@ const EdInspector = (() => {
     const typ = { video: t("ml.type_videos"), image: t("ml.type_images"), audio: t("ml.type_audio"), video_audio: t("ed.video_sound"), title: t("ed.title") }[c.asset.type];
     const F = api().F(), x = c.title || {};
     box.innerHTML = `${head(t("ed.clip") + " · " + typ, (m.offline ? `<span class="ed-off">${esc(t("ed.offline"))}</span>` : "") + `<button class="icon sm" id="ed_c_more" title="${esc(t("ed.clip_menu"))}">⋯</button>`)}
-      <input type="text" id="ed_c_name" value="${esc(c.name || "")}" placeholder="${esc(m.name || "")}">
-      ${isTitle ? `<label class="f">${esc(t("ed.title_text"))}</label><textarea id="ed_t_text" rows="3" data-clip="${esc(c.id)}">${esc(x.text || "")}</textarea>
+      <input type="text" id="ed_c_name" title="${esc(t("meta.clip_name_tip"))}" value="${esc(c.name || "")}" placeholder="${esc(m.name || "")}">
+      ${isTitle ? `<label class="f">${esc(t("ed.title_text"))}</label><textarea id="ed_t_text" title="${esc(t("meta.title_text_tip"))}" rows="3" data-clip="${esc(c.id)}">${esc(x.text || "")}</textarea>
         <div class="ed-tsizes">${Object.entries(M.TITLE_SIZES).map(([k, v]) => `<button type="button" class="btn sm${x.size === v && (c.scale == null || c.scale === 1) ? " on" : ""}" data-size="${v}" title="${v} %">${k.toUpperCase()}</button>`).join("")}</div>
-        <div class="r2"><div><label class="f">${esc(t("ed.title_size"))}</label><input type="number" id="ed_t_size" min="${M.TITLE_SIZE[0]}" max="${M.TITLE_SIZE[1]}" step="0.1" value="${x.size || 12}"></div>
-        <div><label class="f">${esc(t("ed.title_color"))}</label><input type="color" id="ed_t_color" value="${esc(x.color || "#ffffff")}"></div></div>
-        <label class="f">${esc(t("ed.title_pos"))}</label><select id="ed_t_pos">${["top", "center", "bottom"].map(v => `<option value="${v}" ${x.pos === v ? "selected" : ""}>${esc(t("ed.pos_" + v))}</option>`).join("")}</select>
-        <label class="tg slim ed-tg"><input type="checkbox" id="ed_t_box" ${x.box ? "checked" : ""}><span class="sw"></span><span class="t">${esc(t("ed.title_box"))}</span></label>
+        <div class="r2"><div><label class="f">${esc(t("ed.title_size"))}</label><input type="number" id="ed_t_size" title="${esc(t("meta.title_size_tip"))}" min="${M.TITLE_SIZE[0]}" max="${M.TITLE_SIZE[1]}" step="0.1" value="${x.size || 12}"></div>
+        <div><label class="f">${esc(t("ed.title_color"))}</label><input type="color" id="ed_t_color" title="${esc(t("meta.title_color_tip"))}" value="${esc(x.color || "#ffffff")}"></div></div>
+        <label class="f">${esc(t("ed.title_pos"))}</label><select id="ed_t_pos" title="${esc(t("meta.title_pos_tip"))}">${["top", "center", "bottom"].map(v => `<option value="${v}" ${x.pos === v ? "selected" : ""}>${esc(t("ed.pos_" + v))}</option>`).join("")}</select>
+        <label class="tg slim ed-tg" title="${esc(t("meta.title_box_tip"))}"><input type="checkbox" id="ed_t_box" ${x.box ? "checked" : ""}><span class="sw"></span><span class="t">${esc(t("ed.title_box"))}</span></label>
         ${p.clips.filter(o => o.title).length > 1 ? `<div class="ed-ibtns"><button type="button" class="btn sm" id="ed_t_all" title="${esc(t("ed.title_all_tip"))}">${esc(t("ed.title_all"))} ▾</button></div>` : ""}` : ""}
       <dl class="props"><dt>${esc(t("ed.start"))}</dt><dd>${sec(c.start)} s</dd><dt>${esc(t("ed.length"))}</dt><dd>${sec(M.dur(c))} s · ${M.dur(c)} ${esc(t("c.frames_word"))}</dd>
         ${!M.isStill(c) ? `<dt>${esc(t("ed.source"))}</dt><dd>${sec(c.src_in)} – ${sec(c.src_out)} s</dd>` : ""}
         <dt>${esc(t("ed.track"))}</dt><dd>${esc(tr.name)}${c.link ? " · " + Icon("link") : ""}</dd>
         ${m.bpm ? `<dt>BPM</dt><dd>${fmt(m.bpm, 1)}</dd>` : ""}</dl>
-      ${M.isStill(c) ? `<label class="f">${esc(t("ed.still_len"))}</label><input type="number" id="ed_c_len" min="0.1" step="0.1" value="${fmt(M.dur(c) / F, 2)}">` : ""}
-      ${!isA && !isTitle ? `<label class="f">${esc(t("ed.fit"))}</label><select id="ed_c_fit">${["fit", "fill", "stretch"].map(f => `<option value="${f}" ${c.fit === f ? "selected" : ""}>${esc(t("fit.m_" + f))}</option>`).join("")}</select>` : ""}
+      ${M.isStill(c) ? `<label class="f">${esc(t("ed.still_len"))}</label><input type="number" id="ed_c_len" title="${esc(t("meta.still_len_tip"))}" min="0.1" step="0.1" value="${fmt(M.dur(c) / F, 2)}">` : ""}
+      ${!isA && !isTitle ? `<label class="f">${esc(t("ed.fit"))}</label><select id="ed_c_fit" title="${esc(t("meta.clip_fit_tip"))}">${["fit", "fill", "stretch"].map(f => `<option value="${f}" ${c.fit === f ? "selected" : ""}>${esc(t("fit.m_" + f))}</option>`).join("")}</select>` : ""}
       ${isA ? `<label class="f">${esc(t("ed.gain"))} <small id="ed_c_gv">${signed(c.gain_db, 1)} dB</small></label>
-        <input type="range" id="ed_c_gain" min="-36" max="12" step="0.5" value="${c.gain_db || 0}">
-        <div class="r2"><div><label class="f">${esc(t("ed.fade_in"))}</label><input type="number" id="ed_c_fi" min="0" step="0.1" value="${fmt(c.fade_in / F, 2)}"></div>
-        <div><label class="f">${esc(t("ed.fade_out"))}</label><input type="number" id="ed_c_fo" min="0" step="0.1" value="${fmt(c.fade_out / F, 2)}"></div></div>` : ""}
+        <input type="range" id="ed_c_gain" title="${esc(t("meta.gain_tip"))}" min="-36" max="12" step="0.5" value="${c.gain_db || 0}">
+        <div class="r2"><div><label class="f">${esc(t("ed.fade_in"))}</label><input type="number" id="ed_c_fi" title="${esc(t("meta.fade_in_tip"))}" min="0" step="0.1" value="${fmt(c.fade_in / F, 2)}"></div>
+        <div><label class="f">${esc(t("ed.fade_out"))}</label><input type="number" id="ed_c_fo" title="${esc(t("meta.fade_out_tip"))}" min="0" step="0.1" value="${fmt(c.fade_out / F, 2)}"></div></div>` : ""}
       ${animRows(c, tr.kind)}
-      ${isA ? "" : `<div class="ed-ibtns ed-place"><button class="btn sm" id="ed_c_place">${esc(t("ed.place"))} ▾</button>
-        <button class="btn sm ghost" id="ed_c_preset">↺ ${esc(t("ed.place_reset"))}</button></div><p class="hint">${esc(t("ed.stage_hint"))}</p>`}
-      <div class="ed-ibtns">${c.link ? `<button class="btn sm" id="ed_c_unlink">${esc(t("ed.unlink"))}</button>` : ""}
-        <button class="btn sm danger" id="ed_c_del">${esc(t("ed.delete"))}</button></div>`;
+      ${isA ? "" : `<div class="ed-ibtns ed-place"><button class="btn sm" id="ed_c_place" title="${esc(t("meta.place_tip"))}">${esc(t("ed.place"))} ▾</button>
+        <button class="btn sm" id="ed_c_cell" title="${esc(t("ed.cell_tip"))}">${esc(t("ed.cell"))} ▾</button>
+        <button class="btn sm" id="ed_c_motion" title="${esc(t("ed.motion_tip"))}">${esc(t("ed.motion"))} ▾</button>
+        <button class="btn sm ghost" id="ed_c_preset" title="${esc(t("meta.place_reset_tip"))}">↺ ${esc(t("ed.place_reset"))}</button></div><p class="hint">${esc(t("ed.stage_hint"))}</p>`}
+      ${isA ? "" : lookRows(c)}
+      <div class="ed-ibtns">${c.link ? `<button class="btn sm" id="ed_c_unlink" title="${esc(t("meta.unlink_tip"))}">${esc(t("ed.unlink"))}</button>` : ""}
+        <button class="btn sm danger" id="ed_c_del" title="${esc(t("meta.clip_del_tip"))}">${esc(t("ed.delete"))}</button></div>`;
     const upd = fn => api().commit(q => { const y = M.clipOf(q, c.id); if (!y) return false; fn(y, q); return true; });
     $("ed_c_name").onchange = () => upd(y => { y.name = $("ed_c_name").value.trim().slice(0, 80); });
     $("ed_c_more").onclick = () => Menu.at($("ed_c_more"), EdMenus.clip(c.id));
@@ -210,9 +240,28 @@ const EdInspector = (() => {
     $("ed_c_del").onclick = () => api().del(false);
     if ($("ed_c_place")) {
       $("ed_c_place").onclick = () => Menu.at($("ed_c_place"), EdStage.menu(c.id));
+      $("ed_c_cell").onclick = () => Menu.at($("ed_c_cell"), EdStage.cellMenu(c.id));
+      $("ed_c_motion").onclick = () => Menu.at($("ed_c_motion"), EdStage.motionMenu(c.id));
       $("ed_c_preset").onclick = () => EdStage.arrange(c.id, "reset");
     }
     wireAnim(box, c, tr.kind);
+    box.querySelectorAll("[data-look]").forEach(el => el.onchange = () => upd(y => M.setDecor(y, el.dataset.look, el.type === "color" ? el.value : +el.value)));
+    if ($("ed_l_reset")) $("ed_l_reset").onclick = () => upd(y => { for (const k of [...Object.keys(M.DECOR), "border_color"]) delete y[k]; });
+  }
+
+  /** corners, border and shadow of a video clip (not animatable) */
+  function lookRows(c) {
+    const d = { ...Object.fromEntries(Object.entries(M.DECOR).map(([k, v]) => [k, c[k] == null ? v.def : c[k]])), border_color: c.border_color || M.BORDER_COLOR };
+    const num = (k, label) => `<div><label class="f">${esc(t(label))}</label><input type="number" data-look="${k}" title="${esc(t(label + "_tip"))}"
+      min="${M.DECOR[k].min}" max="${M.DECOR[k].max}" step="${M.DECOR[k].step}" value="${d[k]}"></div>`;
+    const off = M.decorOf(c) && !M.lookOf(c);
+    return `<label class="f ed-lookh">${esc(t("ed.look"))}</label>
+      <div class="r2">${num("radius", "ed.radius")}${num("border_w", "ed.border_w")}</div>
+      <div class="r2"><div><label class="f">${esc(t("ed.border_color"))}</label><input type="color" data-look="border_color" title="${esc(t("ed.border_color_tip"))}" value="${esc(d.border_color)}"></div>
+        ${num("shadow", "ed.shadow")}</div>
+      <div class="r3">${num("shadow_blur", "ed.shadow_blur")}${num("shadow_x", "ed.shadow_x")}${num("shadow_y", "ed.shadow_y")}</div>
+      ${M.decorOf(c) ? `<div class="ed-ibtns"><button class="btn sm ghost" id="ed_l_reset" title="${esc(t("ed.look_reset_tip"))}">↺ ${esc(t("ed.look_reset"))}</button></div>` : ""}
+      ${off ? `<p class="hint">${esc(t("ed.look_off"))}</p>` : ""}`;
   }
 
   return { render, tick };

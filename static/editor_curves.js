@@ -7,7 +7,8 @@ const EdCurves = (() => {
   const api = () => Editor.api;
   const ML = 54, MR = 14, MT = 24, MB = 10;               // margins: value labels left, ruler on top
   const DIG = { opacity: 2, scale: 2, x: 0, y: 0, volume: 1, pan: 2 };
-  const SPAN = { opacity: [0, 1], scale: [0.5, 1.5], x: [-100, 100], y: [-100, 100], volume: [-12, 6], pan: [-1, 1] };   // shown at least
+  const SPAN = { opacity: [0, 1], scale: [0.5, 1.5], x: [-100, 100], y: [-100, 100], volume: [-12, 6], pan: [-1, 1],
+    crop_l: [0, 20], crop_r: [0, 20], crop_t: [0, 20], crop_b: [0, 20], rot: [-15, 15] };   // shown at least
   const PRESETS = [["soft", [0.42, 0, 0.58, 1]], ["start", [0.6, 0, 0.9, 0.4]], ["land", [0.1, 0.6, 0.3, 1]],
     ["over", [0.34, 1.56, 0.64, 1]], ["windup", [0.36, -0.5, 0.66, 1]]];
   let box, cv, g, wrap, isOpen = false, clipId = null, param = null, selKey = null, drag = null, frozen = null, sig = "";
@@ -286,7 +287,7 @@ const EdCurves = (() => {
       $("cv_preset").innerHTML = `<option value="">${esc(t("ed.cv_presets"))}</option>` + PRESETS.map(x => `<option value="${x[0]}">${esc(t("ed.cv_p_" + x[0]))}</option>`).join("");
       $("cv_key").lastElementChild.textContent = t("ed.cv_key");
       $("cv_close").lastElementChild.textContent = t("ed.cv_close");
-      for (const [id, k] of [["cv_prev", "ed.cv_prev"], ["cv_next", "ed.cv_next"], ["cv_clip", "ed.clip"], ["cv_key", "ed.key_toggle"], ["cv_val", "ed.cv_value"], ["cv_ease", "ed.cv_ease"], ["cv_preset", "ed.cv_presets"]]) $(id).title = t(k);
+      for (const [id, k] of [["cv_prev", "ed.cv_prev"], ["cv_next", "ed.cv_next"], ["cv_clip", "ed.clip"], ["cv_key", "ed.key_toggle"], ["cv_val", "ed.cv_value"], ["cv_ease", "ed.cv_ease"], ["cv_preset", "ed.cv_presets"], ["cv_close", "ed.cv_close_tip"]]) $(id).title = t(k);
     }
     const q = s && selKey != null ? s.keys.find(k => k.t === selKey) : null, i = s ? segment(s) : -1;
     $("cv_key").disabled = !s || s.locked;

@@ -206,6 +206,7 @@
   "s4.paths_hint": "z. B. bestehende ComfyUI\\models-Ordner, zentrale Modell-Bibliotheken oder HuggingFace-Caches. Wird automatisch in .env und ComfyUIs extra_model_paths.yaml eingetragen.",
   "s4.saved_banner": "Bereits gefunden: {found}/{total} Modelle — ca. {gb} GB Download gespart!",
   "s4.cat_core_video": "Video-Generierung (LTX-2.3 & Gemma)",
+  "s4.cat_pose_control": "Pose-Steuerung (OpenPose & Bewegungserkennung, Optional)",
   "s4.cat_video_upscale": "Video-Upscaling (SeedVR2)",
   "s4.cat_image_gen": "Bild-Generierung (FLUX.2 Klein)",
   "s4.cat_faceswap": "FaceSwap, Face Restoration (GFPGAN / CodeFormer) & Upscaler",
@@ -258,6 +259,7 @@
   "s6.overall_progress": "Gesamtfortschritt",
   "s6.steps_done": "{done} von {total} Schritten abgeschlossen",
   "s6.activity_log": "Abschluss- & Statusprotokoll",
+  "app.close_running": "Schließt du dieses Fenster, wird die Installation abgebrochen und der Installer beendet.",
   "s6.status_running": "Läuft…",
   "s6.status_done": "Fertig",
   "s6.status_error": "Fehler",
@@ -365,5 +367,15 @@
   "err.download_failed_hint": "Technische Details prüfen und erneut starten.",
   "err.hub_missing_title": "huggingface_hub fehlt",
   "err.hub_missing_msg": "Für „{name}“ wird das Paket huggingface_hub in der gewählten Python-Umgebung benötigt.",
-  "err.hub_missing_hint": "Python-Pakete installieren lassen (Modus „Venv reparieren“) und danach das Modell erneut laden."
+  "err.hub_missing_hint": "Python-Pakete installieren lassen (Modus „Venv reparieren“) und danach das Modell erneut laden.",
+  "val.node_target_is_file": "Anstelle eines Custom-Node-Ordners liegt hier eine Datei: {path} – bitte entfernen oder umbenennen.",
+  "val.model_local_only": "Für „{name}“ gibt es keine Download-Quelle – die Datei muss selbst bereitgestellt werden.",
+  "ms.model_local_only": "Ohne Download-Quelle übersprungen: {name}",
+  "verify.onnx_dual": "ONNX Runtime ist doppelt installiert (CPU {cpu} und GPU {gpu}) – der Reparatur-Modus bereinigt das",
+  "verify.numpy_abi": "NumPy {numpy} verträgt sich nicht mit {other} (der Reparatur-Modus aktualisiert es)",
+  "verify.broken_model": "Beschädigte Modelldateien: {files} – Datei löschen und neu laden",
+  "err.launch_python_broken": "Die Python-Umgebung aus der .env startet nicht.",
+  "err.torch_update_failed_title": "PyTorch lässt sich nicht passend aktualisieren",
+  "err.torch_update_failed_msg": "ComfyUI verlangt {spec}, der gewählte PyTorch-Index liefert das nicht: {index}",
+  "err.torch_update_failed_hint": "Eine neuere CUDA-Variante wählen und die Reparatur erneut starten (Details unten)."
 }

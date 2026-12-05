@@ -61,6 +61,8 @@ const Actions = (() => {
       prompt && { label: t("act.copy_prompt"), icon: "⎘", run: () => navigator.clipboard.writeText(prompt).then(() => toast(t("act.copied"))) },
       { label: t("detail.download"), icon: "↓", run: () => download(url, (it.file || "").split("/").pop()) },
       "-",
+      ...Lineage.entries("video:" + id),
+      "-",
       { label: t("detail.remove"), icon: "svg:trash", danger: true, run: () => removeVideo(it) },
     ] };
   }
@@ -83,6 +85,8 @@ const Actions = (() => {
       { label: t("act.details"), icon: "ℹ", run: () => Images.openDetail(id) },
       { label: t("detail.keep"), icon: "★", checked: it.rating === 1, run: async () => { await post("/api/images/update", { id, rating: it.rating === 1 ? 0 : 1 }); Images.reloadLib(); } },
       { label: t("detail.download"), icon: "↓", run: () => download(Images.libImgUrl(it), it.file) },
+      "-",
+      ...Lineage.entries("image:" + id),
       "-",
       { label: t("detail.remove"), icon: "svg:trash", danger: true, run: async () => {
         if (!(await App.confirm(t("img.confirm_delete") + used(id), t("detail.remove"), t("detail.remove")))) return;
@@ -111,6 +115,8 @@ const Actions = (() => {
       { label: t("act.details"), icon: "ℹ", run: () => AudioLib.openDetail(id) },
       { label: t("detail.keep"), icon: "★", checked: it.rating === 1, run: async () => { await AudioLib.setFav(id); App.libsChanged(); } },
       { label: t("detail.download"), icon: "↓", run: () => download(AudioLib.fileUrl(it), (it.name || "audio") + it.file.slice(it.file.lastIndexOf("."))) },
+      "-",
+      ...Lineage.entries("audio:" + id),
       "-",
       { label: t("detail.remove"), icon: "svg:trash", danger: true, run: async () => {
         if (!(await App.confirm(t("aud.confirm_delete") + used(id), t("detail.remove"), t("detail.remove")))) return;

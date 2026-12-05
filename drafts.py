@@ -211,6 +211,10 @@ def save_upload(name, data_url):
     if not os.path.exists(f):
         with open(f, "wb") as fh:
             fh.write(raw)
+    import lineage                                    # (it reads this module's folders)
+    grabbed = lineage.frame_origin(name)
+    if grabbed:
+        lineage.record_origin(fn, grabbed)
     return {"file": fn, "w": w, "h": h, "name": os.path.basename(name or "image")[:60]}
 
 
@@ -306,6 +310,9 @@ def gc(max_age_days=14):
                 n += 1
         if n:
             log("cleanup: %d unused media files removed" % n)
+        import lineage                                    # (it reads this module's folders)
+        lineage.prune_origins(lambda name: os.path.basename(name) == name
+                              and any(os.path.isfile(os.path.join(d, name)) for d in (IMG, AUD, C.INP)))
     except Exception as e:
         log("image cleanup failed: %s" % e)
 

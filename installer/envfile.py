@@ -8,6 +8,7 @@ Features:
 """
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shutil
@@ -128,16 +129,54 @@ def parse_env_text(text: str) -> tuple[dict[str, str], list[str]]:
     return values, warnings
 
 
+def decode_text(raw: bytes) -> str:
+    """Text of a config file however a Windows editor saved it: UTF-8 (with or without BOM), UTF-16 or ANSI."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):              # Notepad "Unicode"
+        return raw.decode("utf-16", errors="replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="replace")
+
+
+def read_text(path: str) -> str:
+    with open(path, "rb") as f:
+        return decode_text(f.read()).replace("\r\n", "\n")
+
+
+def replace_file(path: str, content: str, *, backup: Any = None) -> str:
+    """Write content to path atomically; backup(path) runs only once the new text is safely on disk.
+    A failure leaves neither a temporary file nor a useless backup behind. Returns the backup path."""
+    existed = os.path.isfile(path)
+    if existed and not os.access(path, os.W_OK):
+        raise PermissionError(errno.EACCES, "Access is denied (the file is read-only)", path)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    saved = ""
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        if existed and backup:
+            saved = backup(path)
+        os.replace(tmp, path)
+    except BaseException:
+        for leftover in (tmp, saved):
+            if leftover:
+                try:
+                    os.remove(leftover)
+                except OSError:
+                    pass
+        raise
+    return saved
+
+
 def read_env_file(path: str) -> tuple[dict[str, str], list[str], bool]:
     """Read an existing .env file. Returns (values, warnings, existed)."""
     if not path or not os.path.isfile(path):
         return {}, [], False
     try:
-        with open(path, "rb") as f:
-            raw = f.read()
-        # Notepad "Unicode" saves UTF-16 with a BOM
-        enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-        vals, warns = parse_env_text(raw.decode(enc, errors="replace"))
+        vals, warns = parse_env_text(read_text(path))
         return vals, warns, True
     except OSError as e:
         return {}, [f"Could not read {path}: {e}"], False
@@ -241,13 +280,7 @@ def write_env_file(
     if parent:
         os.makedirs(parent, exist_ok=True)
 
-    backup_path = backup_env_file(path) if (existed and create_backup) else ""
-    tmp_path = f"{path}.tmp.{os.getpid()}"
-    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(content)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp_path, path)
+    backup_path = replace_file(path, content, backup=backup_env_file if create_backup else None)
     return {
         "path": path,
         "backup": backup_path,

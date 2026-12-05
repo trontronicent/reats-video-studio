@@ -340,10 +340,10 @@ test("loop playback: range, wrapping playhead and clipping of what sounds", () =
 
 test("picture box follows fit, scale and position; titles use their painted part", () => {
   const c = { fit: "fit", src_in: 0, src_out: 24 };
-  assert.deepStrictEqual(M.boxOf(c, { sw: 400, sh: 200 }, 320, 240, 0), { cx: 160, cy: 120, w: 320, h: 160 });
+  assert.deepStrictEqual(M.boxOf(c, { sw: 400, sh: 200 }, 320, 240, 0), { cx: 160, cy: 120, w: 320, h: 160, rot: 0 });
   const d = { fit: "fill", scale: 0.5, x: 10, y: -20 };
-  assert.deepStrictEqual(M.boxOf(d, { sw: 400, sh: 200 }, 320, 240, 0), { cx: 170, cy: 100, w: 160, h: 120 });
-  assert.deepStrictEqual(M.boxOf({ fit: "fit", scale: 2 }, { sw: 320, sh: 240, inner: [0.5, 0.5, 0.25, 0.25] }, 320, 240, 0), { cx: 240, cy: 180, w: 160, h: 120 });
+  assert.deepStrictEqual(M.boxOf(d, { sw: 400, sh: 200 }, 320, 240, 0), { cx: 170, cy: 100, w: 160, h: 120, rot: 0 });
+  assert.deepStrictEqual(M.boxOf({ fit: "fit", scale: 2 }, { sw: 320, sh: 240, inner: [0.5, 0.5, 0.25, 0.25] }, 320, 240, 0), { cx: 240, cy: 180, w: 160, h: 120, rot: 0 });
   assert.ok(M.inBox({ cx: 10, cy: 10, w: 4, h: 4 }, 12, 8) && !M.inBox({ cx: 10, cy: 10, w: 4, h: 4 }, 13, 10));
 });
 
@@ -449,4 +449,112 @@ test("titles: one look for all, optionally with the position", () => {
   assert.strictEqual(M.styleTitles(p, a, true), 1);
   assert.deepStrictEqual([y.title.pos, y.y], ["bottom", -20]);
   assert.strictEqual(M.styleTitles(p, a, true), 0);
+});
+
+test("crop and rotation: shared crop numbers, the crop never moves the picture, turned boxes", () => {
+  const c = { fit: "fit", crop_l: 20, crop_r: 200, curves: { crop_b: [{ t: 0, v: 0 }, { t: 10, v: 50 }] } };
+  c.crop_r = 95;                                                              // normalize clamps; same numbers in test_editor.py
+  assert.deepStrictEqual(M.cropAt(c, 0), { l: 0.2, r: 0.75, t: 0, b: 0 });
+  assert.deepStrictEqual(M.cropAt({ crop_l: 60, crop_r: 60 }, 0), { l: 0.6, r: 0.35, t: 0, b: 0 });
+  assert.strictEqual(M.cropAt(c, 5).b, 0.25);
+  const geo = { sw: 320, sh: 240 };
+  const d = { fit: "fit", scale: 0.5, x: 10 };
+  const full = M.boxOf(d, geo, 320, 240, 0);
+  d.crop_l = 50;                                                              // left half gone: the right half stays where it was
+  const b = M.boxOf(d, geo, 320, 240, 0);
+  assert.deepStrictEqual([b.w, b.h, b.cx, b.cy], [full.w / 2, full.h, full.cx + full.w / 4, full.cy]);
+  assert.ok(M.tiled(d) && !M.tiled({ fit: "fit" }) && M.tiled({ curves: { rot: [{ t: 0, v: 3 }] } }) && !M.tiled({ opacity: 0.5 }));
+  const r = { cx: 100, cy: 100, w: 80, h: 20, rot: 90 };                      // a wide box turned upright
+  assert.ok(M.inBox(r, 100, 135) && !M.inBox(r, 135, 100));
+  const bb = M.boundsOf(r);
+  assert.ok(Math.abs(bb.w - 20) < 1e-9 && Math.abs(bb.h - 80) < 1e-9);
+  const q = M.boundsOf({ cx: 0, cy: 0, w: 10, h: 10, rot: 45 });
+  assert.ok(Math.abs(q.w - 10 * Math.SQRT2) < 1e-9);
+  const tl = M.cornersOf({ cx: 0, cy: 0, w: 10, h: 4, rot: 90 })[0];          // clockwise: top-left goes to the top right
+  assert.ok(Math.abs(tl.x - 2) < 1e-9 && Math.abs(tl.y + 5) < 1e-9);
+  const e = { fit: "fit", crop_l: 50 };                                       // placing puts the visible centre where asked
+  M.setTransform(e, 0, M.placeAt(e, geo, 320, 240, 0, 40, 30, 0.25));
+  const pb = M.boxOf(e, geo, 320, 240, 0);
+  assert.ok(Math.abs(pb.cx - 40) < 0.6 && Math.abs(pb.cy - 30) < 0.6);
+  M.arrange(e, geo, 320, 240, 0, "reset");
+  assert.deepStrictEqual([e.crop_l, e.x, e.scale], [undefined, undefined, undefined]);
+});
+
+test("tiles: snap to other pictures with a gap, fill a cell, align, distribute", () => {
+  const other = { cx: 100, cy: 100, w: 100, h: 60 };                         // right edge at 150
+  const s = M.snapBox({ cx: 207, cy: 300, w: 100, h: 40 }, 1280, 704, 6, { others: [other], gap: 10 });
+  assert.strictEqual(s.dx, 3); assert.strictEqual(s.gx, 160);                 // left edge 157 -> 150 + gap
+  assert.strictEqual(M.snapBox({ cx: 432, cy: 300, w: 20, h: 20 }, 1280, 704, 6).gx, 1280 / 3);   // thirds
+  const geo = { sw: 1920, sh: 1080 }, c = { fit: "fit" };
+  M.fillCell(c, geo, 1280, 704, 0, "l", 0);                                   // 16:9 into the left half: covers it
+  let b = M.boxOf(c, geo, 1280, 704, 0);
+  assert.ok(Math.abs(b.w - 640) < 1 && Math.abs(b.h - 704) < 1, JSON.stringify(b));
+  assert.ok(Math.abs(b.cx - 320) < 1 && Math.abs(b.cy - 352) < 1);
+  assert.ok(c.crop_l > 0 && c.crop_l === c.crop_r && !c.crop_t);
+  M.fillCell(c, geo, 1280, 704, 0, "br", 8);                                  // quarter with a gap of 8
+  b = M.boxOf(c, geo, 1280, 704, 0);
+  assert.ok(Math.abs(b.cx - (8 + 628 + 8 + 314)) < 1 && Math.abs(b.w - 628) < 1 && Math.abs(b.h - 340) < 1, JSON.stringify(b));
+  const mk = (x, y) => ({ c: { fit: "fit", scale: 0.25, x, y }, geo: { sw: 1280, sh: 704 }, k: 0 });
+  const its = [mk(-400, 0), mk(0, 50), mk(100, -30)];
+  M.align(its, 1280, 704, "t");
+  const tops = its.map(it => { const q = M.boxOf(it.c, it.geo, 1280, 704, 0); return Math.round(q.cy - q.h / 2); });
+  assert.deepStrictEqual(new Set(tops).size, 1);
+  M.distribute(its, 1280, 704, "h");                                          // 320 wide each: 0 .. 400 apart
+  const xs = its.map(it => M.boxOf(it.c, it.geo, 1280, 704, 0).cx).sort((a, b2) => a - b2);
+  assert.ok(Math.abs((xs[1] - xs[0]) - (xs[2] - xs[1])) < 1, xs.join());
+  const one = [mk(-400, 0)];
+  M.align(one, 1280, 704, "r");                                               // alone: against the frame
+  assert.ok(Math.abs(M.boxOf(one[0].c, one[0].geo, 1280, 704, 0).cx - (1280 - 160)) < 1);
+});
+
+test("motion presets: keys from outside the picture to where the clip is", () => {
+  const geo = { sw: 1280, sh: 704 }, c = { fit: "fit", src_in: 0, src_out: 48, scale: 0.5, x: 100 };
+  M.motion(c, geo, 1280, 704, "fly_l", "in", 12);
+  assert.deepStrictEqual(c.curves.x.map(k => [k.t, k.ease]), [[0, "out"], [12, "linear"]]);
+  assert.strictEqual(c.curves.x[1].v, 100);
+  const b0 = M.boxOf(c, geo, 1280, 704, 0);
+  assert.ok(b0.cx + b0.w / 2 < 0 && b0.cx + b0.w / 2 > -4, "starts just left of the frame");
+  assert.strictEqual(c.x, undefined);
+  M.motion(c, geo, 1280, 704, "fly_r", "out", 12);                            // the in keys stay
+  assert.deepStrictEqual(c.curves.x.map(k => k.t), [0, 12, 36, 48]);
+  assert.strictEqual(c.curves.x[2].ease, "in");
+  const e = M.boxOf(c, geo, 1280, 704, 48);
+  assert.ok(e.cx - e.w / 2 > 1280);
+  const s = { fit: "fit", src_in: 0, src_out: 10 };                           // short clip: half for each side
+  M.motion(s, geo, 1280, 704, "zoom", "in", 12);
+  assert.deepStrictEqual(s.curves.scale.map(k => [k.t, k.v]), [[0, 0.05], [5, 1]]);
+  assert.deepStrictEqual(s.curves.opacity.map(k => [k.t, k.v]), [[0, 0], [5, 1]]);
+  const p = { fit: "fit", src_in: 0, src_out: 48 };
+  M.motion(p, geo, 1280, 704, "pop", "in", 10);
+  assert.deepStrictEqual(p.curves.scale.map(k => k.t), [0, 7, 10]);
+  assert.ok(Math.abs(p.curves.scale[1].v - 1.12) < 1e-9);
+});
+
+test("sameTile: only fixed, straight, opaque videos at one place", () => {
+  const v = o => ({ asset: { type: "video", id: "x" }, fit: "fit", crop_r: 50, ...o }), g = { sw: 640, sh: 360 };
+  assert.ok(M.sameTile(v(), v(), g, g));
+  assert.ok(!M.sameTile(v(), v({ x: 4 }), g, g));
+  assert.ok(!M.sameTile(v({ rot: 5 }), v({ rot: 5 }), g, g));
+  assert.ok(!M.sameTile(v({ opacity: 0.5 }), v({ opacity: 0.5 }), g, g));
+  assert.ok(!M.sameTile(v(), v(), g, { sw: 320, sh: 240 }));
+  assert.ok(!M.sameTile(v({ crop_r: 0 }), v({ crop_r: 0 }), g, g), "not a tile at all");
+  assert.ok(!M.sameTile(v({ curves: { x: [{ t: 0, v: 0 }] } }), v(), g, g));
+});
+
+test("tile look: defaults, settled size, shadow turned back", () => {
+  assert.strictEqual(M.decorOf({}), null);
+  const c = { radius: 900 };
+  M.setDecor(c, "radius", 900); M.setDecor(c, "shadow_blur", 24); M.setDecor(c, "border_color", "#FF0000");
+  assert.deepStrictEqual([c.radius, c.shadow_blur, c.border_color], [400, undefined, "#ff0000"]);
+  assert.ok(M.tiled({ border_w: 2 }));
+  const d = M.decorOf({ radius: 20, shadow: 0.5, shadow_blur: 10, shadow_y: 10 });
+  let g = M.lookGeometry({ curves: { scale: [{ t: 0, v: 0.05 }, { t: 12, v: 0.5 }] } }, d, 320, 240);
+  assert.strictEqual(g.r, 40); assert.strictEqual(g.oy, 20); assert.ok(g.m < 60);
+  g = M.lookGeometry({ rot: 90, scale: 0.5 }, d, 320, 240);
+  assert.ok(Math.abs(g.ox - 20) < 1e-9 && Math.abs(g.oy) < 1e-9);
+  const big = { scale: 0.05, shadow: 1, shadow_blur: 200, shadow_x: 200, shadow_y: 200 };
+  assert.ok(M.lookGeometry(big, M.decorOf(big), 320, 240).m <= 324);
+  assert.strictEqual(M.lookOf({ radius: 9, curves: { crop_l: [{ t: 0, v: 0 }, { t: 4, v: 9 }] } }), null);
+  const v = { asset: { type: "video" }, crop_r: 50 };
+  assert.ok(!M.sameTile(v, { ...v, radius: 8 }, { sw: 320, sh: 240 }, { sw: 320, sh: 240 }));
 });

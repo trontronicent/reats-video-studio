@@ -15,7 +15,7 @@ const Editor = (() => {
   let proj = null, rev = 0, list = [];
   let sel = [], undo = [], redo = [], gest = null, selTrans = null, lastXf = "fade", board = null;
   let saveT = 0, saving = false, saveAgain = false, dirty = false;
-  let dragAsset = null, snap = true, beatsOn = false, beatCache = null, rangeOnly = false, followOn = true, loopOn = false;
+  let dragAsset = null, snap = true, beatsOn = false, beatCache = null, followOn = true, loopOn = false;
   let pollT = 0, active = false, meterRaf = 0, lastJob = null, readying = null;
   try { beatsOn = localStorage.getItem(LS_BEATS) === "1"; followOn = localStorage.getItem(LS_FOLLOW) !== "0"; loopOn = localStorage.getItem(LS_LOOP) === "1"; } catch (e) { }
 
@@ -60,18 +60,50 @@ const Editor = (() => {
     const m = media(a);
     return m.offline || !m.dur ? Infinity : Math.max(1, Math.floor(m.dur * F() + 1e-6));
   }
-  /** beat positions of the audio clips (cached until the project or the libraries change) */
+  // ---------------------------------------------------------------- beat grid (EdGrid)
+  /** a song's own grid (seconds of the source): analysed grid, else the constant one from bpm / offset */
+  function gridOf(a) {
+    if (!a) return null;
+    if (a.type === "audio") { const it = audLib().find(x => x.id === a.id); return it ? it.grid || EdGrid.legacy(it.bpm, it.beat_offset) : null; }
+    if (a.type === "video_audio" || a.type === "video") { const it = vidLib().find(x => x.id === a.id); return it && it.grid ? it.grid : null; }
+    return null;
+  }
+  const gridKind = a => (a.type === "audio" ? "audio" : "video");
+  /** the project grid on the timeline (seconds of the timeline): {g, clip} following a song clip, {g, free: true} of its
+      own, or null. "follow" without a chosen clip follows the earliest audio clip that has a grid. */
+  function projGrid() {
+    if (!proj) return null;
+    if (beatCache && beatCache.rev === proj) return beatCache.v;
+    const pg = proj.grid || {}, F0 = proj.settings.fps;
+    let v = null;
+    if (pg.mode === "free" && pg.anchors) v = { g: pg, free: true };
+    else {
+      const audio = proj.clips.filter(c => M.trackOf(proj, c.track).kind === "audio" && gridOf(c.asset)).sort((a, b) => a.start - b.start);
+      const c = (pg.clip && audio.find(x => x.id === pg.clip)) || audio[0];
+      if (c) v = { g: EdGrid.shift(gridOf(c.asset), (c.start - c.src_in) / F0), clip: c.id, asset: c.asset };
+    }
+    beatCache = { rev: proj, v };
+    return v;
+  }
+  const gridDiv = () => (proj && proj.grid && proj.grid.snap) || "1/4";
+  let snapCache = null;
+  /** snap targets (frames) of the beat grid; none while the song that carries it is being moved */
   function beats(skip) {
     if (!beatsOn || !proj) return [];
-    const grid = a => { const m = media(a); return m.bpm && m.beatOffset != null ? { bpm: m.bpm, offset: m.beatOffset } : null; };
-    if (skip && skip.size) return M.beats({ ...proj, clips: proj.clips.filter(c => !skip.has(c.id)) }, grid);
-    if (!beatCache) beatCache = M.beats(proj, grid);
-    return beatCache;
+    const pg = projGrid();
+    if (!pg || (pg.clip && skip && skip.has(pg.clip))) return [];
+    const end = M.projectEnd(proj) + 60 * F(), div = gridDiv();
+    if (!(snapCache && snapCache.v === pg && snapCache.div === div && snapCache.end === end))   // pointer moves ask often
+      snapCache = { v: pg, div, end, f: EdGrid.snapFrames(pg.g, F(), end, div) };
+    return snapCache.f;
+  }
+  function setProjGrid(patch) {
+    commit(p => { p.grid = { ...(p.grid || { mode: "follow", clip: null }), ...patch }; return true; });
   }
 
   // ---------------------------------------------------------------- state / undo
   const snapshot = () => M.clone(proj);
-  function redraw() { EdTimeline.draw(); EdInspector.render(); EdCurves.draw(); renderTools(); EdStage.update(); }
+  function redraw() { EdTimeline.draw(); EdInspector.render(); EdCurves.draw(); EdGridView.draw(); renderTools(); EdStage.update(); }
   function changed(opts) {
     dirty = true; beatCache = null;
     EdTimeline.draw(); renderHeads(); EdInspector.render(); renderTime(); renderRange();
@@ -127,13 +159,15 @@ const Editor = (() => {
     time: () => (proj ? EdPlayer.time() : 0),
     snap: () => snap,
     beats,
+    grid: () => (beatsOn ? projGrid() : null),
+    ruler: () => (beatsOn && proj && proj.grid && proj.grid.ruler === "bars" && projGrid() ? "bars" : "time"),
     base() { if (!gest) gest = snapshot(); return gest; },
     preview(fn) {
       const tmp = M.clone(host.base());
       if (fn(tmp)) { M.prune(tmp); proj = tmp; beatCache = null; EdTimeline.draw(); renderTime(); EdPlayer.draw(); if (selTrans) EdInspector.render(); EdStage.update(); }
     },
     endGesture(started) {
-      const sig = p => JSON.stringify([p.clips, p.transitions]);
+      const sig = p => JSON.stringify([p.clips, p.transitions, p.export_range || null]);
       if (gest && started && sig(gest) !== sig(proj)) {
         undo.push(gest); redo = [];
         changed();
@@ -233,6 +267,7 @@ const Editor = (() => {
         proj = r.project; rev = r.project.rev; undo = []; redo = []; sel = [];
         changed({ noSave: true }); dirty = false;
       } else rev = r.rev;
+      if (typeof Lineage !== "undefined") Lineage.invalidate();
     } catch (e) { dirty = true; toast(e.message, true); }
     saving = false;
     if (saveAgain) { saveAgain = false; save(); }
@@ -241,12 +276,19 @@ const Editor = (() => {
   async function flush() { clearTimeout(saveT); if (dirty || saving) { await save(); while (saving) await new Promise(r => setTimeout(r, 50)); } }
   function renderSaveState() { const el = $("ed_saved"); if (el) el.textContent = saving || dirty ? t("ed.saving") : t("ed.saved"); }
 
-  async function loadList() { list = (await get("/api/editor/projects")).items; renderProjSel(); }
+  async function loadList() { list = (await get("/api/editor/projects")).items; renderProjSel(); if (typeof Lineage !== "undefined") Lineage.invalidate(); }
+  /** switch to a project by id (the origin links lead here) */
+  async function openProject(id) {
+    await ready();
+    if (proj.id === id) return;
+    if (!list.some(p => p.id === id)) await loadList();
+    await open(id);
+  }
   function renderProjSel() {
     $("ed_proj").innerHTML = list.map(p => `<option value="${esc(p.id)}" ${proj && p.id === proj.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
   }
   function adopt(p) {
-    proj = p; rev = p.rev; undo = []; redo = []; sel = []; selTrans = null; rangeOnly = false;
+    proj = p; rev = p.rev; undo = []; redo = []; sel = []; selTrans = null;
     renderProjSel();
   }
   async function open(id) {
@@ -415,7 +457,47 @@ const Editor = (() => {
   const here = () => Math.round(EdPlayer.time());
   function marker(f) { commit(p => M.toggleMarker(p, f == null ? here() : f)); }
   function setRange(a, b) {
-    commit(p => { if (a == null) { if (!p.range) return false; delete p.range; rangeOnly = false; } else p.range = [a, b]; return true; });
+    commit(p => { if (a == null) { if (!p.range) return false; delete p.range; } else p.range = [a, b]; return true; });
+  }
+  /** export start / end: own markers, independent of the I/O range (a == null removes them) */
+  function setExport(a, b) {
+    commit(p => { if (a == null) { if (!p.export_range) return false; delete p.export_range; } else p.export_range = [Math.max(0, a), Math.max(a + 1, b)]; return true; });
+  }
+  function exportIn(f) {
+    const a = f == null ? here() : f, r = proj.export_range;
+    setExport(a, r && r[1] > a ? r[1] : Math.max(M.projectEnd(proj), a + 1));
+  }
+  function exportOut(f) {
+    const b = f == null ? here() : f, r = proj.export_range;
+    if (b < 1) return;
+    setExport(r && r[0] < b ? r[0] : 0, b);
+  }
+  const rangeToExport = () => { if (proj && proj.range) setExport(proj.range[0], proj.range[1]); };
+  /** "bar 5.1 - 37.1 · 1:04.0" (bars only with a grid) for the export button */
+  function exportLabel() {
+    const r = proj && proj.export_range;
+    if (!r) return "";
+    const pg = beatsOn && projGrid(), f = F();
+    const bars = pg ? `${t("ed.bar")} ${EdGrid.label(pg.g, r[0] / f)} – ${EdGrid.label(pg.g, r[1] / f)} · ` : "";
+    return bars + clock(r[1] - r[0]);
+  }
+  /** quantize: the starts of the selected clips (one per linked group) jump to the nearest grid point */
+  function quantize() {
+    const pg = beatsOn && projGrid();
+    if (!pg) { toast(t("ed.q_no_grid"), true); return; }
+    if (!sel.length) { toast(t("ed.q_no_sel"), true); return; }
+    commit(p => {
+      const seen = new Set();
+      let any = false;
+      for (const id of sel) {
+        const c = M.clipOf(p, id);
+        if (!c || seen.has(c.id) || c.id === pg.clip) continue;
+        M.expand(p, [c.id]).forEach(x => seen.add(x.id));
+        const d = EdGrid.nearest(pg.g, p.settings.fps, c.start, gridDiv()) - c.start;
+        if (d && M.move(p, [c.id], d)) any = true;
+      }
+      return any;
+    });
   }
   function setIn(f) {
     const a = f == null ? here() : f, r = proj.range, end = Math.max(M.projectEnd(proj), a + 1);
@@ -429,28 +511,52 @@ const Editor = (() => {
   function jump(dir) { const f = M.editPoint(proj, here(), dir); if (f != null) { EdPlayer.pause(); EdPlayer.seek(f); EdTimeline.reveal(f); } }
   function renderRange() {
     const r = proj && proj.range;
-    $("ed_range_opt").hidden = !r;
-    $("ed_range_only").checked = !!r && rangeOnly;
     $("ed_range_play").disabled = !proj || !proj.clips.length;
     $("ed_range_play").title = t(r ? "ed.preview_range_tip" : "ed.preview_all_tip");
+    const xl = exportLabel();
+    $("ed_export").title = xl ? t("ed.export_range_tip", { range: xl }) : t("ed.export_all_tip");
+    $("ed_export").classList.toggle("ranged", !!xl);
+    $("ed_xrange").hidden = !xl; $("ed_xrange").textContent = xl;
+    $("ed_xrange").title = t("ed.xrange_tip");
+    renderGridBar();
   }
-  /** switching the beat grid on analyses the tempo of audio that has none yet */
+  /** snap resolution and ruler mode follow the project; only usable with the grid on */
+  function renderGridBar() {
+    const s = $("ed_snapdiv"), r = $("ed_ruler");
+    if (!s) return;
+    s.value = gridDiv(); s.disabled = !beatsOn || !proj;
+    r.disabled = !beatsOn || !proj;
+    r.classList.toggle("on", !!(proj && proj.grid && proj.grid.ruler === "bars"));
+  }
+  /** grids of the songs on the timeline that have none yet are analysed (audio items and videos with sound) */
+  async function ensureGrids(force) {
+    const want = new Map();
+    for (const c of proj.clips) {
+      if (M.trackOf(proj, c.track).kind !== "audio") continue;
+      const it = c.asset.type === "audio" ? audLib().find(x => x.id === c.asset.id) : vidLib().find(x => x.id === c.asset.id);
+      if (it && (force || !it.grid)) want.set(c.asset.id, c.asset);
+    }
+    if (!want.size) return 0;
+    toast(t("ed.grid_analyzing", { n: want.size }));
+    let bad = 0;
+    for (const a of want.values()) {
+      try { await post("/api/grid/analyze", { kind: gridKind(a), id: a.id }); }
+      catch (e) { bad++; }
+    }
+    await Promise.all([mediaLibs(), App.reloadLib()]);
+    beatCache = null; EdTimeline.draw(); EdInspector.render(); renderRange();
+    return bad;
+  }
+  /** switching the beat grid on analyses the songs that have no grid yet */
   async function toggleBeats() {
     beatsOn = !beatsOn; beatCache = null;
     try { localStorage.setItem(LS_BEATS, beatsOn ? "1" : "0"); } catch (e) { }
     $("ed_beats").classList.toggle("on", beatsOn);
-    EdTimeline.draw();
+    EdTimeline.draw(); renderRange();
     if (!beatsOn || !proj) return;
-    const ids = [...new Set(proj.clips.filter(c => c.asset.type === "audio").map(c => c.asset.id))];
-    if (!ids.length) { toast(t("ed.beats_none"), true); return; }
-    const todo = ids.filter(id => { const it = audLib().find(x => x.id === id); return it && it.beat_offset == null; });
-    if (todo.length) {
-      toast(t("aud.analyzing"));
-      try { for (const id of todo) await post("/api/audio_lib/analyze", { id, force: true }); await AudioLib.reloadLib(); }
-      catch (e) { toast(e.message, true); }
-      beatCache = null; EdTimeline.draw(); EdInspector.render();
-    }
-    if (!beats().length) toast(t("act.no_bpm"), true);
+    if (!proj.clips.some(c => M.trackOf(proj, c.track).kind === "audio") && !(proj.grid && proj.grid.mode === "free")) { toast(t("ed.beats_none"), true); return; }
+    await ensureGrids(false);
+    if (!projGrid()) toast(t("act.no_bpm"), true);
   }
 
   // ---------------------------------------------------------------- frames of the sources (LTX tie-ins)
@@ -686,6 +792,7 @@ const Editor = (() => {
     $("ed_tc_total").textContent = tc(M.projectEnd(proj));
     EdInspector.tick(Math.round(fr));
     EdCurves.draw();
+    EdGridView.draw();
     EdStage.update();
   }
   function renderPlay() {
@@ -717,7 +824,7 @@ const Editor = (() => {
       pollExport();
     } catch (e) { toast(e.message, true); }
   }
-  const exportNow = () => submitExport({ range: rangeOnly && proj && proj.range ? proj.range : null });
+  const exportNow = () => submitExport({ range: proj && proj.export_range ? proj.export_range : null });
   /** render the in/out range (or everything) exactly like the export, small and quick, and play it */
   const previewRange = () => { EdPlayer.pause(); submitExport({ range: proj && proj.range ? proj.range : null, preview: true }); };
   function showPreview(j) {
@@ -785,8 +892,12 @@ const Editor = (() => {
     else if (low === "s") split();
     else if (low === "t") applyTransition(null);
     else if (low === "m") marker();
+    else if (low === "i" && e.shiftKey) exportIn();
+    else if (low === "o" && e.shiftKey) exportOut();
     else if (low === "i") setIn();
     else if (low === "o") setOut();
+    else if (low === "q") quantize();
+    else if (low === "g") EdGridView.toggle();
     else if (low === "x") setRange(null);
     else if (low === "r") previewRange();
     else if (low === "b") toggleBeats();
@@ -819,9 +930,11 @@ const Editor = (() => {
     });
     EdPlayer.setLoop(loopOn);
     $("ed_loop").onclick = toggleLoop; $("ed_follow").onclick = toggleFollow;
+    $("ed_crop").onclick = () => EdStage.setCropMode(!EdStage.cropMode());
     renderPlayModes();
     EdTimeline.init($("ed_tl"), host);
     EdCurves.init();
+    EdGridView.init();
     EdProxy.init(() => { EdTimeline.draw(); EdPlayer.draw(); });
     EdSide.init();
     Menu.bind($("ed_heads"), e => { const h = e.target.closest(".ed-head"); return h ? EdMenus.track(h.dataset.id) : EdMenus.tracks(); });
@@ -837,7 +950,11 @@ const Editor = (() => {
     $("ed_prev").onclick = () => step(-1); $("ed_next").onclick = () => step(1);
     $("ed_in").onclick = () => setIn(); $("ed_out").onclick = () => setOut();
     $("ed_range_play").onclick = previewRange;
-    $("ed_range_only").onchange = e => { rangeOnly = e.target.checked; };
+    $("ed_snapdiv").innerHTML = EdGrid.DIVS.map(d => `<option value="${d}">${esc(t("ed.div_" + d.replace("/", "_")))}</option>`).join("");
+    $("ed_snapdiv").onchange = e => setProjGrid({ snap: e.target.value });
+    $("ed_xrange").onclick = () => { const r = proj && proj.export_range; if (r) { EdPlayer.pause(); EdPlayer.seek(r[0]); EdTimeline.reveal(r[0]); } };
+    $("ed_ruler").onclick = () => setProjGrid({ ruler: proj.grid && proj.grid.ruler === "bars" ? "time" : "bars" });
+    window.addEventListener("vs:lang", () => { const v = gridDiv(); $("ed_snapdiv").innerHTML = EdGrid.DIVS.map(d => `<option value="${d}">${esc(t("ed.div_" + d.replace("/", "_")))}</option>`).join(""); $("ed_snapdiv").value = v; renderRange(); });
     $("ed_add_v").onclick = () => commit(p => !!M.addTrack(p, "video"));
     $("ed_add_a").onclick = () => commit(p => !!M.addTrack(p, "audio"));
     $("ed_split").onclick = () => split();
@@ -855,6 +972,7 @@ const Editor = (() => {
     $("ed_zout").onclick = () => EdTimeline.zoom(0.8);
     $("ed_zfit").onclick = () => EdTimeline.fit();
     $("ed_export").onclick = exportNow;
+    $("ed_overview").onclick = () => LineageTree.showProject();
     // toolbar buttons must not keep the focus: Space would "click" them again instead of playing. Not in the inspector,
     // where leaving a field on the way to a button is what commits its value.
     $("tab-editor").addEventListener("mousedown", e => { if (e.target.closest(".ed-top button, .ed-tlbar button, .ed-transport button")) e.preventDefault(); });
@@ -916,7 +1034,7 @@ const Editor = (() => {
   function deactivate() { if (!active) return; active = false; EdPlayer.pause(); flush(); }
 
   return {
-    init, activate, deactivate, preload, insert, add, send, addTitle, importFiles, placeResult,
+    init, activate, deactivate, preload, openProject, insert, add, send, addTitle, importFiles, placeResult,
     libChanged: () => { beatCache = null; if (proj) { EdTimeline.draw(); if (active) EdInspector.render(); } },
     isActive: () => active,
     tracks: kind => (proj ? proj.tracks.filter(x => x.kind === kind) : []),
@@ -935,6 +1053,12 @@ const Editor = (() => {
       del, split, toggleLink, copySel, cutSel, paste, duplicate, hasClipboard: () => !!board,
       titleUrl, dragAsset: () => dragAsset, dropOnMonitor,
       marker, setIn, setOut, setRange, previewRange, setFps, resizeScreen, beats,
+      exportIn, exportOut, setExport, rangeToExport, quantize,
+      grid: () => projGrid(), gridOf, gridKind, gridDiv, ensureGrids, setProjGrid, beatsOn: () => beatsOn,
+      gridClip: () => (proj && proj.grid && proj.grid.clip) || null,
+      followGrid: id => setProjGrid({ mode: "follow", clip: id }),
+      reloadGrids: async () => { await Promise.all([mediaLibs(), App.reloadLib()]); beatCache = null; EdTimeline.draw(); renderRange(); },
+      toggleBeats, gridChanged: () => { beatCache = null; EdTimeline.draw(); renderRange(); },
       frameToImages, monitorToImages, fillGap, a2vCheck, rangeToA2v, renameTrack, removeTrack,
       createProject: create, renameProject, duplicateProject, deleteProject,
     },

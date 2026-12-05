@@ -225,6 +225,22 @@ class TestPose(TempDirs):
         pose.lib_delete(a["id"])
         self.assertEqual(pose.library()["items"], [])
 
+    def test_availability_and_optional_manifest(self):
+        av_none = pose.availability([], [])
+        self.assertFalse(av_none["lora"])
+        self.assertFalse(av_none["track_lora"])
+        self.assertFalse(av_none["detector"])
+        av_all = pose.availability([pose.LORA, pose.LORA_TRACK], [pose.DETECTOR])
+        self.assertTrue(av_all["lora"] and av_all["track_lora"] and av_all["detector"])
+        with open(os.path.join(HERE, "installer", "manifest.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        by_id = {m["id"]: m for m in manifest["models"]}
+        for mid in ("ltx23_pose_lora", "ltx23_motion_track_lora", "sdpose_wholebody"):
+            self.assertIn(mid, by_id)
+            self.assertEqual(by_id[mid]["category"], "pose_control")
+            self.assertFalse(by_id[mid]["required"])
+            self.assertFalse(by_id[mid].get("recommended", False))
+
 
 if __name__ == "__main__":
     unittest.main()

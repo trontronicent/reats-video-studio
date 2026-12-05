@@ -148,9 +148,9 @@
     {
       "id": "ltx23_pose_lora",
       "name": "LTX-2.3 Union Control IC-LoRA (pose)",
-      "category": "core_video",
+      "category": "pose_control",
       "required": false,
-      "recommended": true,
+      "recommended": false,
       "comfy_subdir": "loras",
       "filenames": ["ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"],
       "size_gb": 0.7,
@@ -158,13 +158,13 @@
       "hf_repo": "Lightricks/LTX-2.3-22b-IC-LoRA-Union-Control",
       "hf_file": "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors",
       "gated": false,
-      "desc_en": "Pose control (OpenPose) for videos.",
-      "desc_de": "Pose-Steuerung (OpenPose) für Videos."
+      "desc_en": "Optional: pose control (OpenPose) for videos.",
+      "desc_de": "Optional: Pose-Steuerung (OpenPose) für Videos."
     },
     {
       "id": "ltx23_motion_track_lora",
       "name": "LTX-2.3 Motion Track Control IC-LoRA (hand tracks)",
-      "category": "core_video",
+      "category": "pose_control",
       "required": false,
       "recommended": false,
       "comfy_subdir": "loras",
@@ -174,13 +174,13 @@
       "hf_repo": "Lightricks/LTX-2.3-22b-IC-LoRA-Motion-Track-Control",
       "hf_file": "ltx-2.3-22b-ic-lora-motion-track-control-ref0.5.safetensors",
       "gated": false,
-      "desc_en": "Pose control guidance \"Hand tracks\": only the wrists follow, the rest stays free.",
-      "desc_de": "Führung „Handspuren“ der Pose-Steuerung: nur die Handgelenke folgen, der Rest bleibt frei."
+      "desc_en": "Optional: pose control guidance \"Hand tracks\" — only the wrists follow, the rest stays free.",
+      "desc_de": "Optional: Führung „Handspuren“ der Pose-Steuerung — nur die Handgelenke folgen, der Rest bleibt frei."
     },
     {
       "id": "sdpose_wholebody",
       "name": "SDPose Wholebody (pose detection)",
-      "category": "core_video",
+      "category": "pose_control",
       "required": false,
       "recommended": false,
       "comfy_subdir": "checkpoints",
@@ -190,8 +190,8 @@
       "hf_repo": "Comfy-Org/SDPose",
       "hf_file": "checkpoints/sdpose_wholebody_fp16.safetensors",
       "gated": false,
-      "desc_en": "Reads poses from photos and videos (pose editor import, motion transfer).",
-      "desc_de": "Liest Posen aus Fotos und Videos (Import im Pose-Editor, Bewegungsübertragung)."
+      "desc_en": "Optional: reads poses from photos and videos (pose editor photo import, motion transfer from video).",
+      "desc_de": "Optional: liest Posen aus Fotos und Videos (Foto-Import im Pose-Editor, Bewegungsübertragung aus Video)."
     },
     {
       "id": "seedvr2_3b",

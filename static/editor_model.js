@@ -16,7 +16,11 @@ const EdModel = (() => {
   /** clip parameters that can be animated; t of a key is in frames relative to the clip start (may lie outside the clip) */
   const PARAMS = {
     video: { opacity: { min: 0, max: 1, def: 1, step: 0.05 }, scale: { min: 0.05, max: 8, def: 1, step: 0.05 },
-      x: { min: -4000, max: 4000, def: 0, step: 1 }, y: { min: -4000, max: 4000, def: 0, step: 1 } },
+      x: { min: -4000, max: 4000, def: 0, step: 1 }, y: { min: -4000, max: 4000, def: 0, step: 1 },
+      // percent of the picture cut away at an edge (opposite edges together at most CROP_MAX); degrees clockwise
+      crop_l: { min: 0, max: 95, def: 0, step: 1 }, crop_r: { min: 0, max: 95, def: 0, step: 1 },
+      crop_t: { min: 0, max: 95, def: 0, step: 1 }, crop_b: { min: 0, max: 95, def: 0, step: 1 },
+      rot: { min: -3600, max: 3600, def: 0, step: 1 } },
     audio: { volume: { min: -60, max: 12, def: 0, step: 0.5 }, pan: { min: -1, max: 1, def: 0, step: 0.05 } },
   };
   const EASES = ["linear", "inout", "in", "out", "hold", "bezier"];
@@ -668,13 +672,108 @@ const EdModel = (() => {
     const r = c.fit === "fill" ? [0, 0, W, H] : fitRect(c.fit, geo.sw, geo.sh, W, H), i = geo.inner;   // "fill" is cropped to the frame
     return i ? [r[0] + i[0] * r[2], r[1] + i[1] * r[3], i[2] * r[2], i[3] * r[3]] : r;
   }
-  const transformAt = (c, k) => ({ x: valueAt(c, "video", "x", k), y: valueAt(c, "video", "y", k), scale: valueAt(c, "video", "scale", k) });
-  /** where clip c is seen at clip-relative frame k: centre and size. The frame is scaled about its centre, then moved. */
-  function boxOf(c, geo, W, H, k) {
-    const t = transformAt(c, k), r = innerRect(c, geo, W, H);
-    return { cx: W / 2 + t.x + t.scale * (r[0] + r[2] / 2 - W / 2), cy: H / 2 + t.y + t.scale * (r[1] + r[3] / 2 - H / 2), w: r[2] * t.scale, h: r[3] * t.scale };
+  const transformAt = (c, k) => ({ x: valueAt(c, "video", "x", k), y: valueAt(c, "video", "y", k), scale: valueAt(c, "video", "scale", k), rot: valueAt(c, "video", "rot", k) });
+  const CROP_MAX = 95;
+  /** crop of clip c at frame k as fractions {l, r, t, b}; the second edge of a pair gives way. Same as editor.crop_at */
+  function cropAt(c, k) {
+    const v = {};
+    for (const e of "lrtb") v[e] = Math.max(0, Math.min(CROP_MAX, valueAt(c, "video", "crop_" + e, k)));
+    v.r = Math.min(v.r, CROP_MAX - v.l); v.b = Math.min(v.b, CROP_MAX - v.t);
+    return { l: v.l / 100, r: v.r / 100, t: v.t / 100, b: v.b / 100 };
   }
-  const inBox = (b, x, y) => Math.abs(x - b.cx) <= b.w / 2 && Math.abs(y - b.cy) <= b.h / 2;
+  /** rect [x, y, w, h] with the crop fractions cut away */
+  const cutRect = (r, cr) => [r[0] + cr.l * r[2], r[1] + cr.t * r[3], r[2] * (1 - cr.l - cr.r), r[3] * (1 - cr.t - cr.b)];
+  /** the part of the picture left after the crop, in untransformed frame pixels */
+  const visibleRect = (c, geo, W, H, k) => cutRect(innerRect(c, geo, W, H), cropAt(c, k));
+  /** a clip is a "tile" (own chain in preview and export) once it is cropped, rotated, moved or scaled - also by keys */
+  const TILE_P = ["x", "y", "scale", "crop_l", "crop_r", "crop_t", "crop_b", "rot"];
+  const tiled = c => TILE_P.some(n => keysOf(c, n).length || (c[n] != null && c[n] !== PARAMS.video[n].def)) || !!decorOf(c);
+  /** tile look (not animatable), in frame pixels at the tile's settled size. Same table as editor.DECOR */
+  const DECOR = { radius: { min: 0, max: 400, def: 0, step: 1 }, border_w: { min: 0, max: 100, def: 0, step: 1 },
+    shadow: { min: 0, max: 1, def: 0, step: 0.05 }, shadow_blur: { min: 0, max: 200, def: 24, step: 1 },
+    shadow_x: { min: -200, max: 200, def: 0, step: 1 }, shadow_y: { min: -200, max: 200, def: 12, step: 1 } };
+  const BORDER_COLOR = "#ffffff";
+  /** the clip's look with defaults filled in, or null without corners, border and shadow (= editor.decor) */
+  function decorOf(c) {
+    const d = {};
+    for (const [k, v] of Object.entries(DECOR)) d[k] = c[k] == null ? v.def : c[k];
+    if (d.radius <= 0 && d.border_w <= 0 && d.shadow <= 0) return null;
+    d.border_color = c.border_color || BORDER_COLOR;
+    return d;
+  }
+  /** set one look value (clamped; the default is not stored) */
+  function setDecor(c, name, v) {
+    if (name === "border_color") { if (/^#[0-9a-f]{6}$/i.test(v) && v.toLowerCase() !== BORDER_COLOR) c.border_color = v.toLowerCase(); else delete c.border_color; return; }
+    const d = DECOR[name];
+    v = Math.max(d.min, Math.min(d.max, +v || 0));
+    if (v === d.def) delete c[name]; else c[name] = v;
+  }
+  /** the value a tile settles at, for sizes that cannot follow keys: static value, or the largest scale key (motion
+      presets start or end tiny) / the last key of anything else (= editor.settled) */
+  function settled(c, name) {
+    const ks = keysOf(c, name);
+    if (!ks.length) return c[name] == null ? PARAMS.video[name].def : c[name];
+    return name === "scale" ? Math.max(...ks.map(k => k.v)) : ks[ks.length - 1].v;
+  }
+  /** look that is actually drawn: none while the crop is animated (corners and border could not follow it) */
+  const lookOf = c => (["l", "r", "t", "b"].some(e => keysOf(c, "crop_" + e).length) ? null : decorOf(c));
+  /** the look in tile pixels (the tile before its scale; rw x rh): corner radius, border width, shadow sigma, the shadow
+      offset turned back by the tile's rotation and the margin the shadow needs (= editor_export.look_geometry) */
+  function lookGeometry(c, d, rw, rh) {
+    const s = Math.max(0.05, settled(c, "scale")), half = Math.min(rw, rh) / 2;
+    const g = { r: Math.min(half, d.radius / s), b: Math.min(half, d.border_w / s), sig: 0, ox: 0, oy: 0, m: 0 };
+    if (d.shadow > 0) {
+      const a = settled(c, "rot") * Math.PI / 180, dx = d.shadow_x / s, dy = d.shadow_y / s;
+      g.ox = dx * Math.cos(a) + dy * Math.sin(a); g.oy = -dx * Math.sin(a) + dy * Math.cos(a);
+      g.sig = d.shadow_blur / 2 / s;
+      const need = 3 * g.sig + Math.max(Math.abs(g.ox), Math.abs(g.oy)), cap = Math.max(rw, rh);
+      if (need > cap) { const f = cap / need; g.sig *= f; g.ox *= f; g.oy *= f; }    // a tiny tile with a big shadow: margin at most its size
+      g.m = Math.ceil((3 * g.sig + Math.max(Math.abs(g.ox), Math.abs(g.oy))) / 2) * 2 + 2;
+    }
+    return g;
+  }
+  /** two clips that show as the very same tile (fixed, straight, opaque videos at one place; ga / gb: their source sizes):
+      a transition between them runs inside the tile. Same as editor_export.same_tile */
+  function sameTile(a, b, ga, gb) {
+    if (a.asset.type !== "video" || b.asset.type !== "video" || !ga || !gb || ga.sw !== gb.sw || ga.sh !== gb.sh) return false;
+    if ((a.fit || "fit") !== (b.fit || "fit")) return false;
+    const fixed = c => tiled(c) && ![...TILE_P, "opacity"].some(n => keysOf(c, n).length) && (c.opacity == null || c.opacity === 1) && !c.rot;
+    const v = (c, n) => (c[n] == null ? PARAMS.video[n].def : c[n]);
+    const look = c => JSON.stringify(decorOf(c));
+    return fixed(a) && fixed(b) && TILE_P.every(n => v(a, n) === v(b, n)) && look(a) === look(b);
+  }
+  /** where clip c is seen at clip-relative frame k: centre, size and rotation of its visible part. The frame is scaled
+      about its centre and moved; the crop never moves the picture; the rotation turns about the visible centre. */
+  function boxOf(c, geo, W, H, k) {
+    const t = transformAt(c, k), v = visibleRect(c, geo, W, H, k);
+    return { cx: W / 2 + t.x + t.scale * (v[0] + v[2] / 2 - W / 2), cy: H / 2 + t.y + t.scale * (v[1] + v[3] / 2 - H / 2), w: v[2] * t.scale, h: v[3] * t.scale, rot: t.rot };
+  }
+  /** point (x, y) turned by -rot about the box centre: box-aligned coordinates */
+  function unturn(b, x, y) {
+    const a = -(b.rot || 0) * Math.PI / 180, dx = x - b.cx, dy = y - b.cy;
+    return { x: b.cx + dx * Math.cos(a) - dy * Math.sin(a), y: b.cy + dx * Math.sin(a) + dy * Math.cos(a) };
+  }
+  const inBox = (b, x, y) => { const q = unturn(b, x, y); return Math.abs(q.x - b.cx) <= b.w / 2 && Math.abs(q.y - b.cy) <= b.h / 2; };
+  /** the four corners tl, tr, br, bl of a (turned) box */
+  function cornersOf(b) {
+    const a = (b.rot || 0) * Math.PI / 180, co = Math.cos(a), si = Math.sin(a);
+    return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([sx, sy]) => {
+      const dx = sx * b.w / 2, dy = sy * b.h / 2;
+      return { x: b.cx + dx * co - dy * si, y: b.cy + dx * si + dy * co };
+    });
+  }
+  /** axis-aligned rectangle around a (turned) box, as a box without rotation */
+  function boundsOf(b) {
+    if (!b.rot) return { cx: b.cx, cy: b.cy, w: b.w, h: b.h };
+    const p = cornersOf(b), xs = p.map(q => q.x), ys = p.map(q => q.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 };
+  }
+  /** x / y / scale that put the visible centre of clip c at (cx, cy) with the given scale */
+  function placeAt(c, geo, W, H, k, cx, cy, scale) {
+    const v = visibleRect(c, geo, W, H, k);
+    return { scale, x: cx - W / 2 - scale * (v[0] + v[2] / 2 - W / 2), y: cy - H / 2 - scale * (v[1] + v[3] / 2 - H / 2) };
+  }
   /** transform after scaling transform t by factor f while the point `a` stays where it is */
   function scaleAbout(t, W, H, a, f) {
     const s = clampP("video", "scale", t.scale * f), g = s / t.scale;
@@ -685,14 +784,24 @@ const EdModel = (() => {
     const dx = from.x - a.x, dy = from.y - a.y, n = dx * dx + dy * dy;
     return n ? Math.max(0.001, ((to.x - a.x) * dx + (to.y - a.y) * dy) / n) : 1;
   }
-  /** pull box edges or centre onto frame edges or centre; -> {dx, dy, gx, gy} (g*: the guide that caught, else null) */
-  function snapBox(b, W, H, tol) {
-    const one = (c, size, full) => {
+  /** pull the edges or centre of a box (its bounds when turned) onto frame edges, thirds and centre, onto the edges and
+      centres of `opt.others` (boxes of the other pictures) and to `opt.gap` beside edges; -> {dx, dy, gx, gy}
+      (g*: the guide that caught, else null) */
+  function snapBox(b, W, H, tol, opt) {
+    const o = opt || {}, gap = o.gap || 0, bb = boundsOf(b);
+    const xs = [0, W / 3, W / 2, 2 * W / 3, W], ys = [0, H / 3, H / 2, 2 * H / 3, H];
+    if (gap) { xs.push(gap, W - gap); ys.push(gap, H - gap); }
+    for (const q of o.others || []) {
+      const r = boundsOf(q), x0 = r.cx - r.w / 2, x1 = r.cx + r.w / 2, y0 = r.cy - r.h / 2, y1 = r.cy + r.h / 2;
+      xs.push(x0, r.cx, x1); ys.push(y0, r.cy, y1);
+      if (gap) { xs.push(x0 - gap, x1 + gap); ys.push(y0 - gap, y1 + gap); }
+    }
+    const one = (c, size, lines) => {
       let best = null;
-      for (const g of [0, full / 2, full]) for (const p of [c - size / 2, c, c + size / 2]) if (Math.abs(g - p) <= tol && (!best || Math.abs(g - p) < Math.abs(best.d))) best = { d: g - p, g };
+      for (const g of lines) for (const p of [c - size / 2, c, c + size / 2]) if (Math.abs(g - p) <= tol && (!best || Math.abs(g - p) < Math.abs(best.d))) best = { d: g - p, g };
       return best || { d: 0, g: null };
     };
-    const x = one(b.cx, b.w, W), y = one(b.cy, b.h, H);
+    const x = one(bb.cx, bb.w, xs), y = one(bb.cy, bb.h, ys);
     return { dx: x.d, dy: y.d, gx: x.g, gy: y.g };
   }
   /** static value, or a key at clip-relative frame k as soon as the parameter is animated (volume always uses keys) */
@@ -705,9 +814,9 @@ const EdModel = (() => {
   /** write the given parts of a transform; parameters that keep their value are not touched */
   function setTransform(c, k, t) {
     let ch = false;
-    for (const name of ["x", "y", "scale"]) {
+    for (const name of ["x", "y", "scale", "rot", "crop_l", "crop_r", "crop_t", "crop_b"]) {
       if (t[name] == null) continue;
-      const v = clampP("video", name, name === "scale" ? Math.round(t[name] * 10000) / 10000 : Math.round(t[name]) || 0);
+      const v = clampP("video", name, name === "scale" ? Math.round(t[name] * 10000) / 10000 : name === "x" || name === "y" ? Math.round(t[name]) || 0 : Math.round(t[name] * 100) / 100 || 0);
       if (v === valueAt(c, "video", name, k)) continue;
       setParam(c, "video", name, k, v); ch = true;
     }
@@ -758,8 +867,8 @@ const EdModel = (() => {
   const PLACES = ["center", "tl", "tr", "bl", "br"];
   /** one-click arrangements. op: a PLACES entry, {size: factor}, "original" (1 source pixel = 1 frame pixel) or "reset" */
   function arrange(c, geo, W, H, k, op) {
-    if (op === "reset") return setTransform(c, k, { x: 0, y: 0, scale: 1 });
-    const before = boxOf(c, geo, W, H, k), t = transformAt(c, k), r = innerRect(c, geo, W, H);
+    if (op === "reset") return setTransform(c, k, { x: 0, y: 0, scale: 1, rot: 0, crop_l: 0, crop_r: 0, crop_t: 0, crop_b: 0 });
+    const before = boxOf(c, geo, W, H, k), t = transformAt(c, k), r = visibleRect(c, geo, W, H, k);
     let scale = t.scale;
     if (op === "original") {
       const fk = c.fit === "fill" ? Math.max(W / geo.sw, H / geo.sh) : Math.min(W / geo.sw, H / geo.sh);
@@ -774,7 +883,94 @@ const EdModel = (() => {
       cx = op[1] === "l" ? m + w / 2 : W - m - w / 2;
       cy = op[0] === "t" ? m + h / 2 : H - m - h / 2;
     }
-    return setTransform(c, k, { scale, x: cx - W / 2 - scale * (r[0] + r[2] / 2 - W / 2), y: cy - H / 2 - scale * (r[1] + r[3] / 2 - H / 2) });
+    return setTransform(c, k, placeAt(c, geo, W, H, k, cx, cy, scale));
+  }
+
+  // ---------------------------------------------------------------- tiles: cells, align, distribute
+  /** cell name -> [columns, rows, column, row] */
+  const CELLS = { full: [1, 1, 0, 0], l: [2, 1, 0, 0], r: [2, 1, 1, 0], t: [1, 2, 0, 0], b: [1, 2, 0, 1],
+    tl: [2, 2, 0, 0], tr: [2, 2, 1, 0], bl: [2, 2, 0, 1], br: [2, 2, 1, 1],
+    c1: [3, 1, 0, 0], c2: [3, 1, 1, 0], c3: [3, 1, 2, 0], r1: [1, 3, 0, 0], r2: [1, 3, 0, 1], r3: [1, 3, 0, 2] };
+  /** [x, y, w, h] of a cell; `gap` pixels around and between the cells */
+  function cellRect(cell, W, H, gap) {
+    const [n, m, i, j] = CELLS[cell] || CELLS.full, g = gap || 0;
+    const w = (W - g * (n + 1)) / n, h = (H - g * (m + 1)) / m;
+    return [g + i * (w + g), g + j * (h + g), w, h];
+  }
+  /** make clip c cover a cell: scaled to cover it, the overflow cut away evenly, straight */
+  function fillCell(c, geo, W, H, k, cell, gap) {
+    const P = innerRect(c, geo, W, H), r = cellRect(cell, W, H, gap);
+    const s = clampP("video", "scale", Math.max(r[2] / P[2], r[3] / P[3]));
+    const cx = Math.max(0, (1 - r[2] / (P[2] * s)) / 2) * 100, cy = Math.max(0, (1 - r[3] / (P[3] * s)) / 2) * 100;
+    let ch = setTransform(c, k, { rot: 0, crop_l: cx, crop_r: cx, crop_t: cy, crop_b: cy });
+    ch = setTransform(c, k, placeAt(c, geo, W, H, k, r[0] + r[2] / 2, r[1] + r[3] / 2, s)) || ch;
+    return ch;
+  }
+  /** items: [{c, geo, k}]. how: l, hc, r, t, vc, b - against the box around all of them (one item: against the frame) */
+  function align(items, W, H, how) {
+    const bs = items.map(it => boundsOf(boxOf(it.c, it.geo, W, H, it.k)));
+    const ref = items.length === 1 ? [0, 0, W, H] : (() => {
+      const x0 = Math.min(...bs.map(b => b.cx - b.w / 2)), x1 = Math.max(...bs.map(b => b.cx + b.w / 2));
+      const y0 = Math.min(...bs.map(b => b.cy - b.h / 2)), y1 = Math.max(...bs.map(b => b.cy + b.h / 2));
+      return [x0, y0, x1 - x0, y1 - y0];
+    })();
+    let ch = false;
+    items.forEach((it, i) => {
+      const b = bs[i], t = transformAt(it.c, it.k);
+      const dx = how === "l" ? ref[0] - (b.cx - b.w / 2) : how === "r" ? ref[0] + ref[2] - (b.cx + b.w / 2) : how === "hc" ? ref[0] + ref[2] / 2 - b.cx : 0;
+      const dy = how === "t" ? ref[1] - (b.cy - b.h / 2) : how === "b" ? ref[1] + ref[3] - (b.cy + b.h / 2) : how === "vc" ? ref[1] + ref[3] / 2 - b.cy : 0;
+      if (dx || dy) ch = setTransform(it.c, it.k, { x: t.x + dx, y: t.y + dy }) || ch;
+    });
+    return ch;
+  }
+  /** equal space between three or more pictures along "h" or "v"; the outer two stay */
+  function distribute(items, W, H, axis) {
+    if (items.length < 3) return false;
+    const h = axis === "h", L = it => { const b = boundsOf(boxOf(it.c, it.geo, W, H, it.k)); return { it, a: (h ? b.cx - b.w / 2 : b.cy - b.h / 2), n: h ? b.w : b.h }; };
+    const xs = items.map(L).sort((p, q) => p.a + p.n / 2 - (q.a + q.n / 2));
+    const first = xs[0], last = xs[xs.length - 1];
+    const space = (last.a + last.n - first.a - xs.reduce((m, q) => m + q.n, 0)) / (xs.length - 1);
+    let at = first.a + first.n + space, ch = false;
+    for (const q of xs.slice(1, -1)) {
+      const t = transformAt(q.it.c, q.it.k), d = at - q.a;
+      if (Math.abs(d) >= 0.5) ch = setTransform(q.it.c, q.it.k, h ? { x: t.x + d } : { y: t.y + d }) || ch;
+      at += q.n + space;
+    }
+    return ch;
+  }
+
+  // ---------------------------------------------------------------- motion presets: plain keyframes, edited like any others
+  const MOTIONS = ["fly_l", "fly_r", "fly_t", "fly_b", "zoom", "pop"];
+  /** keys that bring clip c in ("in": its first `n` frames) or take it out ("out": its last ones) from where it is.
+      Only keys inside that window are replaced; a clip shorter than two windows gives each side half of it. */
+  function motion(c, geo, W, H, preset, side, n) {
+    const len = dur(c);
+    let d = Math.max(1, Math.min(n || 12, len));
+    if (len < 2 * d) d = Math.max(1, Math.floor(len / 2));
+    const a = side === "in" ? 0 : len - d, b = side === "in" ? d : len, rest = side === "in" ? b : a;
+    const t = transformAt(c, rest), bb = boundsOf(boxOf(c, geo, W, H, rest)), op = valueAt(c, "video", "opacity", rest);
+    const away = {};                                     // parameter -> value outside the picture / invisible
+    if (preset === "fly_l") away.x = t.x - (bb.cx + bb.w / 2) - 2;
+    else if (preset === "fly_r") away.x = t.x + (W - (bb.cx - bb.w / 2)) + 2;
+    else if (preset === "fly_t") away.y = t.y - (bb.cy + bb.h / 2) - 2;
+    else if (preset === "fly_b") away.y = t.y + (H - (bb.cy - bb.h / 2)) + 2;
+    else if (preset === "zoom") { away.scale = PARAMS.video.scale.min; away.opacity = 0; }
+    else if (preset === "pop") away.scale = PARAMS.video.scale.min;
+    else return false;
+    const restOf = { x: t.x, y: t.y, scale: t.scale, opacity: op };
+    for (const name of Object.keys(away)) {
+      const keep = keysOf(c, name).filter(q => q.t < a || q.t > b);
+      c.curves = { ...(c.curves || {}), [name]: keep };
+      const v0 = name === "x" || name === "y" ? Math.round(away[name]) : away[name], v1 = restOf[name];
+      if (preset === "pop" && name === "scale") {
+        const big = Math.min(PARAMS.video.scale.max, v1 * 1.12);
+        if (side === "in") { setKey(c, "video", name, a, v0, "out"); setKey(c, "video", name, a + Math.round(d * 0.7), big, "inout"); setKey(c, "video", name, b, v1); }
+        else { setKey(c, "video", name, a, v1, "inout"); setKey(c, "video", name, a + Math.round(d * 0.3), big, "in"); setKey(c, "video", name, b, v0); }
+      } else if (side === "in") { setKey(c, "video", name, a, v0, "out"); setKey(c, "video", name, b, v1); }
+      else { setKey(c, "video", name, a, v1, "in"); setKey(c, "video", name, b, v0); }
+      if (name !== "volume") delete c[name];             // the keys carry the value now
+    }
+    return true;
   }
 
   // ---------------------------------------------------------------- loop playback
@@ -825,7 +1021,7 @@ const EdModel = (() => {
     move, trim, split, remove, unlink, link, findTrack, addTrack, removeTrack, addAsset, loopRange, loopPos, segment, db2lin, panGains, envAt,
     XF, halves, win, anchor, prune, spans, cuts, nearestCut, edgeAt, transOf, addTransition, addAtEdge, removeTransition, setTransition, at, frozen,
     isStill, TITLE_SIZE, TITLE_SIZES, bakeTitle, styleTitles, PARAMS, EASES, BEZ_DEF, BEZ_Y, cpOf, clampCp, curveAt, keysOf, baseOf, valueAt, setKey, moveKey, insertKey, removeKey, clearCurve, shiftCurves,
-    fitRect, boxOf, inBox, transformAt, scaleAbout, dragFactor, snapBox, setParam, setTransform, arrange, PLACES,
+    CELLS, cellRect, fillCell, align, distribute, MOTIONS, motion, fitRect, innerRect, cutRect, boxOf, inBox, CROP_MAX, cropAt, visibleRect, tiled, sameTile, DECOR, BORDER_COLOR, decorOf, setDecor, settled, lookOf, lookGeometry, cornersOf, boundsOf, placeAt, transformAt, scaleAbout, dragFactor, snapBox, setParam, setTransform, arrange, PLACES,
     trackEnd, kindOf, mainTrack, placeAsset, ltxSlot, ltxSize, placeResult, copy, paste, duplicate, gapAt, closeGap, slip, moveTrack, toggleMarker, editPoint, beats };
 })();
 if (typeof module !== "undefined") module.exports = EdModel;

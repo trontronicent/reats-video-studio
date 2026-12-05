@@ -256,7 +256,7 @@ const Images = (() => {
     }
     box.innerHTML = fsSourceIds.map((id, i) => {
       const it = byId(id); if (!it) return "";
-      return `<div class="fspreview-item" title="${esc(it.name)}"><img src="${libThumbUrl(it)}"><button type="button" data-i="${i}">✕</button></div>`;
+      return `<div class="fspreview-item" title="${esc(it.name)}"><img src="${libThumbUrl(it)}"><button type="button" data-i="${i}" title="${esc(t("meta.fs_drop_tip"))}">✕</button></div>`;
     }).join("");
     box.querySelectorAll("button").forEach(b => b.onclick = () => { fsSourceIds.splice(+b.dataset.i, 1); renderFsSources(); });
   }
@@ -271,11 +271,11 @@ const Images = (() => {
     const box = $("img_cat_chips"); if (!box) return;
     const counts = { all: lib.length };
     for (const it of lib) counts[it.category] = (counts[it.category] || 0) + 1;
-    let html = `<span class="chip${activeCat === "all" ? " on" : ""}" data-c="all">${t("lib.f_all")} (${counts.all || 0})</span>`;
+    let html = `<span class="chip${activeCat === "all" ? " on" : ""}" data-c="all" title="${esc(t("tip.ml.all"))}">${t("lib.f_all")} (${counts.all || 0})</span>`;
     for (const c of cats) {
       const n = counts[c.id] || 0;
       const del = c.builtin ? "" : `<button type="button" class="chip-del" data-del="${esc(c.id)}" title="${esc(t("img.cat_del_tip"))}">×</button>`;
-      html += `<span class="chip${activeCat === c.id ? " on" : ""}" data-c="${esc(c.id)}"><i class="imgcatdot" style="background:${esc(c.color)}"></i>${esc(catName(c))} (${n})${del}</span>`;
+      html += `<span class="chip${activeCat === c.id ? " on" : ""}" data-c="${esc(c.id)}" title="${esc(t("ml.cat_chip_tip", { name: catName(c) }))}"><i class="imgcatdot" style="background:${esc(c.color)}"></i>${esc(catName(c))} (${n})${del}</span>`;
     }
     html += `<button class="btn sm ghost" id="img_cat_add" title="${esc(t("img.cat_add_tip"))}">+ ${t("img.cat_add")}</button>`;
     box.innerHTML = html;
@@ -321,6 +321,16 @@ const Images = (() => {
   }
 
   /* ------------------------------------------------ Gallery & Bulk */
+  let flashId = "";
+  /** show one picture in the gallery: filters off, scrolled into view, lit up for a moment */
+  function reveal(id) {
+    activeCat = "all"; activeSrc = "all"; query = ""; $("img_q").value = "";
+    $("img_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.s === "all"));
+    flashId = id; renderCategories(); renderGallery();
+    const show = () => { const el = $("img_gallery").querySelector(`.imgcard[data-id="${id}"]`); if (el) el.scrollIntoView({ block: "center" }); };
+    show(); setTimeout(show, 350);
+    setTimeout(() => { if (flashId === id) { flashId = ""; renderGallery(); } }, 2600);
+  }
   function renderBulkBar() {
     const bar = $("img_bulkbar"); if (!bar) return;
     bar.hidden = !bulkMode;
@@ -384,6 +394,7 @@ const Images = (() => {
         openDetail(it.id);
       };
       Menu.bind(card, () => (bulkMode ? null : Actions.image(it.id)));
+      if (it.id === flashId) card.classList.add("flash");
       card.querySelectorAll("button").forEach(b => b.onclick = async () => {
         if (b.dataset.a === "more") { Actions.openAt(b, { type: "image", id: it.id }); return; }
         const a = b.dataset.a;
@@ -432,24 +443,24 @@ const Images = (() => {
       </div>
       <div style="display:flex;flex-direction:column;gap:8px">
         <label class="f">${t("img.name_lbl")}</label>
-        <input type="text" id="imd_name" value="${esc(it.name || "")}">
+        <input type="text" id="imd_name" title="${esc(t("meta.name_tip"))}" value="${esc(it.name || "")}">
         <div class="r2">
-          <div><label class="f">${t("img.category_lbl")}</label><select id="imd_cat">${catOpts}</select></div>
-          <div><label class="f">${t("img.tags_lbl")}</label><input type="text" id="imd_tags" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
+          <div><label class="f">${t("img.category_lbl")}</label><select id="imd_cat" title="${esc(t("meta.cat_tip"))}">${catOpts}</select></div>
+          <div><label class="f">${t("img.tags_lbl")}</label><input type="text" id="imd_tags" title="${esc(t("meta.tags_tip"))}" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn sm pri" id="imd_save">${t("img.save_meta")}</button>
-          <button class="btn sm" id="imd_ref">${refIds.includes(it.id) ? t("img.ref_remove") : "+ Ref"}</button>
-          <button class="btn sm" id="imd_fs">${t("fs.btn")}</button>
-          <button class="btn sm" id="imd_fssrc">${t("fs.use_as_source")}</button>
+          <button class="btn sm pri" id="imd_save" title="${esc(t("meta.save_tip"))}">${t("img.save_meta")}</button>
+          <button class="btn sm" id="imd_ref" title="${esc(t("img.ref_btn_tip"))}">${refIds.includes(it.id) ? t("img.ref_remove") : "+ Ref"}</button>
+          <button class="btn sm" id="imd_fs" title="${esc(t("fs.btn_tip"))}">${t("fs.btn")}</button>
+          <button class="btn sm" id="imd_fssrc" title="${esc(t("meta.fssrc_tip"))}">${t("fs.use_as_source")}</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn sm" id="imd_start">${t("img.to_start")}</button>
-          <button class="btn sm" id="imd_end">${t("img.to_end")}</button>
-          <button class="btn sm" id="imd_kf">${t("img.to_kf")}</button>
-          <a class="btn sm" href="${libImgUrl(it)}" download="${esc(it.file)}">${t("detail.download")}</a>
-          ${meta.prompt ? `<button class="btn sm ghost" id="imd_cp_prompt">${t("common.copy")}</button>` : ""}
-          ${meta.prompt ? `<button class="btn sm ghost" id="imd_reuse">↺ ${t("img.reuse_tip")}</button>` : ""}
+          <button class="btn sm" id="imd_start" title="${esc(t("img.to_start_tip"))}">${t("img.to_start")}</button>
+          <button class="btn sm" id="imd_end" title="${esc(t("meta.to_end_tip"))}">${t("img.to_end")}</button>
+          <button class="btn sm" id="imd_kf" title="${esc(t("meta.to_kf_tip"))}">${t("img.to_kf")}</button>
+          <a class="btn sm" href="${libImgUrl(it)}" download="${esc(it.file)}" title="${esc(t("meta.download_tip"))}">${t("detail.download")}</a>
+          ${meta.prompt ? `<button class="btn sm ghost" id="imd_cp_prompt" title="${esc(t("meta.copy_prompt_tip"))}">${t("common.copy")}</button>` : ""}
+          ${meta.prompt ? `<button class="btn sm ghost" id="imd_reuse" title="${esc(t("meta.reuse_tip"))}">↺ ${t("img.reuse_tip")}</button>` : ""}
         </div>
         <dl class="props" style="margin-top:4px">
           <dt>${t("img.size_lbl")}</dt><dd>${it.w}×${it.h} · ${esc(it.source)}</dd>
@@ -466,7 +477,10 @@ const Images = (() => {
         </dl>
       </div>
     </div>`;
+    body.insertAdjacentHTML("beforeend", `<div class="lin-card" data-lin-card="image:${esc(it.id)}" data-lin-reveal="1"></div>`);
+    m.dataset.item = "image:" + it.id;
     m.hidden = false;
+    Lineage.fill(body);
 
     if ($("imd_pose")) {
       const c = $("imd_pose"), p = meta.pose, s = 160 / Math.max(p.w, p.h), g = c.getContext("2d");
@@ -544,36 +558,36 @@ const Images = (() => {
         <div class="fsstage" id="mfs_stage"><img id="mfs_img" src="${libImgUrl(tgt)}"></div>
         <div class="hint" id="mfs_detect_hint" style="margin-top:6px">${t("fs.detecting")}</div>
         <div id="mfs_cmp_bar" hidden style="margin-top:8px;display:flex;gap:8px">
-          <button class="btn sm" id="mfs_toggle_cmp">${t("fs.show_before")}</button>
-          <button class="btn sm pri" id="mfs_open_res">${t("fs.open_result")}</button>
+          <button class="btn sm" id="mfs_toggle_cmp" title="${esc(t("meta.fs_before_tip"))}">${t("fs.show_before")}</button>
+          <button class="btn sm pri" id="mfs_open_res" title="${esc(t("meta.fs_open_tip"))}">${t("fs.open_result")}</button>
         </div>
       </div>
       <div style="display:flex;flex-direction:column;gap:8px">
         <div>
-          <div class="lbl">${t("fs.source_face")} <button class="btn sm" id="mfs_pick_src">${t("fs.pick_source")}</button></div>
+          <div class="lbl">${t("fs.source_face")} <button class="btn sm" id="mfs_pick_src" title="${esc(t("meta.fs_pick_tip"))}">${t("fs.pick_source")}</button></div>
           <div class="fspreview" id="mfs_src_list"></div>
         </div>
         <div class="r2">
-          <div><label class="f">${t("fs.face_order")}</label><select id="mfs_order"><option value="largest">${t("fs.order_largest")}</option><option value="left_to_right">${t("fs.order_ltr")}</option></select></div>
-          <div><label class="f">${t("fs.model")}</label><select id="mfs_model">${swappers.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
+          <div><label class="f">${t("fs.face_order")}</label><select id="mfs_order" title="${esc(t("meta.fs_order_tip"))}"><option value="largest">${t("fs.order_largest")}</option><option value="left_to_right">${t("fs.order_ltr")}</option></select></div>
+          <div><label class="f">${t("fs.model")}</label><select id="mfs_model" title="${esc(t("meta.fs_model_tip"))}">${swappers.map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join("")}</select></div>
         </div>
         <div class="r2">
-          <div><label class="f">${t("fs.restorer")}</label><select id="mfs_restorer">${restorers.map(r => `<option value="${esc(r)}" ${r === "GFPGAN" ? "selected" : ""}>${esc(optName(r))}</option>`).join("")}</select></div>
-          <div><label class="f"><span>${t("fs.restore")}</span> (<span id="mfs_rest_v">70</span>%)</label><input type="range" id="mfs_rest" min="0" max="100" step="5" value="70"></div>
+          <div><label class="f">${t("fs.restorer")}</label><select id="mfs_restorer" title="${esc(t("meta.fs_restorer_tip"))}">${restorers.map(r => `<option value="${esc(r)}" ${r === "GFPGAN" ? "selected" : ""}>${esc(optName(r))}</option>`).join("")}</select></div>
+          <div><label class="f"><span>${t("fs.restore")}</span> (<span id="mfs_rest_v">70</span>%)</label><input type="range" id="mfs_rest" title="${esc(t("meta.fs_rest_tip"))}" min="0" max="100" step="5" value="70"></div>
         </div>
         <div id="mfs_cf_wrap" hidden>
           <label class="f"><span>${t("fs.cf_weight")}</span> (<span id="mfs_cfw_v">0.5</span>)</label>
-          <input type="range" id="mfs_cfw" min="0" max="1" step="0.05" value="0.5">
+          <input type="range" id="mfs_cfw" title="${esc(t("meta.fs_cfw_tip"))}" min="0" max="1" step="0.05" value="0.5">
         </div>
-        <div><label class="f">${t("fs.upscaler")}</label><select id="mfs_upscaler">${upscalers.map(u => `<option value="${esc(u)}">${esc(optName(u))}</option>`).join("")}</select></div>
+        <div><label class="f">${t("fs.upscaler")}</label><select id="mfs_upscaler" title="${esc(t("meta.fs_upscaler_tip"))}">${upscalers.map(u => `<option value="${esc(u)}">${esc(optName(u))}</option>`).join("")}</select></div>
         <div class="r2">
-          <div><label class="f"><span>${t("fs.up_scale")}</span> (<span id="mfs_ups_v">1</span>×)</label><input type="range" id="mfs_ups" min="1" max="4" step="0.5" value="1"></div>
-          <div><label class="f"><span>${t("fs.up_vis")}</span> (<span id="mfs_upv_v">50</span>%)</label><input type="range" id="mfs_upv" min="0" max="100" step="5" value="50"></div>
+          <div><label class="f"><span>${t("fs.up_scale")}</span> (<span id="mfs_ups_v">1</span>×)</label><input type="range" id="mfs_ups" title="${esc(t("meta.fs_ups_tip"))}" min="1" max="4" step="0.5" value="1"></div>
+          <div><label class="f"><span>${t("fs.up_vis")}</span> (<span id="mfs_upv_v">50</span>%)</label><input type="range" id="mfs_upv" title="${esc(t("meta.fs_upv_tip"))}" min="0" max="100" step="5" value="50"></div>
         </div>
         <label class="f"><span>${t("fs.blend")}</span> (<span id="mfs_blend_v">100</span>%)</label>
-        <input type="range" id="mfs_blend" min="10" max="100" step="5" value="100">
-        <label class="tg"><input type="checkbox" id="mfs_color" checked><span class="sw"></span><span class="t">${t("fs.color_match")}</span></label>
-        <button class="btn pri big" id="mfs_run">${t("fs.run_btn")}</button>
+        <input type="range" id="mfs_blend" title="${esc(t("meta.fs_blend_tip"))}" min="10" max="100" step="5" value="100">
+        <label class="tg" title="${esc(t("meta.fs_color_tip"))}"><input type="checkbox" id="mfs_color" checked><span class="sw"></span><span class="t">${t("fs.color_match")}</span></label>
+        <button class="btn pri big" id="mfs_run" title="${esc(t("meta.fs_run_tip"))}">${t("fs.run_btn")}</button>
         <div class="hint" id="mfs_status"></div>
       </div>
     </div>`;
@@ -583,7 +597,7 @@ const Images = (() => {
       const box = $("mfs_src_list");
       box.innerHTML = srcIds.length ? srcIds.map((id, i) => {
         const it = byId(id); if (!it) return "";
-        return `<div class="fspreview-item"><img src="${libThumbUrl(it)}"><button type="button" data-i="${i}">✕</button></div>`;
+        return `<div class="fspreview-item"><img src="${libThumbUrl(it)}"><button type="button" data-i="${i}" title="${esc(t("meta.fs_drop_tip"))}">✕</button></div>`;
       }).join("") : `<span class="kv">${t("fs.no_source_picked")}</span>`;
       box.querySelectorAll("button").forEach(b => b.onclick = () => { srcIds.splice(+b.dataset.i, 1); renderSrc(); });
     };
@@ -687,12 +701,12 @@ const Images = (() => {
     const picked = new Set(cfg.selected || []);
 
     body.innerHTML = `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
-      <input id="imp_q" type="search" value="" placeholder="${esc(t("img.search_ph"))}" style="max-width:220px;height:var(--ctl);padding:0 10px;font-size:12px">
+      <input id="imp_q" type="search" title="${esc(t("meta.imp_q_tip"))}" value="" placeholder="${esc(t("img.search_ph"))}" style="max-width:220px;height:var(--ctl);padding:0 10px;font-size:12px">
       <div class="chips" id="imp_cats" style="padding:0">
-        <span class="chip${pCat === "all" ? " on" : ""}" data-c="all">${t("lib.f_all")}</span>
-        ${cats.map(c => `<span class="chip${pCat === c.id ? " on" : ""}" data-c="${esc(c.id)}">${esc(catName(c))}</span>`).join("")}
+        <span class="chip${pCat === "all" ? " on" : ""}" data-c="all" title="${esc(t("tip.ml.all"))}">${t("lib.f_all")}</span>
+        ${cats.map(c => `<span class="chip${pCat === c.id ? " on" : ""}" data-c="${esc(c.id)}" title="${esc(t("ml.cat_chip_tip", { name: catName(c) }))}">${esc(catName(c))}</span>`).join("")}
       </div>
-      ${cfg.multi ? `<button class="btn sm pri" id="imp_ok" style="margin-left:auto">${t("img.pick_done", { n: picked.size })}</button>` : ""}
+      ${cfg.multi ? `<button class="btn sm pri" id="imp_ok" style="margin-left:auto" title="${esc(t("meta.imp_ok_tip"))}">${t("img.pick_done", { n: picked.size })}</button>` : ""}
     </div>
     <div class="imggrid" id="imp_grid" style="max-height:55vh;overflow:auto"></div>`;
 
@@ -803,6 +817,7 @@ const Images = (() => {
       renderBulkBar();
       if (typeof MediaLib !== "undefined") MediaLib.render();
       App.libsChanged();
+      if (typeof Lineage !== "undefined") Lineage.invalidate();
     } catch (e) { }
   }
 
@@ -893,7 +908,7 @@ const Images = (() => {
     if ($("img_te_layers")) $("img_te_layers").value = d.text_encoder_out_layers || "9, 18, 27";
     if (Array.isArray(d.refIds)) refIds = d.refIds;
     if (Array.isArray(d.fsSourceIds)) fsSourceIds = d.fsSourceIds;
-    posePanel = PosePanel.create({ mount: $("img_pose"), video: false, onChange: saveDraft,
+    posePanel = PosePanel.create({ mount: $("img_pose"), video: false, setSize: (w, h) => { $("img_width").value = w; $("img_height").value = h; syncInfo(); renderAdvChips(); saveDraft(); }, available: () => opts && opts.pose, onChange: saveDraft,
       target: () => ({ W: +$("img_width").value || 960, H: +$("img_height").value || 544, seconds: 0, fps: 24 }) });
     posePanel.set(d.pose);
     window.addEventListener("vs:lang", () => { renderCategories(); renderRefs(); renderGallery(); renderModels(); renderFsSources(); renderBulkBar(); renderAdvChips(); syncInfo(); });
@@ -1004,6 +1019,7 @@ const Images = (() => {
     getCats: () => cats,
     catName,
     openDetail,
+    reveal,
     libThumbUrl,
     libImgUrl,
     uploadFiles,

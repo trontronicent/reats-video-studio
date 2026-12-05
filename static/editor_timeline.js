@@ -145,6 +145,8 @@ const EdTimeline = (() => {
       if (h.tedge && !M.trackOf(P(), h.trans.track).lock) drag = { kind: "xdur", id: h.trans.id, x0: h.x, started: false };
       return;
     }
+    const xm = h.ruler && exportFlag(h.x);
+    if (xm) { drag = { kind: "xmark", side: xm, x0: h.x, started: false }; return; }
     if (h.ruler || (!h.clip && !e.shiftKey)) {
       if (!h.ruler) host.select([], false);
       drag = { kind: "scrub" };
@@ -164,12 +166,26 @@ const EdTimeline = (() => {
     if (!drag) {
       const h = hit(e);
       hover = h.trans ? h.trans.id : h.clip ? h.clip.id : null;
-      cv.style.cursor = h.ruler ? "col-resize" : h.key ? "move" : h.trans ? (h.tedge ? "ew-resize" : "pointer") : h.clip ? (h.edge ? "ew-resize" : e.altKey ? "all-scroll" : "grab") : "";
+      cv.style.cursor = h.ruler && exportFlag(h.x) ? "ew-resize" : h.ruler ? "col-resize" : h.key ? "move" : h.trans ? (h.tedge ? "ew-resize" : "pointer") : h.clip ? (h.edge ? "ew-resize" : e.altKey ? "all-scroll" : "grab") : "";
       cv.title = h.key ? host.keyTip(h.key) : "";
       return;
     }
     const L = locate(e);
     if (drag.kind === "scrub") { host.seek(Math.max(0, Math.round(L.f))); return; }
+    if (drag.kind === "xmark") {                                        // export start / end flag
+      if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
+      drag.started = true;
+      const p0 = host.base();
+      let f = Math.max(0, Math.round(L.f));
+      snapHit = null;
+      if (host.snap()) {
+        const s = M.snapTo(f, M.edges(p0, new Set()).concat([Math.round(host.time())], host.beats(), p0.range || []), SNAP_PX / ppf);
+        if (s.hit !== null) { f = s.f; snapHit = s.hit; }
+      }
+      const [a, b] = p0.export_range;
+      host.preview(p => { p.export_range = drag.side === "a" ? [Math.min(f, b - 1), b] : [a, Math.max(f, a + 1)]; return true; });
+      return;
+    }
     if (drag.kind === "slip") {                                         // content follows the pointer, the clip stays
       if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
       drag.started = true; cv.style.cursor = "all-scroll";
@@ -233,6 +249,14 @@ const EdTimeline = (() => {
     const d = drag; drag = null; snapHit = null; cv.style.cursor = "";
     if (d.kind !== "scrub") host.endGesture(d.started);
     draw();
+  }
+
+  /** "a" / "b" when x is on the export start / end flag */
+  function exportFlag(x) {
+    const r = P() && P().export_range;
+    if (!r) return null;
+    const da = Math.abs(f2x(r[0]) - x), db = Math.abs(f2x(r[1]) - x);
+    return Math.min(da, db) > 6 ? null : da <= db ? "a" : "b";
   }
 
   function wheel(e) {
@@ -385,26 +409,35 @@ const EdTimeline = (() => {
     g.save(); g.translate(0, sy);
     g.fillStyle = C.lane2; g.fillRect(0, 0, W, RULER);
     g.fillStyle = C.line2; g.fillRect(0, RULER - 1, W, 1);
-    const step = tcStep(), sub = step >= F ? step / (step >= 5 * F ? 5 : step / F >= 2 ? 2 : 4) : step;
+    const grid = host.grid ? host.grid() : null, bars = grid && host.ruler && host.ruler() === "bars";
     g.font = "10px " + css("--mono"); g.textBaseline = "top";
-    const f0 = Math.floor(scroll / sub) * sub;
-    for (let f = f0; f2x(f) < W; f += sub) {
-      const x = Math.round(f2x(f)) + 0.5, major = Math.round(f) % step === 0;
-      g.fillStyle = major ? C.mut : C.dim;
-      g.fillRect(x, major ? 12 : 18, 1, major ? 13 : 7);
-      if (major) g.fillText(tc(f, F, step < F), x + 3, 3);
+    if (!bars) {
+      const step = tcStep(), sub = step >= F ? step / (step >= 5 * F ? 5 : step / F >= 2 ? 2 : 4) : step;
+      const f0 = Math.floor(scroll / sub) * sub;
+      for (let f = f0; f2x(f) < W; f += sub) {
+        const x = Math.round(f2x(f)) + 0.5, major = Math.round(f) % step === 0;
+        g.fillStyle = major ? C.mut : C.dim;
+        g.fillRect(x, major ? 12 : 18, 1, major ? 13 : 7);
+        if (major) g.fillText(tc(f, F, step < F), x + 3, 3);
+      }
     }
+    if (grid) drawGrid(grid.g, W, H, F, bars, C);
     if (p.range) {                                                      // in / out range: bracket on the ruler, dimmed outside
       const a = f2x(p.range[0]), b = f2x(p.range[1]);
       g.fillStyle = "rgba(245,158,61,.18)"; g.fillRect(a, 0, b - a, RULER - 1);
       g.fillStyle = C.acc; g.fillRect(a, RULER - 4, b - a, 3); g.fillRect(a, 12, 2, RULER - 13); g.fillRect(b - 2, 12, 2, RULER - 13);
       g.fillStyle = "rgba(0,0,0,.3)"; g.fillRect(0, RULER, Math.max(0, a), H - RULER); g.fillRect(Math.max(0, b), RULER, Math.max(0, W - b), H - RULER);
     }
-    for (const f of host.beats()) {                                     // beat grid ticks under the ruler
-      const x = Math.round(f2x(f));
-      if (x < 0 || x > W) continue;
-      g.fillStyle = "rgba(91,156,245,.55)"; g.fillRect(x, RULER - 5, 1, 4);
-      g.fillStyle = "rgba(91,156,245,.10)"; g.fillRect(x, RULER, 1, H - RULER);
+    if (p.export_range) {                                               // export start / end: flags hanging from the ruler
+      const [a, b] = p.export_range.map(f2x);
+      g.fillStyle = "rgba(0,0,0,.18)"; g.fillRect(0, RULER, Math.max(0, a), H - RULER); g.fillRect(Math.max(0, b), RULER, Math.max(0, W - b), H - RULER);
+      g.fillStyle = C.ok;
+      for (const [x, dir] of [[a, 1], [b, -1]]) {
+        if (x < -10 || x > W + 10) continue;
+        const X = Math.round(x);
+        g.fillRect(X - (dir < 0 ? 1 : 0), 0, 2, H);
+        g.beginPath(); g.moveTo(X, 0); g.lineTo(X + 9 * dir, 0); g.lineTo(X + 9 * dir, 7); g.lineTo(X, 11); g.closePath(); g.fill();
+      }
     }
     for (const m of p.markers || []) {
       const x = Math.round(f2x(m.t));
@@ -437,6 +470,37 @@ const EdTimeline = (() => {
       g.fillStyle = C.acc; g.fillRect(px - 0.5, 0, 1.5, H);
       g.beginPath(); g.moveTo(px - 6, sy); g.lineTo(px + 6, sy); g.lineTo(px, sy + 8); g.closePath(); g.fill();
     }
+  }
+
+  /** beat grid: graded lines (phrase, bar, beat, subdivision - only levels at least 6 px apart), ticks in the ruler,
+      bar.beat labels in bar mode, tempo / meter flags. Drawn in ruler coordinates (translated to the visible top). */
+  function drawGrid(gr, W, H, F, bars, C) {
+    const pps = ppf * F, t0 = x2f(0) / F, t1 = x2f(W) / F;
+    const ls = EdGrid.lines(gr, Math.max(t0, -1e9), t1, 6 / pps);
+    if (!ls.length) return;
+    const spb = EdGrid.spb(gr, EdGrid.sectionAt(gr, EdGrid.beatOf(gr, Math.max(0, t0)))), num = EdGrid.barBeat(gr, EdGrid.beatOf(gr, Math.max(0, t0))).num;
+    const beatPx = spb * pps, barPx = beatPx * num;
+    const A = [0.26, 0.15, 0.08, 0.04], TK = [13, 10, 6, 4];
+    for (const l of ls) {
+      const x = Math.round(l.t * pps - scroll * ppf) + 0.5;
+      if (x < -1 || x > W + 1) continue;
+      g.fillStyle = `rgba(91,156,245,${A[l.lvl]})`; g.fillRect(x - 0.5, RULER, 1, H - RULER);
+      g.fillStyle = l.lvl <= 1 ? "rgba(91,156,245,.85)" : "rgba(91,156,245,.5)"; g.fillRect(x - 0.5, RULER - 1 - TK[l.lvl], 1, TK[l.lvl]);
+      if (!bars) continue;
+      const bb = EdGrid.barBeat(gr, Math.round(l.beat));
+      const lab = l.lvl === 2 && beatPx >= 34 ? `${bb.bar}.${bb.beat}` : l.lvl <= 1 && (barPx >= 34 || (l.lvl === 0 && barPx * 4 >= 34)) ? String(bb.bar) : "";
+      if (lab) { g.fillStyle = l.lvl <= 1 ? C.text : C.mut; g.fillText(lab, x + 3, 3); }
+    }
+    g.font = "9.5px " + css("--mono");
+    for (const fl of EdGrid.flags(gr)) {
+      const x = Math.round(fl.t * pps - scroll * ppf);
+      if (x < -60 || x > W) continue;
+      const w = g.measureText(fl.text).width + 6;
+      g.fillStyle = fl.kind === "bpm" ? "rgba(91,156,245,.9)" : C.ok;
+      g.fillRect(x, RULER - 11, w, 10);
+      g.fillStyle = "#0b0d10"; g.fillText(fl.text, x + 3, RULER - 10.5);
+    }
+    g.font = "10px " + css("--mono");
   }
 
   /** curve lines for volume / opacity and a diamond for every keyframe */

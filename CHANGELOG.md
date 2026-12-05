@@ -28,6 +28,12 @@ Added since the version number was introduced:
   reading pose pictures, OpenPose JSON, pose detection from photos), for videos through the LTX-2.3 union-control IC-LoRA
   (pose, pose picture or motion taken from a video) and for images as an extra FLUX.2 Klein reference picture.
   Not together with 2-stage upscale or video continuation; motion and photo detection read one person.
+- Starting the studio is sturdier: `.env` is read correctly however it was saved (UTF-16, spaces around `=`, inline comments),
+  a second start only opens the running studio, a busy port is explained, the browser opens once the studio answers, and a
+  broken Python leads to the installer. Re-run the installer once to get the new `start_video_studio.bat`.
+- Installer hardening: it notices emptied package folders, deleted package files and damaged or cut-off model files, repairs
+  CPU-only PyTorch, doubled ONNX Runtime and outdated requirements, resumes downloads only when that is safe, and keeps
+  user config files intact whatever encoding they use.
 - Pose control: a “Head” switch leaves out nose, eyes, ears and face points (editor and motion from video). In
   Audio → Video the expression and lips then follow the sound while the arms keep following the pose.
 - Pose control: guidance “Keyframes only” puts a single pose picture at each keyframe, with a “Legs” switch; the legs are
@@ -35,3 +41,23 @@ Added since the version number was introduced:
   tried: `docs/pose-steuerung.md`.
 - Pose control: guidance “Hand tracks” (optional Motion Track Control IC-LoRA) drives only the wrists along the keyframes;
   with music the legs clearly move along and the arms mostly hit.
+- Origin and links everywhere: the video details show every keyframe, start and end image, pose and sound in time order
+  (click jumps there); videos, images and audio have an "Origin" card ("Made from" / "Used in"); right-clicking any picture
+  offers "Show in media library", "Show in Image Studio", "Show source video" and the rest of its history, with a way back.
+- Video editor: "Overview" shows the whole project as a tree (tracks, clips, their material and its predecessors).
+- Pose editor: "Show all" and "Fit figure", resolution fields with presets (also applied to the form), a movable underlay.
+- Tooltips filled in across the app.
+- The installer warns before its page is closed while unfinished, and ends together with the page.
+- Beat grid in the editor that follows live recordings: songs are analysed into anchors (tempo steps and drift; steady songs
+  get one constant grid), the ruler shows bar.beat with graded lines and tempo / meter flags, snapping at a chosen resolution
+  (bar to 1/16, triplets), Q quantizes selected clips. A grid editor (G) sets and drags anchors onto transients, locks them,
+  changes tempo per section (×2, ÷2, typed, tap), downbeat, meter, inserts or removes beats, re-analyses a section and plays
+  a metronome click. Grids belong to the song and are shared by every project; a project can also have a free grid.
+- Own export start / end markers (Shift+I / Shift+O, draggable flags on the ruler) replace "range only".
+- Several clips in one picture (split screen, quarters, picture in picture): clips can be cropped (edge by edge, animated)
+  and rotated (animated) - on the monitor with edge grips (hold C or the crop button) and a round rotate grip, or as numbers
+  in the inspector (drag a field's name to change it). Snapping also catches the other pictures, thirds and a project gap;
+  "Fill cell" puts a clip into a half, quarter or third; several pictures can be aligned and distributed. In / out effects
+  of a moved or scaled clip now run inside its own frame, and motion presets (fly in / out, zoom, pop) add ordinary keyframes.
+- Tiles can have rounded corners, a border (inside, in any colour) and a soft drop shadow, set in the inspector. The shadow
+  falls the same way on screen even when the tile is turned.

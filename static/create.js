@@ -190,6 +190,7 @@ const Create = (() => {
   function setImg(kind, file, d, fit) {
     imgs[kind] = { file: file || "", w: d ? d.w : 0, h: d ? d.h : 0, fit: { ...Fit.defaults(), ...(fit || {}) } };
     $("c_pv_" + kind).style.backgroundImage = file ? `url(${imgUrl(file)})` : "";
+    if (file) $("c_pv_" + kind).dataset.linFile = file; else delete $("c_pv_" + kind).dataset.linFile;
     $("c_name_" + kind).textContent = file && d ? `${d.w}×${d.h}` : "";
     $("c_fitrow_" + kind).hidden = !file;
     fitSummary(kind);
@@ -604,10 +605,10 @@ const Create = (() => {
     $("c_kf_count").textContent = kfs.length ? `${kfs.length} / ${maxKf}` : "";
     $("c_kf_add").disabled = kfs.length >= maxKf;
     syncUpscaleLock();
-    $("c_kf_list").innerHTML = kfs.map((k, i) => `<div class="kfrow" data-i="${i}"><div class="pv" style="background-image:url(${imgUrl(k.image)})"></div>
+    $("c_kf_list").innerHTML = kfs.map((k, i) => `<div class="kfrow" data-i="${i}"><div class="pv" data-lin-file="${esc(k.image)}" style="background-image:url(${imgUrl(k.image)})"></div>
       <div><label class="f" title="${esc(t("tip.kf.at"))}">${t("kf.at")}</label><input type="number" class="kf_sec" min="0" step="0.01" value="${k.sec}" title="${esc(t("tip.kf.at"))}"></div>
-      <div><label class="f">${t("c.strength")}</label><input type="number" class="kf_str" min="0" max="1" step="0.05" value="${k.strength}"></div>
-      <div class="kfb"><button class="btn sm kf_fit">${t("fit.adjust")}</button>${canStart ? `<button type="button" class="btn sm ghost kf_to_start">${t("c.use_as_start")}</button>` : ""}${canEnd ? `<button type="button" class="btn sm ghost kf_to_end">${t("c.use_as_end")}</button>` : ""}<button class="btn sm ghost kf_del">✕</button></div>
+      <div><label class="f" title="${esc(t("meta.kf_str_tip"))}">${t("c.strength")}</label><input type="number" class="kf_str" min="0" max="1" step="0.05" value="${k.strength}" title="${esc(t("meta.kf_str_tip"))}"></div>
+      <div class="kfb"><button class="btn sm kf_fit" title="${esc(t("meta.kf_fit_tip"))}">${t("fit.adjust")}</button>${canStart ? `<button type="button" class="btn sm ghost kf_to_start" title="${esc(t("tip.c.use_as_start"))}">${t("c.use_as_start")}</button>` : ""}${canEnd ? `<button type="button" class="btn sm ghost kf_to_end" title="${esc(t("tip.c.use_as_end"))}">${t("c.use_as_end")}</button>` : ""}<button class="btn sm ghost kf_del" title="${esc(t("meta.kf_del_tip"))}">✕</button></div>
       <div class="kv kfsum">F ${kfFrameIdx(k.sec)} · ${esc(Fit.summary(k.fit, k.w, k.h, target().W, target().H))}</div></div>`).join("");
     $("c_kf_list").querySelectorAll(".kfrow").forEach(row => {
       const i = +row.dataset.i;
@@ -934,7 +935,6 @@ const Create = (() => {
     return String(opt).split(/(\s+)/).map(tok => /^\s+$/.test(tok) || !tok ? esc(tok) : (have.has(norm(tok)) || !norm(tok) ? esc(tok) : `<mark>${esc(tok)}</mark>`)).join("");
   }
   const copy = txt => { navigator.clipboard.writeText(txt).then(() => toast(t("common.copied")), () => toast(t("common.copy_failed"), true)); };
-  const thumbBox = (src, cap) => src ? `<figure class="tb"><img src="${src}"><figcaption>${cap}</figcaption></figure>` : "";
   // Continue chain: Part 1 > Part 2 > [this] > continuations. Each part's file already contains the parts before it.
   function chainHtml(it, ch) {
     if (ch.parts.length < 2 && !ch.children.length && !ch.missing) return "";
@@ -1134,11 +1134,7 @@ const Create = (() => {
     const user = p.prompt || "", opt = it.final_prompt || "";
     const ext = it.mode === "upload" || it.mode === "edit";      // not made by LTX: no prompt / seed / generator settings
     const up = it.upload || {};
-    const imgsHtml = thumbBox(inp.start && inp.start.orig ? imgUrl(inp.start.orig) : (!it.inputs && (p.mode === "i2v" || p.mode === "flf") && p.image_start ? imgUrl(p.image_start) : ""), t("detail.img_orig_start"))
-      + thumbBox(inp.start && inp.start.kept ? "/libimg/" + inp.start.kept : "", t("detail.img_used_start"))
-      + thumbBox(inp.end && inp.end.orig ? imgUrl(inp.end.orig) : (!it.inputs && p.mode === "flf" && p.image_end ? imgUrl(p.image_end) : ""), t("detail.img_orig_end"))
-      + thumbBox(inp.end && inp.end.kept ? "/libimg/" + inp.end.kept : "", t("detail.img_used_end"))
-      + thumbBox(inp.pose && inp.pose.kept ? "/libimg/" + inp.pose.kept : "", t("detail.img_pose"));
+    const poseKept = inp.pose && inp.pose.kept ? "/libimg/" + inp.pose.kept : "";
     const cardState = (() => { try { return JSON.parse(localStorage.getItem("vs_detail_cards") || "{}"); } catch { return {}; } })();
     const cardOpen = (k, def) => (k in cardState ? cardState[k] : def) ? " open" : "";
     const promptCard = ext ? "" : opt ? `<details class="card cmp acc" data-card="prompt"${cardOpen("prompt", true)}><summary class="lbl">${t("detail.prompt_cmp")}</summary>
@@ -1213,8 +1209,8 @@ const Create = (() => {
             <option value="">${esc(t("ml.cat_none"))}</option>
             ${((typeof Images !== "undefined" && Images.getCats) ? Images.getCats() : []).map(c => `<option value="${esc(c.id)}"${it.category === c.id ? " selected" : ""}>${esc(Images.catName ? Images.catName(c) : c.name)}</option>`).join("")}
           </select>
-          <input type="text" id="d_tags" value="${esc((it.tags || []).join(", "))}" placeholder="${esc(t("img.tags_lbl"))}">
-          <button class="btn sm" id="d_meta_save">${t("img.save_meta")}</button>
+          <input type="text" id="d_tags" title="${esc(t("meta.tags_tip"))}" value="${esc((it.tags || []).join(", "))}" placeholder="${esc(t("img.tags_lbl"))}">
+          <button class="btn sm" id="d_meta_save" title="${esc(t("meta.save_tip"))}">${t("img.save_meta")}</button>
         </div>
         <div class="upbox">
           <span class="lbl">${t("mode.upscale")}</span>
@@ -1245,7 +1241,7 @@ const Create = (() => {
             </div>
           </details>
         </div>
-        ${imgsHtml ? `<div class="tbs">${imgsHtml}</div>` : ""}
+        <div class="lin-strip" data-lin-strip="video:${esc(it.id)}" data-lin-pose="${esc(poseKept)}"></div>
       </div>
     </div>
     <div class="cards">
@@ -1258,6 +1254,9 @@ const Create = (() => {
         const aurl = "/aud/" + encodeURIComponent(af);
         return [[t("a2v.title"), `<a href="${aurl}" target="_blank" download="${esc(af)}">${esc(af)}</a> · <b>${tc(as)} – ${tc(ae)}</b> (${fmt(ae - as, 2)} s · ${t("a2v.strength")} ${fmt(astr, 2)}${bpmTxt ? ` · <b>${bpmTxt} BPM</b>` : ""})<br><audio class="aud-mini" controls preload="metadata" src="${aurl}#t=${as},${ae}"></audio>`]];
       })() : []), ["FPS", it.fps], [t("detail.sound"), it.audio ? t("common.yes") : t("common.no")], [t("detail.created"), I18N.date(it.created)]])}</details>
+    </div>
+    <div class="cards">
+      <details class="card acc" data-card="lineage"${cardOpen("lineage", true)}><summary class="lbl">${t("lin.title")}</summary><div data-lin-card="video:${esc(it.id)}" data-lin-reveal="1"></div></details>
     </div>
     <div class="cards">
       ${settingsCard}
@@ -1301,6 +1300,7 @@ const Create = (() => {
         toast(t("img.saved"));
       } catch (e) { toast(e.message, true); }
     };
+    Lineage.fill(box);
     const player = setupPingPongPlayer(box, !!App.prefs().loop, url, it);
     renderRate();
     if (play && player) player.play().catch(() => { });
@@ -1390,12 +1390,12 @@ const Create = (() => {
     const sig = JSON.stringify([it.id, it.rating, n.si, n.stack.length, rej.length, inCmp, I18N.lang()]); if (box.dataset.sig === sig) return; box.dataset.sig = sig;
     box.innerHTML = `<button class="btn sm rk${it.rating === 1 ? " on" : ""}" id="d_keep" title="${esc(t("tip.detail.keep"))}">★ ${t("detail.keep")}</button>`
       + `<button class="btn sm rr${it.rating === -1 ? " on" : ""}" id="d_rej" title="${esc(t("tip.detail.reject"))}">✕ ${t("detail.reject")}</button>`
-      + (n.stack.length > 1 ? `<span class="tnav"><button class="btn sm ghost" id="d_prev" ${n.si <= 0 ? "disabled" : ""}>‹</button><span>${t("detail.take_n", { i: n.si + 1, n: n.stack.length })}</span><button class="btn sm ghost" id="d_next" ${n.si >= n.stack.length - 1 ? "disabled" : ""}>›</button></span>` : "")
+      + (n.stack.length > 1 ? `<span class="tnav"><button class="btn sm ghost" id="d_prev" title="${esc(t("meta.take_prev_tip"))}" ${n.si <= 0 ? "disabled" : ""}>‹</button><span>${t("detail.take_n", { i: n.si + 1, n: n.stack.length })}</span><button class="btn sm ghost" id="d_next" title="${esc(t("meta.take_next_tip"))}" ${n.si >= n.stack.length - 1 ? "disabled" : ""}>›</button></span>` : "")
       + `<button class="btn sm${inCmp ? " rk on" : ""}" id="d_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓ " + t("cmp.added") : "＋ " + t("cmp.add")}</button>`
       + (n.stack.length > 1 ? `<button class="btn sm" id="d_cmpstack" title="${esc(t("tip.cmp.stack"))}">${t("cmp.stack", { n: Math.min(4, n.stack.length) })}</button>` : "")
       + (n.stack.length > 4 ? `<button class="btn sm" id="d_cmpall" title="${esc(t("tip.cmp.all"))}">${t("cmp.all", { n: n.stack.length })}</button>` : "")
       + (rej.length ? `<button class="btn sm ghost rmrej" id="d_rmrej">${t("detail.remove_rejected", { n: rej.length })}</button>` : "")
-      + `<button type="button" class="btn sm ghost keys-btn" id="d_keys_btn">⌨ ${t("keys.btn")}</button>`;
+      + `<button type="button" class="btn sm ghost keys-btn" id="d_keys_btn" title="${esc(t("meta.keys_tip"))}">⌨ ${t("keys.btn")}</button>`;
     $("d_keep").onclick = () => rateToggle(1); $("d_rej").onclick = () => rateToggle(-1);
     if ($("d_prev")) { $("d_prev").onclick = () => step("stack", -1); $("d_next").onclick = () => step("stack", 1); }
     if ($("d_rmrej")) $("d_rmrej").onclick = () => removeRejected();
@@ -1580,7 +1580,7 @@ const Create = (() => {
     fillSelect("c_upscale_model", O.upscale_models, c.upscale_model); fillSelect("c_lora1", O.loras, c.lora1, true); fillSelect("c_lora2", O.loras, c.lora2, true);
     if (!O.loras.length) $("c_lorahint").textContent = t("c.no_loras");
     fillSource(c.source_video); fillOverlap(24, c.cont_overlap);
-    posePanel = PosePanel.create({ mount: $("c_pose"), video: true, available: () => O.pose, audio: () => mode === "a2v", onChange: poseChanged,
+    posePanel = PosePanel.create({ mount: $("c_pose"), video: true, setSize: (w, h) => { $("c_width").value = w; $("c_height").value = h; syncFormatSelects(w, h); onInput(); }, available: () => O.pose, audio: () => mode === "a2v", onChange: poseChanged,
       target: () => ({ ...target(), fps: +$("c_fps").value || 24, seconds: lenMode === "frames" ? (+$("c_frames_in").value || 121) / (+$("c_fps").value || 24) : parseFloat($("c_seconds").value) || 5 }) });
     await setCfg(c);
     await refreshCont(false);

@@ -63,6 +63,21 @@ const PoseModel = (() => {
     d.w = w; d.h = h;
     return d;
   }
+  /** box around every point of every keyframe, null for an empty pose */
+  function docBounds(doc) {
+    const q = doc.keys.flatMap(k => k.people.flatMap(allPoints)); if (!q.length) return null;
+    const xs = q.map(a => a[0]), ys = q.map(a => a[1]), x = Math.min(...xs), y = Math.min(...ys);
+    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+  }
+  const outside = doc => doc.keys.reduce((n, k) => n + k.people.flatMap(allPoints).filter(q => q[0] < 0 || q[1] < 0 || q[0] > doc.w || q[1] > doc.h).length, 0);
+  /** scale and centre all keyframes together so the whole movement fills the canvas up to `margin` (mutates the doc) */
+  function fitFigures(doc, margin = 0.06) {
+    const b = docBounds(doc); if (!b || (b.w < 1e-6 && b.h < 1e-6)) return doc;
+    const f = Math.min(b.w > 1e-6 ? doc.w * (1 - 2 * margin) / b.w : Infinity, b.h > 1e-6 ? doc.h * (1 - 2 * margin) / b.h : Infinity);
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    for (const k of doc.keys) k.people.forEach(p => mapPoints(p, q => [doc.w / 2 + (q[0] - cx) * f, doc.h / 2 + (q[1] - cy) * f]));
+    return doc;
+  }
   function mirror(p) {
     const b = bbox(p); if (!b) return p;
     const cx = b.x + b.w / 2;
@@ -280,6 +295,6 @@ const PoseModel = (() => {
   }
 
   return { JOINTS, LIMBS, COLORS, HAND_EDGES, TREE, HANDS, PRESETS, clone, emptyPerson, normPerson, normDoc, allPoints, hasContent, docHasContent, bbox,
-    mapPoints, translate, scaleAbout, rotateAbout, fitInto, mirror, subtree, moveJoint, moveHandPoint, makeHand, preset, mixPerson, peopleAt, keyAt, ensureKey, toOpenPose, fromJson, draw };
+    mapPoints, translate, scaleAbout, rotateAbout, fitInto, docBounds, outside, fitFigures, mirror, subtree, moveJoint, moveHandPoint, makeHand, preset, mixPerson, peopleAt, keyAt, ensureKey, toOpenPose, fromJson, draw };
 })();
 if (typeof module !== "undefined") module.exports = PoseModel;

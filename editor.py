@@ -12,11 +12,20 @@ LK = threading.RLock()
 SCHEMA = 1
 FPS_CHOICES = (12, 15, 16, 20, 23.976, 24, 25, 29.97, 30, 48, 50, 60)
 FITS = ("fit", "fill", "stretch")
+SNAP_DIVS = ("bar", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T")     # beat grid snap resolutions (static/editor_grid.js)
 KINDS = {"video": ("video", "image", "title"), "audio": ("audio", "video_audio")}
 # animatable clip parameters: name -> (min, max). Same table as EdModel.PARAMS
-PARAMS = {"video": {"opacity": (0.0, 1.0), "scale": (0.05, 8.0), "x": (-4000.0, 4000.0), "y": (-4000.0, 4000.0)},
+# crop_*: percent of the picture cut away at that edge (opposite edges together at most CROP_MAX); rot: degrees clockwise
+PARAMS = {"video": {"opacity": (0.0, 1.0), "scale": (0.05, 8.0), "x": (-4000.0, 4000.0), "y": (-4000.0, 4000.0),
+                    "crop_l": (0.0, 95.0), "crop_r": (0.0, 95.0), "crop_t": (0.0, 95.0), "crop_b": (0.0, 95.0), "rot": (-3600.0, 3600.0)},
           "audio": {"volume": (-60.0, 12.0), "pan": (-1.0, 1.0)}}
-STATIC_PARAMS = {"opacity": 1.0, "scale": 1.0, "x": 0.0, "y": 0.0}
+STATIC_PARAMS = {"opacity": 1.0, "scale": 1.0, "x": 0.0, "y": 0.0, "crop_l": 0.0, "crop_r": 0.0, "crop_t": 0.0, "crop_b": 0.0, "rot": 0.0}
+CROP_MAX = 95.0
+GAP_MAX = 200
+# tile look (not animatable): name -> (min, max, default), in frame pixels at the tile's settled size. = EdModel.DECOR
+DECOR = {"radius": (0.0, 400.0, 0.0), "border_w": (0.0, 100.0, 0.0), "shadow": (0.0, 1.0, 0.0),
+         "shadow_blur": (0.0, 200.0, 24.0), "shadow_x": (-200.0, 200.0, 0.0), "shadow_y": (-200.0, 200.0, 12.0)}
+BORDER_COLOR = "#ffffff"
 EASES = ("linear", "inout", "in", "out", "hold", "bezier")
 BEZ_DEF = (0.42, 0.0, 0.58, 1.0)
 BEZ_Y = (-10.0, 10.0)              # bezier handles may overshoot far; the parameter range still applies
@@ -91,7 +100,8 @@ def normalize(p):
     out = {"id": p.get("id"), "schema": SCHEMA, "name": str(p.get("name") or "Projekt").strip()[:80] or "Projekt",
            "created": _num(p.get("created"), 0, 1e11, time.time()), "updated": time.time(), "rev": _int(p.get("rev"), 0, 1e12, 0),
            "settings": {"w": _int(s.get("w"), 64, 3840, 1280) // 2 * 2, "h": _int(s.get("h"), 64, 3840, 704) // 2 * 2, "fps": fps,
-                        "sample_rate": 48000, "bg": s.get("bg") if re.fullmatch(r"#[0-9a-fA-F]{6}", str(s.get("bg") or "")) else "#000000"},
+                        "sample_rate": 48000, "bg": s.get("bg") if re.fullmatch(r"#[0-9a-fA-F]{6}", str(s.get("bg") or "")) else "#000000",
+                        "gap": _int(s.get("gap"), 0, GAP_MAX, 0)},
            "tracks": [], "clips": [], "transitions": [], "markers": []}
     ids = set()
     for t in (p.get("tracks") or [])[:32]:
@@ -128,6 +138,13 @@ def normalize(p):
                     v = _num(c.get(k), *PARAMS["video"][k], dflt)
                     if v != dflt:
                         cl[k] = v
+            for k, (lo, hi, dflt) in DECOR.items():
+                if c.get(k) is not None:
+                    v = _num(c.get(k), lo, hi, dflt)
+                    if v != dflt:
+                        cl[k] = v
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", str(c.get("border_color") or "")) and c["border_color"].lower() != BORDER_COLOR:
+                cl["border_color"] = c["border_color"].lower()
             if a["type"] == "title":
                 cl["title"] = _title(c.get("title"))
         else:
@@ -160,6 +177,37 @@ def normalize(p):
         b = _int(r[1], 0, MAX_FRAMES, 0)
         if b > a:
             out["range"] = [a, b]
+    r = p.get("export_range")                                   # own export start/end, independent of the I/O range
+    if isinstance(r, list) and len(r) == 2:
+        a = _int(r[0], 0, MAX_FRAMES, 0)
+        b = _int(r[1], 0, MAX_FRAMES, 0)
+        if b > a:
+            out["export_range"] = [a, b]
+    g = _project_grid(p.get("grid"), clip_ids)
+    if g:
+        out["grid"] = g
+    return out
+
+
+def _project_grid(g, clip_ids):
+    """project grid: {"mode": "follow", "clip": id|None} (ruler follows a song clip) or a free grid of its own"""
+    if not isinstance(g, dict):
+        return None
+    snap = g.get("snap") if g.get("snap") in SNAP_DIVS else None
+    if g.get("mode") == "free":
+        import beat_grid
+        try:
+            out = beat_grid.validate(g)
+        except (ValueError, KeyError, TypeError):
+            return None
+        out["mode"] = "free"
+    else:
+        c = g.get("clip")
+        out = {"mode": "follow", "clip": c if c in clip_ids else None}
+    if snap:
+        out["snap"] = snap
+    if g.get("ruler") == "bars":
+        out["ruler"] = "bars"
     return out
 
 
@@ -233,6 +281,39 @@ def curve_at(keys, t, default, rng=None):
             v = a["v"] + (b["v"] - a["v"]) * ease_u(a.get("ease"), (t - a["t"]) / (b["t"] - a["t"]), a.get("cp"))
             return max(rng[0], min(rng[1], v)) if rng else v
     return keys[-1]["v"]
+
+
+def param_at(c, name, k):
+    """Value of video parameter `name` of clip c at clip-relative frame k (keys, else the static value). = EdModel.valueAt"""
+    keys = (c.get("curves") or {}).get(name)
+    base = c.get(name, STATIC_PARAMS[name])
+    return curve_at(keys, k, base, PARAMS["video"][name]) if keys else base
+
+
+def crop_at(c, k):
+    """Crop of clip c at frame k as fractions {l, r, t, b}; the second edge of a pair gives way (l + r <= CROP_MAX). = EdModel.cropAt"""
+    v = {e: max(0.0, min(CROP_MAX, param_at(c, "crop_" + e, k))) for e in "lrtb"}
+    v["r"] = min(v["r"], CROP_MAX - v["l"])
+    v["b"] = min(v["b"], CROP_MAX - v["t"])
+    return {e: v[e] / 100.0 for e in "lrtb"}
+
+
+def decor(c):
+    """the clip's tile look with defaults filled in, or None when it has none (no corners, border or shadow). = EdModel.decorOf"""
+    d = {k: float(c.get(k, v[2])) for k, v in DECOR.items()}
+    if d["radius"] <= 0 and d["border_w"] <= 0 and d["shadow"] <= 0:
+        return None
+    d["border_color"] = c.get("border_color") or BORDER_COLOR
+    return d
+
+
+def settled(c, name):
+    """the value a tile settles at, for sizes that cannot follow keys (corners, border, shadow): the static value, or with
+    keys the largest key value for the scale (motion presets start or end tiny) and the last key value otherwise. = EdModel.settled"""
+    keys = (c.get("curves") or {}).get(name)
+    if not keys:
+        return c.get(name, STATIC_PARAMS[name])
+    return max(k["v"] for k in keys) if name == "scale" else keys[-1]["v"]
 
 
 def overlaps(project):

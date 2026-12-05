@@ -606,7 +606,7 @@ def options():
     caps = _attention_caps()
     encoders = _models("text_encoders")
     checkpoints, loras = _models("checkpoints"), _models("loras")
-    return {"pose": {"lora": pose.LORA in loras, "detector": pose.DETECTOR in checkpoints, "lora_file": pose.LORA, "track_lora": pose.LORA_TRACK in loras, "track_file": pose.LORA_TRACK, "detector_file": pose.DETECTOR},
+    return {"pose": pose.availability(loras, checkpoints),
             "checkpoints": [m for m in checkpoints if m != pose.DETECTOR], "text_encoders": encoders, "upscale_models": _models("latent_upscale_models"),
             "gemma_encoders": [n for n in encoders if modelpaths.is_gemma(n)],
             "loras": [m for m in loras if m not in (pose.LORA, pose.LORA_TRACK)], "samplers": SAMPLERS, "max_keyframes": MAX_KEYFRAMES,
@@ -666,7 +666,7 @@ def lib_remove_many(ids):
     video_import.remove_files(gone)
     for item_id in ids:
         for f in (os.path.join(THUMBS, item_id + ".jpg"), os.path.join(drafts.LIBIMG, item_id + "_start.png"), os.path.join(drafts.LIBIMG, item_id + "_end.png"),
-                  os.path.join(drafts.LIBIMG, item_id + "_pose.png")):
+                  os.path.join(drafts.LIBIMG, item_id + "_pose.png"), *[os.path.join(drafts.LIBIMG, "%s_kf%d.png" % (item_id, n)) for n in range(MAX_KEYFRAMES)]):
             try:
                 os.remove(f)
             except OSError:
@@ -1206,6 +1206,9 @@ def run_job(j):
             if (p.get("audio_bpm") or 0) > 0:
                 au_in["bpm"] = round(float(p["audio_bpm"]), 2)
             inputs["audio"] = au_in
+        if p.get("keyframes") and pr.get("kf"):
+            inputs["kf"] = [{"orig": k["image"], "kept": drafts.keep_for_library(f, "%s_kf%d" % (tid, n))}
+                            for n, (k, f) in enumerate(zip(p["keyframes"], pr["kf"]))]
         title = p["prompt"].strip().split("\n")[0][:70]
         if j["kind"] == "upscale":
             try:

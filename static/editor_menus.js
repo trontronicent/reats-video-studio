@@ -32,6 +32,11 @@ const EdMenus = (() => {
       p.range && { label: t("ed.range_clear"), icon: "✕", kbd: "X", run: () => api().setRange(null) },
       { label: t(p.range ? "ed.preview_range" : "ed.preview_all"), icon: "▶", kbd: "R", disabled: !p.clips.length, why: t("err.ed_empty"), run: () => api().previewRange() },
       { label: t("edm.a2v"), icon: "✦", title: t("edm.a2v_tip"), disabled: !a2v.ok, why: a2v.why, run: () => api().rangeToA2v() },
+      sep,
+      { label: t("edm.export_in"), icon: "⇤", kbd: "Shift+I", run: () => api().exportIn(f) },
+      { label: t("edm.export_out"), icon: "⇥", kbd: "Shift+O", run: () => api().exportOut(f) },
+      p.range && { label: t("edm.range_to_export"), icon: "⇆", run: () => api().rangeToExport() },
+      p.export_range && { label: t("edm.export_clear"), icon: "✕", run: () => api().setExport(null) },
     ];
   }
 
@@ -74,12 +79,17 @@ const EdMenus = (() => {
       { label: t("edm.ripple_delete"), icon: "⇤", kbd: t("edm.k_sdel"), disabled: lock, why, danger: true, run: () => api().del(true) },
       sep,
       { label: t("edm.curves"), icon: "∿", kbd: "K", run: () => EdCurves.open(id) },
+      isA && { label: t("ed.grid_edit"), icon: "⫼", kbd: "G", run: () => EdGridView.open(id) },
+      isA && { label: t("edm.grid_follow"), icon: "♩", checked: api().gridClip() === id, run: () => api().followGrid(id) },
       c.link || sel.length === 2 ? { label: t(c.link ? "ed.unlink" : "ed.link"), icon: "svg:link", kbd: "Ctrl+L", run: () => api().toggleLink() } : null,
       { label: t("ed.xf_menu"), icon: "⧖", disabled: !!M.trackOf(p, c.track).lock, why: t("send.locked"), items: () => [
         { label: t("edm.xf_start"), icon: "⇤", run: () => api().effectOn(id, "in") },
         { label: t("edm.xf_end"), icon: "⇥", run: () => api().effectOn(id, "out") },
       ] },
       !isA && { label: t("ed.place"), icon: "✛", items: () => EdStage.menu(id) },
+      !isA && { label: t("ed.cell"), icon: "▦", items: () => EdStage.cellMenu(id) },
+      !isA && sel.length > 1 && { label: t("ed.align"), icon: "⫷", items: () => EdStage.alignMenu() },
+      !isA && { label: t("ed.motion"), icon: "➚", items: () => EdStage.motionMenu(id) },
       !isA && c.asset.type !== "title" && { label: t("ed.fit"), icon: "⛶", items: () => ["fit", "fill", "stretch"].map(v => ({ label: t("fit.m_" + v), checked: (c.fit || "fit") === v, run: () => upd(y => { y.fit = v; }) })) },
       isA && { label: t("edm.fades"), icon: "◢", items: () => [0.25, 0.5, 1, 2].flatMap(s => [
         { label: t("edm.fade_in_s", { s: App.fmt(s, 2) }), run: () => upd(y => { y.fade_in = Math.min(M.dur(y), Math.round(s * F)); }) },
@@ -92,6 +102,7 @@ const EdMenus = (() => {
         label: o.name, disabled: o.lock, why, run: () => { if (!api().commit(q => M.move(q, [id], 0, { [id]: o.id }))) App.toast(t("edm.move_busy", { track: o.name }), true); } })) },
       !M.isStill(c) && { label: t("edm.slip_hint"), icon: "⇆", disabled: true, why: t("edm.slip_why") },
       sep,
+      c.asset.type !== "title" && { label: t("lin.title"), icon: "▤", items: () => Lineage.entries(`${lib}:${c.asset.id}`) },
       lib === "video" && !isA && { label: t("edm.frame_to_img"), icon: "▣", run: () => api().frameToImages(c) },
       lib === "video" && { label: t("edm.continue"), icon: "⛓", title: t("edm.continue_tip"), run: () => { App.select(c.asset.id, true); App.setTab("create"); Create.continueFrom(c.asset.id); } },
       lib === "video" && { label: t("ml.open_studio"), icon: "✦", run: () => { App.select(c.asset.id, true); App.setTab("create"); } },
@@ -156,6 +167,8 @@ const EdMenus = (() => {
   }
 
   const project = () => [
+    { label: t("lin.overview"), icon: "▤", title: t("lin.overview_tip"), run: () => LineageTree.showProject() },
+    "-",
     { label: t("ed.new"), icon: "＋", run: () => api().createProject() },
     { label: t("ed.rename"), icon: "✎", run: () => api().renameProject() },
     { label: t("ed.duplicate"), icon: "⧉", run: () => api().duplicateProject() },

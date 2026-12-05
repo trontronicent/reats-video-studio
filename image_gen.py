@@ -184,6 +184,7 @@ def options():
         "loras": [x["name"] for x in _scan_loras()],
         "defaults": IMG_DEF,
         "faceswap": _faceswap_status(),
+        "pose": pose.availability(),
     }
 
 

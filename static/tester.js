@@ -27,7 +27,7 @@ const Tester = (() => {
   }
   function chips() {
     const cur = T("resolutions").value.toLowerCase().replace(/\s/g, "").split(/[,;\n]+/);
-    T("resChips").innerHTML = PRESETS.map(p => `<span class="chip ${cur.includes(p) ? "on" : ""}" data-p="${p}">${p}</span>`).join("");
+    T("resChips").innerHTML = PRESETS.map(p => `<span class="chip ${cur.includes(p) ? "on" : ""}" data-p="${p}" title="${t("tst.res_tip", { res: p })}">${p}</span>`).join("");
     T("resChips").querySelectorAll(".chip").forEach(el => el.onclick = () => {
       let l = T("resolutions").value.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean); const p = el.dataset.p;
       l = l.map(s => s.toLowerCase()).includes(p) ? l.filter(s => s.toLowerCase() !== p) : l.concat(p); T("resolutions").value = l.join(", "); chips(); sched();

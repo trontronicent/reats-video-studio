@@ -83,3 +83,17 @@ test("legs off leaves out knees, ankles and the bones to them", () => {
   };
   assert.strictEqual(count({}) - count({ legs: false }), 4 + 4);   // four joints, four bones; the hips stay
 });
+
+test("fitFigures brings every keyframe into the canvas, scaled together", () => {
+  const p = M.preset("stand", 500, 500), q = M.clone(p);
+  M.translate(q, 900, 0);                                  // second keyframe far outside
+  const doc = { w: 500, h: 500, keys: [{ sec: 0, people: [p] }, { sec: 1, people: [q] }] };
+  assert.ok(M.outside(doc) > 0);
+  const before = M.bbox(doc.keys[0].people[0]).h;
+  M.fitFigures(doc);
+  assert.strictEqual(M.outside(doc), 0);
+  const b = M.docBounds(doc);
+  assert.ok(Math.abs(b.x - 30) < 1e-6 && Math.abs(b.w - 440) < 1e-6);
+  const a = M.bbox(doc.keys[0].people[0]).h, c = M.bbox(doc.keys[1].people[0]).h;
+  assert.ok(a < before && Math.abs(a - c) < 1e-6);         // same factor everywhere
+});

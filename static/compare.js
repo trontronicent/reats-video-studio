@@ -19,8 +19,8 @@ const Compare = (() => {
     ids = ids.filter(item);                               // removed from the library meanwhile
     const box = $("cmptray"); if (!ids.length) { box.innerHTML = ""; return; }
     box.innerHTML = `<div class="vctray"><span class="lbl">${t("cmp.tray")}</span>${ids.map(id => { const i = item(id);
-      return `<span class="vcchip" data-id="${id}"><i style="${i.thumb ? `background-image:url(/thumb/${id}.jpg)` : ""}"></i>#${esc(i.seed)}<button class="icon sm" data-x="${id}">✕</button></span>`; }).join("")}
-      <span class="grow"></span><button class="btn sm ghost" id="vc_clear">${t("cmp.clear")}</button><button class="btn sm pri" id="vc_open" ${ids.length < 2 ? "disabled" : ""}>${t("cmp.open", { n: ids.length })}</button></div>`;
+      return `<span class="vcchip" data-id="${id}"><i style="${i.thumb ? `background-image:url(/thumb/${id}.jpg)` : ""}"></i>#${esc(i.seed)}<button class="icon sm" data-x="${id}" title="${esc(t("meta.cmp_drop_tip"))}">✕</button></span>`; }).join("")}
+      <span class="grow"></span><button class="btn sm ghost" id="vc_clear" title="${esc(t("meta.cmp_clear_tip"))}">${t("cmp.clear")}</button><button class="btn sm pri" id="vc_open" title="${esc(t("meta.cmp_open_tip"))}" ${ids.length < 2 ? "disabled" : ""}>${t("cmp.open", { n: ids.length })}</button></div>`;
     box.querySelectorAll(".vcchip").forEach(c => c.onclick = e => { if (e.target.dataset.x) { toggle(e.target.dataset.x); return; } App.select(c.dataset.id, true); });
     $("vc_clear").onclick = () => { const old = ids; ids = []; renderTray(); old.forEach(Create.rated); };
     $("vc_open").onclick = () => open();
@@ -45,7 +45,7 @@ const Compare = (() => {
       <div class="vcstage">${["active", "standby"].map(c => `<video class="${c}" playsinline preload="auto" muted src="/out/${i.file.split("/").map(encodeURIComponent).join("/")}"></video>`).join("")}</div>
       <div class="vcbar"><b>${String.fromCharCode(65 + k)}</b><span class="kv">#${esc(i.seed)} · ${fmt(i.sec, 1)} s · ${fmt(i.wall_s, 0)} s ${t("cmp.runtime")}</span><span class="grow"></span>
         <button class="btn sm ghost vc_snd" title="${esc(t("cmp.sound"))}">${Icon(i.id === audioId ? "sound" : "mute")}</button>
-        <button class="btn sm rk vc_keep">★</button><button class="btn sm rr vc_rej">✕</button><button class="btn sm vc_go">${t("cmp.show")}</button></div></div>`).join("");
+        <button class="btn sm rk vc_keep" title="${esc(t("meta.cmp_keep_tip"))}">★</button><button class="btn sm rr vc_rej" title="${esc(t("meta.cmp_rej_tip"))}">✕</button><button class="btn sm vc_go" title="${esc(t("meta.cmp_show_tip"))}">${t("cmp.show")}</button></div></div>`).join("");
     grid.querySelectorAll(".vccell").forEach(c => {
       const id = c.dataset.id;
       c.querySelector(".vc_snd").onclick = () => { audioId = id; grid.querySelectorAll(".vccell").forEach(x => x.querySelector(".vc_snd").innerHTML = Icon(x.dataset.id === id ? "sound" : "mute")); startSound(); };

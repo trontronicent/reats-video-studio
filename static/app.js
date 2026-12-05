@@ -153,7 +153,7 @@ const App = (() => {
 
   /* ---- library sidebar */
   async function loadLib() {
-    try { const j = await get("/api/library"); lib = j.items; libRev = j.rev; renderLib(); Create.libChanged(); Compare.libChanged(); if (typeof MediaLib !== "undefined") MediaLib.render(); if (typeof Editor !== "undefined") Editor.libChanged(); } catch (e) { }
+    try { const j = await get("/api/library"); lib = j.items; libRev = j.rev; renderLib(); Create.libChanged(); Compare.libChanged(); if (typeof MediaLib !== "undefined") MediaLib.render(); if (typeof Editor !== "undefined") Editor.libChanged(); if (typeof Lineage !== "undefined") Lineage.invalidate(); } catch (e) { }
   }
   const RATE = { fav: i => i.rating === 1, unrated: i => !i.rating, nrej: i => i.rating !== -1, rej: i => i.rating === -1 };
   function visibleLib() {
@@ -343,6 +343,10 @@ const App = (() => {
           ["M", t("keys.ed_marker")],
           ["K", t("keys.ed_curves")],
           ["I / O / X", t("keys.ed_range")],
+          [t("keys.shift_io"), t("keys.ed_export_range")],
+          ["Q", t("keys.ed_quantize")],
+          ["G", t("keys.ed_grid")],
+          ["C", t("keys.ed_crop")],
           ["L", t("keys.ed_loop")],
           ["F", t("keys.ed_follow")],
           ["R", t("ed.preview_range")],
@@ -496,6 +500,7 @@ const App = (() => {
     if ($("m_keys_pin")) $("m_keys_pin").onclick = () => setKeysPinned(!keysPinned);
     if ($("m_cmp")) new MutationObserver(() => refreshPinnedKeys()).observe($("m_cmp"), { attributes: true, attributeFilter: ["hidden"] });
     await Create.init(); await Images.init(); if (typeof AudioLib !== "undefined") AudioLib.init(); MusicImport.init(); if (typeof VideoUp !== "undefined") VideoUp.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init(); if (typeof Editor !== "undefined") try { Editor.init(); } catch (e) { console.error("editor init", e); }
+    if (typeof Lineage !== "undefined") Lineage.init();
     pollStatus(); setTab("create"); refreshPinnedKeys();
     // tabs become clickable only now: a click during start-up would activate a half-initialised tab and be overridden
     document.querySelectorAll(".navi").forEach(b => b.onclick = () => setTab(b.dataset.tab));
@@ -567,5 +572,5 @@ const App = (() => {
 
   return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, MODE, css, setTab, reloadLib: loadLib,
     renderLib, setQuery, query: () => libQuery, libsChanged, hidePreview: hidePv, hoverPreview, dropPreview, filtersActive: () => libFilter !== "all" || libOrient !== "all" || libRate !== "all",
-    sel: () => selId, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog, ask };
+    sel: () => selId, tab: () => tab, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog, ask };
 })();

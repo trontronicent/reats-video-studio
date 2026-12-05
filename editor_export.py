@@ -89,26 +89,27 @@ def needs_compose(c):
     """True when a video clip has to be drawn onto a canvas: titles and images (they may be transparent), transform or opacity."""
     if c.get("asset", {}).get("type") in ("title", "image"):
         return True
-    if any(c.get(k) is not None and c[k] != d for k, d in editor.STATIC_PARAMS.items()):
+    if any(c.get(k) is not None and c[k] != d for k, d in editor.STATIC_PARAMS.items()) or editor.decor(c):
         return True
     return any((c.get("curves") or {}).get(k) for k in editor.PARAMS["video"])
 
 
-def _compose(c, head, lab, pre, take, W, H, F, fx, fmt, tb, bg):
-    """Graph lines for a transformed clip: scaled / faded foreground overlaid on a canvas of the track's background."""
-    curves = c.get("curves") or {}
+def _param(c, name, var):
+    """-> (constant, None) or (None, expression of the clip-relative frame `var`)"""
+    keys = (c.get("curves") or {}).get(name)
+    if keys:
+        return None, curve_expr(keys, var, editor.PARAMS["video"][name])
+    return c.get(name, editor.STATIC_PARAMS[name]), None
 
-    def param(name, var):
-        """-> (constant, None) or (None, expression)"""
-        keys = curves.get(name)
-        if keys:
-            return None, curve_expr(keys, var, editor.PARAMS["video"][name])
-        return c.get(name, editor.STATIC_PARAMS[name]), None
 
-    # clip-relative frame from the timestamp: the `n` of scale / overlay with eval=frame runs one frame ahead
-    frame = "(floor(t*%.9f+0.5)-%d)" % (F, pre)
-    chain = head + ",format=yuva420p,%s,setsar=1" % _scale(c.get("fit", "fit"), W, H, True)
-    keys = curves.get("opacity")
+def _frame_var(F, pre):
+    """clip-relative frame from the timestamp: the `n` of scale / overlay with eval=frame runs one frame ahead"""
+    return "(floor(t*%.9f+0.5)-%d)" % (F, pre)
+
+
+def _opacity(c, lab, pre, take, F):
+    """filter text for the clip's opacity ('' when it is fully opaque)"""
+    keys = (c.get("curves") or {}).get("opacity")
     if keys:                                     # lutyuv has no frame variable: one command per frame where the value changes
         cmds, last = [], None
         for n in range(take):
@@ -117,9 +118,18 @@ def _compose(c, head, lab, pre, take, W, H, F, fx, fmt, tb, bg):
                 cmds.append("%.6f lutyuv@op_%s a val*%s" % (max(0.0, (n - 0.5) / F), lab, v))
                 last = v
         first = _num(editor.curve_at(keys, -pre, 1.0, (0.0, 1.0)))
-        chain += ",sendcmd=c='%s',lutyuv@op_%s=a='val*%s'" % (";".join(cmds), lab, first)
-    elif c.get("opacity", 1.0) != 1.0:
-        chain += ",lutyuv=a='val*%s'" % _num(c["opacity"])
+        return ",sendcmd=c='%s',lutyuv@op_%s=a='val*%s'" % (";".join(cmds), lab, first)
+    if c.get("opacity", 1.0) != 1.0:
+        return ",lutyuv=a='val*%s'" % _num(c["opacity"])
+    return ""
+
+
+def _compose(c, head, lab, pre, take, W, H, F, fx, fmt, tb, bg):
+    """Graph lines for a clip drawn whole onto a canvas of the track's background (images, titles, opacity)."""
+    param = lambda name, var: _param(c, name, var)
+    frame = _frame_var(F, pre)
+    chain = head + ",format=yuva420p,%s,setsar=1" % _scale(c.get("fit", "fit"), W, H, True)
+    chain += _opacity(c, lab, pre, take, F)
     s, sx = param("scale", frame)
     if sx or s != 1.0:
         e = sx or _num(s)
@@ -134,6 +144,254 @@ def _compose(c, head, lab, pre, take, W, H, F, fx, fmt, tb, bg):
             "[%s_fg]settb=%s[%s_f2]" % (lab, tb, lab),
             "[%s_bg][%s_f2]overlay=x='(W-w)/2+(%s)':y='(H-h)/2+(%s)':eval=frame:eof_action=repeat:format=auto,trim=end_frame=%d,format=%s,setsar=1,settb=%s[%s]"
             % (lab, lab, pos[0], pos[1], take, fmt, tb, lab)]
+
+
+TILE_P = ("x", "y", "scale", "crop_l", "crop_r", "crop_t", "crop_b", "rot")
+
+
+def tiled(c):
+    """cropped, rotated, moved or scaled (also by keys): drawn as a tile with its own chain. = EdModel.tiled"""
+    curves = c.get("curves") or {}
+    return any(curves.get(n) or (c.get(n) is not None and c[n] != editor.STATIC_PARAMS[n]) for n in TILE_P) or bool(editor.decor(c))
+
+
+def look(c):
+    """the look that is drawn: none while the crop is animated (corners and border could not follow it). = EdModel.lookOf"""
+    curves = c.get("curves") or {}
+    return None if any(curves.get("crop_" + e) for e in "lrtb") else editor.decor(c)
+
+
+DIPS = ("fadeblack", "fadewhite")
+
+
+def same_tile(a, b, aa, ab):
+    """two clips that show as the very same tile (fixed, straight, opaque videos at one place): a transition between them
+    runs inside the tile. = EdModel.sameTile"""
+    if aa.get("kind") != "video" or ab.get("kind") != "video" or (aa.get("w"), aa.get("h")) != (ab.get("w"), ab.get("h")):
+        return False
+    if a.get("fit", "fit") != b.get("fit", "fit"):
+        return False
+    def fixed(c):
+        curves = c.get("curves") or {}
+        return tiled(c) and not any(curves.get(n) for n in TILE_P + ("opacity",)) and c.get("opacity", 1.0) == 1.0 and not c.get("rot")
+    return (fixed(a) and fixed(b) and all(a.get(n, editor.STATIC_PARAMS[n]) == b.get(n, editor.STATIC_PARAMS[n]) for n in TILE_P)
+            and editor.decor(a) == editor.decor(b))
+
+
+def tile_rect(c, a, W, H):
+    """where a fixed, straight tile is seen on the frame: (x, y, w, h) in even whole pixels"""
+    P = picture_rect(c, a, W, H)
+    cr = editor.crop_at(c, 0)
+    V = [P[0] + cr["l"] * P[2], P[1] + cr["t"] * P[3], P[2] * (1 - cr["l"] - cr["r"]), P[3] * (1 - cr["t"] - cr["b"])]
+    s, x, y = c.get("scale", 1.0), c.get("x", 0.0), c.get("y", 0.0)
+    cx, cy = W / 2.0 + x + s * (V[0] + V[2] / 2 - W / 2.0), H / 2.0 + y + s * (V[1] + V[3] / 2 - H / 2.0)
+    w, h = V[2] * s, V[3] * s
+    x0, y0 = max(0.0, cx - w / 2), max(0.0, cy - h / 2)
+    x1, y1 = min(float(W), cx + w / 2), min(float(H), cy + h / 2)
+    if x1 - x0 < 2 or y1 - y0 < 2:
+        return None
+    return _even_rect([x0, y0, x1 - x0, y1 - y0], W, H)
+
+
+def picture_rect(c, a, W, H):
+    """[x, y, w, h] of the clip's picture in the untransformed W x H frame = EdModel.innerRect (a: resolved asset)"""
+    sw, sh = a.get("w"), a.get("h")
+    if c.get("fit", "fit") in ("fill", "stretch") or not sw or not sh:
+        r = [0.0, 0.0, float(W), float(H)]
+    else:
+        k = min(W / sw, H / sh)
+        r = [(W - sw * k) / 2, (H - sh * k) / 2, sw * k, sh * k]
+    i = a.get("inner")
+    return [r[0] + i[0] * r[2], r[1] + i[1] * r[3], i[2] * r[2], i[3] * r[3]] if i else r
+
+
+def _even_rect(r, W, H):
+    """a rect in whole pixels with even sizes, inside the frame"""
+    x, y = max(0, min(W - 2, int(round(r[0])))), max(0, min(H - 2, int(round(r[1]))))
+    w = max(2, min(W - x, int(round(r[2] / 2.0)) * 2) // 2 * 2)
+    h = max(2, min(H - y, int(round(r[3] / 2.0)) * 2) // 2 * 2)
+    return x, y, w, h
+
+
+def _crop_expr(c, var, e):
+    """crop fraction of edge e as an expression (the second edge of a pair gives way, as in editor.crop_at)"""
+    def one(edge):
+        v, ex = _param(c, "crop_" + edge, var)
+        return "clip(%s,0,%s)" % (ex, _num(editor.CROP_MAX)) if ex else _num(max(0.0, min(editor.CROP_MAX, v)))
+    if e in "lt":
+        return "(%s/100)" % one(e)
+    first = {"r": "l", "b": "t"}[e]
+    return "(min(%s,%s-%s)/100)" % (one(e), _num(editor.CROP_MAX), one(first))
+
+
+LOOK_SS = 4                                   # supersampling of the corner / border pictures (smooth edges)
+
+
+def look_geometry(c, d, rw, rh):
+    """the look of clip c in tile pixels (the tile before its scale): corner radius, border width, shadow blur (sigma),
+    shadow offset (turned back by the tile's rotation, so the shadow falls the same way on screen) and the margin the
+    shadow needs around the tile (at most the tile's larger side; a bigger shadow shrinks to fit). = EdModel.lookGeometry"""
+    s = max(0.05, editor.settled(c, "scale"))
+    half = min(rw, rh) / 2.0
+    r = min(half, d["radius"] / s)
+    b = min(half, d["border_w"] / s)
+    sig, ox, oy, m = 0.0, 0.0, 0.0, 0
+    if d["shadow"] > 0:
+        a = math.radians(editor.settled(c, "rot"))
+        dx, dy = d["shadow_x"] / s, d["shadow_y"] / s
+        ox, oy = dx * math.cos(a) + dy * math.sin(a), -dx * math.sin(a) + dy * math.cos(a)
+        sig = d["shadow_blur"] / 2.0 / s
+        need, cap = 3 * sig + max(abs(ox), abs(oy)), max(rw, rh)
+        if need > cap:                            # a tiny tile with a big shadow: keep the margin at most the tile's size
+            f = cap / need
+            sig, ox, oy = sig * f, ox * f, oy * f
+        m = int(math.ceil((3 * sig + max(abs(ox), abs(oy))) / 2.0)) * 2 + 2
+    return {"r": r, "b": b, "sig": sig, "ox": ox, "oy": oy, "m": m}
+
+
+def _look_pngs(c, d, rw, rh):
+    """-> (mask, ring, under, margin): paths of the pictures a tile's look needs (None where not needed), cached by content"""
+    import hashlib
+    from PIL import Image, ImageDraw, ImageFilter
+    g = look_geometry(c, d, rw, rh)
+    folder = os.path.join(CACHE, "look")
+    os.makedirs(folder, exist_ok=True)
+    key = hashlib.sha1(repr((rw, rh, sorted(g.items()), d["border_color"], d["shadow"])).encode()).hexdigest()[:16]
+    S = LOOK_SS
+
+    def shape(w, h, inset, r, fill=255):
+        im = Image.new("L", (w * S, h * S), 0)
+        if w - 2 * inset > 0 and h - 2 * inset > 0:
+            ImageDraw.Draw(im).rounded_rectangle([inset * S, inset * S, (w - inset) * S - 1, (h - inset) * S - 1], radius=max(0.0, r) * S, fill=fill)
+        return im.resize((w, h), Image.LANCZOS)
+
+    def save(name, im):
+        path = os.path.join(folder, "%s_%s.png" % (key, name))
+        if not os.path.exists(path):
+            im.save(path + ".tmp.png")
+            os.replace(path + ".tmp.png", path)
+        return path
+
+    mask = ring = under = None
+    if g["r"] > 0:
+        mask = save("mask", shape(rw, rh, 0, g["r"]))
+    if g["b"] > 0:
+        outer = shape(rw, rh, 0, g["r"])
+        inner = shape(rw, rh, g["b"], g["r"] - g["b"])
+        from PIL import ImageChops
+        col = tuple(int(d["border_color"][i:i + 2], 16) for i in (1, 3, 5))
+        im = Image.new("RGBA", (rw, rh), col + (0,))
+        im.putalpha(ImageChops.subtract(outer, inner))
+        ring = save("ring", im)
+    if g["m"]:
+        m = g["m"]
+        sh = Image.new("L", (rw + 2 * m, rh + 2 * m), 0)
+        sh.paste(shape(rw, rh, 0, g["r"], int(round(255 * d["shadow"]))), (int(round(m + g["ox"])), int(round(m + g["oy"]))))
+        if g["sig"] > 0:
+            sh = sh.filter(ImageFilter.GaussianBlur(g["sig"]))
+        im = Image.new("RGBA", sh.size, (0, 0, 0, 0))
+        im.putalpha(sh)
+        under = save("under", im)
+    return mask, ring, under, g["m"]
+
+
+def _look(lines, args, c, d, src, lab, rw, rh, take, F, fx, tb):
+    """corners, border and shadow of a tile: the picture's alpha times the corner mask, the border ring over it, the whole
+    on the shadow (a margin bigger on every side, so the centre stays). -> output label"""
+    mask, ring, under, m = _look_pngs(c, d, rw, rh)
+
+    def still(path):
+        k = _count_inputs(args)
+        args.extend(["-loop", "1", "-framerate", fx, "-t", "%.6f" % ((take + 2) / F), "-i", path])
+        return "[%d:v]fps=%s,trim=end_frame=%d,setpts=PTS-STARTPTS,settb=%s" % (k, fx, take, tb)
+    cur = src
+    if mask:
+        lines += ["[%s]split[%s_lp][%s_lq]" % (cur, lab, lab), "[%s_lq]alphaextract[%s_la]" % (lab, lab),
+                  still(mask) + ",format=gray[%s_lm]" % lab,
+                  "[%s_la][%s_lm]blend=all_mode=multiply:shortest=1[%s_lb]" % (lab, lab, lab),
+                  "[%s_lp][%s_lb]alphamerge,settb=%s[%s_lc]" % (lab, lab, tb, lab)]
+        cur = "%s_lc" % lab
+    if ring:
+        lines += [still(ring) + ",format=yuva420p[%s_lr]" % lab,
+                  "[%s][%s_lr]overlay=0:0:format=auto:shortest=1,format=yuva420p,settb=%s[%s_ld]" % (cur, lab, tb, lab)]
+        cur = "%s_ld" % lab
+    if under:
+        lines += [still(under) + ",format=yuva420p[%s_lu]" % lab,
+                  "[%s_lu][%s]overlay=%d:%d:format=auto:shortest=1,format=yuva420p,settb=%s[%s_le]" % (lab, cur, m, m, tb, lab)]
+        cur = "%s_le" % lab
+    return cur
+
+
+def _tile(c, a, head, lab, pre, take, W, H, F, fx, fmt, tb, bg, ein, eout, args=None):
+    """Graph lines for a tile: the picture cut to its region, crop masks, opacity, in/out effects inside the tile, rotation
+    about the visible centre, scale, and onto a canvas of the track's background at x / y. -> lines (output label `lab`)"""
+    curves = c.get("curves") or {}
+    frame = _frame_var(F, pre)
+    P = picture_rect(c, a, W, H)
+    animated_crop = any(curves.get("crop_" + e) for e in "lrtb")
+    cr = editor.crop_at(c, 0)
+    region = P if animated_crop else [P[0] + cr["l"] * P[2], P[1] + cr["t"] * P[3], P[2] * (1 - cr["l"] - cr["r"]), P[3] * (1 - cr["t"] - cr["b"])]
+    rx, ry, rw, rh = _even_rect(region, W, H)
+    chain = head + ",format=yuva420p,%s,setsar=1,crop=%d:%d:%d:%d" % (_scale(c.get("fit", "fit"), W, H, True), rw, rh, rx, ry)
+    if animated_crop:
+        # drawbox has no time variable: the box sizes go in as commands, one per frame where they change
+        def sizes(n):
+            q = editor.crop_at(c, n - pre)
+            return {"l": int(round(rw * q["l"])), "r": int(round(rw * q["r"])), "t": int(round(rh * q["t"])), "b": int(round(rh * q["b"]))}
+        first, cmds, last = sizes(0), [], None
+        for n in range(take):
+            v = sizes(n)
+            if v != last:
+                at = max(0.0, (n - 0.5) / F)
+                cmds += ["%.6f drawbox@cl_%s w %d" % (at, lab, v["l"] + 1), "%.6f drawbox@cr_%s x %d" % (at, lab, rw - v["r"]),
+                         "%.6f drawbox@ct_%s h %d" % (at, lab, v["t"] + 1), "%.6f drawbox@cb_%s y %d" % (at, lab, rh - v["b"])]
+                last = v
+        box = ":c=black@0:t=fill:replace=1"
+        chain += (",sendcmd=c='%s'" % ";".join(cmds)
+                  + ",drawbox@cl_%s=x=-1:y=-1:w=%d:h=%d%s" % (lab, first["l"] + 1, rh + 2, box)
+                  + ",drawbox@cr_%s=x=%d:y=-1:w=%d:h=%d%s" % (lab, rw - first["r"], rw + 2, rh + 2, box)
+                  + ",drawbox@ct_%s=x=-1:y=-1:w=%d:h=%d%s" % (lab, rw + 2, first["t"] + 1, box)
+                  + ",drawbox@cb_%s=x=-1:y=%d:w=%d:h=%d%s" % (lab, rh - first["b"], rw + 2, rh + 2, box))
+    d = look(c) if args is not None else None
+    if d:                                         # corners, border, shadow: before opacity and effects, which act on all of it
+        lines = [chain + ",settb=%s[%s_lk]" % (tb, lab)]
+        src = _look(lines, args, c, d, "%s_lk" % lab, lab, rw, rh, take, F, fx, tb)
+        op = _opacity(c, lab, pre, take, F)
+        lines.append("[%s]%s,settb=%s[%s_t0]" % (src, op[1:] if op else "null", tb, lab))
+    else:
+        chain += _opacity(c, lab, pre, take, F)
+        lines = [chain + ",settb=%s[%s_t0]" % (tb, lab)]
+    fg = "%s_t0" % lab
+    if ein or eout:                               # effects against a transparent copy of the tile itself
+        fg = _effects(lines, fg, ein, eout, take, W, H, F, fx, fmt, tb, None)
+    rot, rot_x = _param(c, "rot", frame)
+    turned = bool(rot_x) or rot != 0.0
+    post = ""
+    if turned:
+        ang = "(%s)*PI/180" % (rot_x or _num(rot))
+        post += ",rotate=a='%s':ow='ceil(hypot(iw,ih)/2)*2':oh=ow:fillcolor=none" % ang
+    sc, sc_x = _param(c, "scale", frame)
+    s_e = sc_x or _num(sc)
+    if sc_x or sc != 1.0:
+        post += ",scale=w='max(2,trunc(iw*(%s)/2)*2)':h='max(2,trunc(ih*(%s)/2)*2)':eval=frame" % (s_e, s_e)
+    x, x_x = _param(c, "x", frame)
+    y, y_x = _param(c, "y", frame)
+    rcx, rcy = rx + rw / 2.0, ry + rh / 2.0
+    px = "W/2+(%s)+(%s)*(%s-W/2)-w/2" % (x_x or _num(x), s_e, _num(rcx))
+    py = "H/2+(%s)+(%s)*(%s-H/2)-h/2" % (y_x or _num(y), s_e, _num(rcy))
+    if turned and animated_crop:
+        # the crop moves the visible centre away from the region centre the rotation turned about: put it back
+        dx = "(%s*(%s-%s)/2)" % (_num(rw), _crop_expr(c, frame, "l"), _crop_expr(c, frame, "r"))
+        dy = "(%s*(%s-%s)/2)" % (_num(rh), _crop_expr(c, frame, "t"), _crop_expr(c, frame, "b"))
+        a = "((%s)*PI/180)" % (rot_x or _num(rot))
+        px += "+(%s)*(%s-(%s*cos(%s)-%s*sin(%s)))" % (s_e, dx, dx, a, dy, a)
+        py += "+(%s)*(%s-(%s*sin(%s)+%s*cos(%s)))" % (s_e, dy, dx, a, dy, a)
+    col = "black@0" if bg is None else bg
+    lines += ["[%s]settb=%s%s[%s_f2]" % (fg, tb, post, lab),
+              "color=c=%s:s=%dx%d:r=%s:d=%.6f,format=%s,trim=end_frame=%d,setsar=1,settb=%s[%s_bg]" % (col, W, H, fx, (take + 1) / F, fmt, take, tb, lab),
+              "[%s_bg][%s_f2]overlay=x='%s':y='%s':eval=frame:eof_action=repeat:format=auto,trim=end_frame=%d,format=%s,setsar=1,settb=%s[%s]"
+              % (lab, lab, px, py, take, fmt, tb, lab)]
+    return lines
 
 
 def _effects(lines, lab, ein, eout, n, W, H, F, fx, fmt, tb, bg):
@@ -208,7 +466,7 @@ def build(project, assets, total=None, rng=None):
             pos = c["start"] + n
         if pos < T:
             segs.append({"kind": "gap", "n": T - pos})
-        cur, curlen, k_out = None, 0, 0
+        cur, curlen, k_out, prev = None, 0, 0, None
         for si, sg in enumerate(segs):
             lab = "t%ds%d" % (ti, si)
             if sg["kind"] == "gap":
@@ -233,32 +491,57 @@ def build(project, assets, total=None, rng=None):
                     args += ["-ss", "%.6f" % ((c["src_in"] - pre_take) / F), "-t", "%.6f" % ((take + 2) / F), "-i", a["path"]]
                 tpad = (",tpad=start=%d:stop=%d:start_mode=clone:stop_mode=clone" % (pad_pre, pad_post)) if pad_pre or pad_post else ""
                 head = "[%d:v]setpts=PTS-STARTPTS,fps=%s,trim=end_frame=%d,setpts=PTS-STARTPTS%s" % (k, fx, take, tpad)
-                if needs_compose(c):
-                    bg = None if alpha else s.get("bg", "#000000").replace("#", "0x")
+                bg = None if alpha else s.get("bg", "#000000").replace("#", "0x")
+                tile = tiled(c)
+                # on the base track a dip to black / white stays a dip over the whole picture
+                dip = lambda e: e if e and bg is not None and e["type"] in DIPS else None
+                left_in, left_out = dip(sg["ein"]), dip(sg["eout"])
+                if tile:                                 # its effects run inside the tile
+                    lines += _tile(c, a, head, lab, pre, n + pre + post, W, H, F, fx, fmt, tb, bg,
+                                   None if left_in else sg["ein"], None if left_out else sg["eout"], args)
+                elif needs_compose(c):
                     lines += _compose(c, head, lab, pre, n + pre + post, W, H, F, fx, fmt, tb, bg)
                 else:
                     lines.append("%s,format=%s,%s,setsar=1,format=%s,settb=%s[%s]" % (head, fmt, _scale(c.get("fit", "fit"), W, H, alpha), fmt, tb, lab))
                 seglen = n + pre + post
                 if sg["ein"] or sg["eout"]:
-                    lab = _effects(lines, lab, sg["ein"], sg["eout"], seglen, W, H, F, fx, fmt, tb, None if alpha else s.get("bg", "#000000").replace("#", "0x"))
+                    if not tile:
+                        lab = _effects(lines, lab, sg["ein"], sg["eout"], seglen, W, H, F, fx, fmt, tb, bg)
+                    elif left_in or left_out:
+                        lab = _effects(lines, lab, left_in, left_out, seglen, W, H, F, fx, fmt, tb, bg)
                     if sg["cut"] < n:
                         seglen = sg["cut"] + pre + post
                         lines.append("[%s]trim=end_frame=%d,settb=%s[%s_c]" % (lab, seglen, tb, lab))
                         lab += "_c"
+            here = sg["c"] if sg["kind"] == "clip" else None
             if cur is None:
-                cur, curlen = lab, seglen
+                cur, curlen, prev = lab, seglen, here
                 continue
             nxt = "t%dj%d" % (ti, k_out)
             k_out += 1
             x = xin.get(sg["c"]["id"]) if sg["kind"] == "clip" else None
             if x:
                 d = x["dur"]
-                lines.append("[%s][%s]xfade=transition=%s:duration=%.6f:offset=%.6f,settb=%s[%s]" % (cur, lab, x["type"], d / F, (curlen - d) / F, tb, nxt))
+                off = (curlen - d) / F
+                xf = "xfade=transition=%s:duration=%.6f:offset=%.6f,settb=%s" % (x["type"], d / F, off, tb)
+                r = tile_rect(here, assets[here["id"]], W, H) if prev and same_tile(prev, here, assets[prev["id"]], assets[here["id"]]) else None
+                if r:
+                    # both clips are the same tile: the transition is also run on that part of the picture alone and laid
+                    # over the whole-picture one while it lasts, so a wipe or slide crosses the tile, not the frame
+                    crop = "crop=%d:%d:%d:%d" % (r[2], r[3], r[0], r[1])
+                    lines += ["[%s]split[%s_a][%s_cb]" % (cur, nxt, nxt), "[%s]split[%s_la][%s_lb]" % (lab, nxt, nxt),
+                              "[%s_a][%s_la]%s[%s_full]" % (nxt, nxt, xf, nxt),
+                              "[%s_cb]%s[%s_c1]" % (nxt, crop, nxt), "[%s_lb]%s[%s_c2]" % (nxt, crop, nxt),
+                              "[%s_c1][%s_c2]%s[%s_tile]" % (nxt, nxt, xf, nxt),
+                              "[%s_full][%s_tile]overlay=x=%d:y=%d:enable='between(t,%.6f,%.6f)':format=auto,settb=%s[%s]"
+                              % (nxt, nxt, r[0], r[1], off - 0.5 / F, off + (d - 0.5) / F, tb, nxt)]
+                else:
+                    lines.append("[%s][%s]%s[%s]" % (cur, lab, xf, nxt))
                 curlen += seglen - d
             else:
                 lines.append("[%s][%s]concat=n=2:v=1:a=0,settb=%s[%s]" % (cur, lab, tb, nxt))     # concat outputs 1/1000000; xfade needs equal timebases
                 curlen += seglen
-            cur = nxt
+            cur, prev = nxt, here
         out = "trk%d" % ti
         lines.append("[%s]null[%s]" % (cur, out))
         layers.append(out)
@@ -464,6 +747,15 @@ def _decode(path):
     return joiner._audio(path)
 
 
+def title_inner(path):
+    """painted part of a title picture as fractions [x, y, w, h] (alpha > 24, as EdStage.titleInner), or None"""
+    from PIL import Image
+    with Image.open(path) as im:
+        a = im.convert("RGBA").getchannel("A").point(lambda v: 255 if v > 24 else 0)
+        box, w, h = a.getbbox(), im.width, im.height
+    return [box[0] / w, box[1] / h, (box[2] - box[0]) / w, (box[3] - box[1]) / h] if box else None
+
+
 def _assets(p):
     """Resolve every clip of the project (titles are painted into the cache)."""
     s = p["settings"]
@@ -473,12 +765,21 @@ def _assets(p):
         a = editor.resolve(c["asset"])
         if a["kind"] == "title":
             a = {"path": editor_titles.cache_file(c.get("title"), s["w"], s["h"], CACHE), "kind": "image", "dur": None, "audio": False}
+            if tiled(c):
+                a["inner"] = title_inner(a["path"])
         assets[c["id"]] = a
     return assets
 
 
 # ---------------------------------------------------------------- timeline range -> LTX audio-to-video
 A2V_FPS = (24, 25, 48, 50)
+
+
+def _used_assets(p):
+    """[[library, id], ...] of everything on the timeline - the export keeps it even when the project changes later."""
+    kinds = {"video": "video", "video_audio": "video", "image": "image", "audio": "audio"}
+    found = {(kinds[c["asset"]["type"]], c["asset"]["id"]) for c in p["clips"] if c["asset"]["type"] in kinds}
+    return [list(x) for x in sorted(found)]
 
 
 def a2v_source(project, rng, fps, frames):
@@ -513,7 +814,12 @@ def a2v_source(project, rng, fps, frames):
         w.setframerate(SR)
         w.writeframes((np.clip(part, -1.0, 1.0).T * 32767).astype("<i2").tobytes())
     audio = drafts.save_audio_upload("timeline.wav", "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode())
-    return {"audio": audio, "image": _still(p, assets, a)}
+    still = _still(p, assets, a)
+    import lineage
+    for made in (audio, still):
+        if made and p.get("id"):
+            lineage.record_origin(made["file"], {"project": p["id"], "sec": round(a / F, 3)})
+    return {"audio": audio, "image": still}
 
 
 def _still(p, assets, f):
@@ -641,7 +947,7 @@ def run(j):
              editor={"project_id": p["id"], "rev": p["rev"]}), "final_prompt": "", "wall_s": round(time.time() - j["t0"], 1), "inputs": {},
              "enh_seed": None, "vram_peak": 0, "ram_peak": 0, "rss_peak": 0, "util_avg": 0,
              "w": s["w"], "h": s["h"], "sec": round(n_out / F, 2), "frames": n_out, "fps": round(F) if float(F).is_integer() else F,
-             "mode": "edit", "seed": 0, "audio": True, "upscale": False, "ffprobe": ff, "editor": {"project_id": p["id"], "rev": p["rev"]}}
+             "mode": "edit", "seed": 0, "audio": True, "upscale": False, "ffprobe": ff, "editor": {"project_id": p["id"], "rev": p["rev"], "assets": _used_assets(p)}}
     with LK:
         create.LIB["items"].append(entry)
         create._lib_save()

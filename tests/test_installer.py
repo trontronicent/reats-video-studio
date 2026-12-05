@@ -74,10 +74,11 @@ class TestModelsAndYaml(unittest.TestCase):
             with open(os.path.join(r1, "test_model.safetensors.part"), "wb") as f:
                 f.write(b"0" * 50)
             # Real files in both roots -> r1 wins by priority, 1 duplicate reported
+            empty = b"\x02\x00\x00\x00\x00\x00\x00\x00{}"          # the smallest valid safetensors file
             with open(os.path.join(r1, "test_model.safetensors"), "wb") as f:
-                f.write(b"1" * 50)
+                f.write(empty)
             with open(os.path.join(r2, "test_model.safetensors"), "wb") as f:
-                f.write(b"2" * 50)
+                f.write(empty)
 
             res = M.scan_models([r1, r2], "", "", manifest)
             self.assertEqual(res["found_count"], 1)
@@ -407,10 +408,10 @@ class TestRequirementsAudit(unittest.TestCase):
 
     def test_health_check_names_missing_comfy_requirements(self):
         with tempfile.TemporaryDirectory() as td:
-            comfy = self._comfy(td + "/c", "pip>=1\nrvs-not-there\npip==0.0.1\n\n#non essential dependencies:\nrvs-optional~=2.0\n")
+            comfy = self._comfy(td + "/c", "aiohttp>=1\nrvs-not-there\naiohttp==0.0.1\n\n#non essential dependencies:\nrvs-optional~=2.0\n")
             res = P.check_comfy_requirements(sys.executable, comfy)
             self.assertEqual(res["missing"][0], "rvs-not-there")
-            self.assertTrue(res["missing"][1].startswith("pip "), res)
+            self.assertTrue(res["missing"][1].startswith("aiohttp "), res)
             self.assertEqual(res["missing_optional"], ["rvs-optional"])
 
     def test_manifest_facts(self):

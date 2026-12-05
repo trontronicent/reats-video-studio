@@ -54,10 +54,10 @@ const MusicImport = (() => {
   function render() {
     const all = (counts.musicstudio || 0) + (counts.comfy || 0);
     $("mu_src").innerHTML = [["all", t("ml.all"), all], ["musicstudio", srcName("musicstudio"), counts.musicstudio || 0], ["comfy", srcName("comfy"), counts.comfy || 0]]
-      .map(([k, l, n]) => `<button type="button" class="chip ${source === k ? "on" : ""}" data-s="${k}">${esc(l)} <small>${n}</small></button>`).join("");
+      .map(([k, l, n]) => `<button type="button" class="chip ${source === k ? "on" : ""}" data-s="${k}" title="${esc(t("meta.mu_src_tip"))}">${esc(l)} <small>${n}</small></button>`).join("");
     const bad = Object.keys(errors).map(k => `<div class="note">${esc(t("mu.unreadable", { source: srcName(k), error: errors[k] }))}</div>`).join("");
     const rows = items.map(it => `<div class="mu-row" tabindex="0" data-k="${it.key}">
-        <input type="checkbox" ${picked.has(it.key) ? "checked" : ""} aria-label="${esc(it.name)}">
+        <input type="checkbox" ${picked.has(it.key) ? "checked" : ""} aria-label="${esc(it.name)}" title="${esc(t("meta.mu_pick_tip"))}">
         <button type="button" class="icon sm mu-play" title="${esc(t(playing === it.key ? "aud.pause" : "mu.listen"))}">${playing === it.key ? "⏸" : "▶"}</button>
         <div class="mu-text"><b>${it.starred ? "★ " : ""}${esc(it.name)}</b><small title="${esc(it.caption)}">${esc(it.caption || srcName(it.source))}</small></div>
         <div class="mu-meta">${it.imported ? `<span class="tag ok">${esc(t("mu.imported"))}</span>` : ""}<span class="tag">${esc(it.source === "comfy" ? "ComfyUI" : srcName(it.source))}</span>

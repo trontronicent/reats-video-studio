@@ -27,6 +27,7 @@ const AudioLib = (() => {
         lib = j.items || []; libRev = j.rev;
         if (typeof MediaLib !== "undefined") MediaLib.render();
         App.libsChanged();
+        if (typeof Lineage !== "undefined") Lineage.invalidate();
       } catch (e) { } finally { loading = null; }
     })();
     return loading;
@@ -148,17 +149,17 @@ const AudioLib = (() => {
       <div class="imddetails">
         <div style="display:flex;flex-direction:column;gap:8px">
           <label class="f">${esc(t("img.name_lbl"))}</label>
-          <input type="text" id="amd_name" value="${esc(it.name || "")}">
+          <input type="text" id="amd_name" title="${esc(t("meta.name_tip"))}" value="${esc(it.name || "")}">
           <div class="r2">
-            <div><label class="f">${esc(t("img.category_lbl"))}</label><select id="amd_cat">${catOpts}</select></div>
-            <div><label class="f">${esc(t("img.tags_lbl"))}</label><input type="text" id="amd_tags" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
+            <div><label class="f">${esc(t("img.category_lbl"))}</label><select id="amd_cat" title="${esc(t("meta.cat_tip"))}">${catOpts}</select></div>
+            <div><label class="f">${esc(t("img.tags_lbl"))}</label><input type="text" id="amd_tags" title="${esc(t("meta.tags_tip"))}" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button class="btn sm pri" id="amd_save">${esc(t("img.save_meta"))}</button>
-            <button class="btn sm rk${it.rating === 1 ? " on" : ""}" id="amd_fav">★ ${esc(t("detail.keep"))}</button>
-            <button class="btn sm" id="amd_bpm">${esc(t("aud.analyze"))}</button>
-            <a class="btn sm" href="${fileUrl(it)}" download="${esc((it.name || "audio") + it.file.slice(it.file.lastIndexOf(".")))}">${esc(t("detail.download"))}</a>
-            <button class="btn sm ghost danger" id="amd_del" style="color:var(--err)">${esc(t("detail.remove"))}</button>
+            <button class="btn sm pri" id="amd_save" title="${esc(t("meta.save_tip"))}">${esc(t("img.save_meta"))}</button>
+            <button class="btn sm rk${it.rating === 1 ? " on" : ""}" id="amd_fav" title="${esc(t("tip.detail.keep"))}">★ ${esc(t("detail.keep"))}</button>
+            <button class="btn sm" id="amd_bpm" title="${esc(t("act.analyze_tip"))}">${esc(t("aud.analyze"))}</button>
+            <a class="btn sm" href="${fileUrl(it)}" download="${esc((it.name || "audio") + it.file.slice(it.file.lastIndexOf(".")))}" title="${esc(t("meta.download_tip"))}">${esc(t("detail.download"))}</a>
+            <button class="btn sm ghost danger" id="amd_del" title="${esc(t("tip.detail.remove"))}" style="color:var(--err)">${esc(t("detail.remove"))}</button>
           </div>
         </div>
         <dl class="props">
@@ -168,8 +169,11 @@ const AudioLib = (() => {
           <dt>${esc(t("ml.lbl_src"))}</dt><dd>${esc(srcLabel(it.source))}${vid ? ` · <a href="#" id="amd_vid">${esc(t("aud.from_video", { title: vid.title || vid.id }))}</a>` : ""}</dd>
         </dl>
       </div>
-    </div>`;
+    </div>
+    <div class="lin-card" data-lin-card="audio:${esc(it.id)}" data-lin-reveal="1"></div>`;
+    m.dataset.item = "audio:" + it.id;
     m.hidden = false;
+    Lineage.fill(body);
     const p = ensurePlayer();
     if (playingId !== id) { p.pause(); load(id); }
     p.controls = true;

@@ -16,6 +16,7 @@ import uuid
 
 import numpy as np
 
+import beat_grid
 import common as C
 from common import LK, Msg, log
 
@@ -218,7 +219,11 @@ def update_item(item_id, name=None, category=None, tags=None, rating=None, bpm=N
             it["rating"] = _rating(rating)
         if bpm is not None:
             b = float(bpm or 0)
-            it["bpm"] = round(b, 2) if 20 <= b <= 400 else None
+            nb = round(b, 2) if 20 <= b <= 400 else None
+            if nb != it.get("bpm"):
+                it["bpm"] = nb
+                if (it.get("grid") or {}).get("source") != "edited":
+                    it.pop("grid", None)              # a typed tempo replaces an analysed grid; a hand-edited one stays
         _save()
         return dict(it)
 
@@ -270,19 +275,126 @@ def analyze(item_id, force=False):
     it = get_item(item_id)
     if not it:
         raise Msg("err.not_found", "Not found")
-    if it.get("bpm") and it.get("beats") is not None and it.get("beat_offset") is not None and not force:
+    if it.get("grid") and it.get("bpm") and it.get("beats") is not None and it.get("beat_offset") is not None and not force:
         return it
     import loop_detector
-    res = loop_detector.detect_file(safe_file_path(it["file"]))
+    path = safe_file_path(it["file"])
+    res = loop_detector.detect_file(path)
+    old = it.get("grid")
+    try:
+        g = beat_grid.analyze_file(path, old)                         # locked anchors of an edited grid survive
+        if g and old and old.get("source") == "edited":
+            g["source"] = "edited"
+    except Exception as e:                                             # the loop finder's numbers still help
+        log(f"beat grid analysis failed for {item_id}: {e}")
+        g = None
     with LK:
         cur = next((i for i in STATE["items"] if i["id"] == item_id), None)
         if not cur:
             raise Msg("err.not_found", "Not found")
         cur["bpm"] = round(float(res.get("bpm") or 0), 2) or None
         cur["beats"] = int(res.get("beats") or 0)
-        cur["beat_offset"] = float(res.get("offset") or 0)             # time of the first beat: the editor's beat grid
+        cur["beat_offset"] = float(res.get("offset") or 0)             # time of the first beat (legacy constant grid)
+        if g:
+            _apply_grid(cur, g)
         _save()
         return dict(cur)
+
+
+# ---------------------------------------------------------------- beat grids (see beat_grid.py)
+def _apply_grid(it, g, short=True):
+    """store a grid on an item and keep the short bpm/offset info in step with it (audio items only: on a video item
+    `bpm` is the tempo its sound was generated with)"""
+    g = dict(g)
+    g.pop("duration", None)
+    it["grid"] = g
+    if not short:
+        return
+    b = beat_grid.mean_bpm(g)
+    if b:
+        it["bpm"] = round(b, 2)
+    it["beat_offset"] = round(beat_grid.time_of(g, 0), 4)
+
+
+def _grid_host(kind, item_id):
+    """(item dict to read/write under LK, save function, media path) for an audio item or a video's sound"""
+    if kind == "video":
+        import create
+        it = next((i for i in create.LIB["items"] if i["id"] == item_id), None)
+        if not it:
+            raise Msg("err.not_found", "Not found")
+        return it, create._lib_save, _video_path(item_id)[1]
+    it = next((i for i in STATE["items"] if i["id"] == item_id), None)
+    if not it:
+        raise Msg("err.not_found", "Not found")
+    return it, _save, safe_file_path(it["file"])
+
+
+def get_grid(kind, item_id):
+    """the item's grid, a constant grid from legacy bpm/offset, or None"""
+    with LK:
+        it, _, _ = _grid_host(kind, item_id)
+        g = it.get("grid")
+        return dict(g) if g else beat_grid.legacy(it.get("bpm"), it.get("beat_offset"))
+
+
+def set_grid(kind, item_id, g):
+    try:
+        g = beat_grid.validate(g)
+    except (ValueError, KeyError, TypeError) as e:
+        raise Msg("err.grid_invalid", "Invalid beat grid: {msg}", msg=str(e)[:120])
+    g["source"] = "edited"
+    with LK:
+        it, save, _ = _grid_host(kind, item_id)
+        _apply_grid(it, g, kind == "audio")
+        save()
+        return dict(it["grid"])
+
+
+def analyze_grid(kind, item_id, t0=None, t1=None):
+    """(re)analyse; locked anchors stay, with t0/t1 only that stretch is redone"""
+    with LK:
+        it, _, path = _grid_host(kind, item_id)
+        old = it.get("grid")
+    if t0 is not None and (t1 is None or float(t1) <= float(t0)):
+        raise Msg("err.grid_invalid", "Invalid beat grid: {msg}", msg="t1 <= t0")
+    g = beat_grid.analyze_file(path, old, None if t0 is None else float(t0), None if t1 is None else float(t1))
+    if not g:
+        raise Msg("err.grid_no_beats", "No steady beat found in this audio")
+    with LK:
+        it, save, _ = _grid_host(kind, item_id)
+        if old and t0 is None and old.get("source") == "edited":
+            g["source"] = "edited"                                       # locked edits survive, keep the mark
+        _apply_grid(it, g, kind == "audio")
+        save()
+        return dict(it["grid"])
+
+
+_onset_cache = {}
+
+
+def onset(kind, item_id, n=8000):
+    """onset envelope for the grid editor: n uint8 values over the whole file (max per bucket), cached by file state"""
+    n = max(64, min(200000, int(n or 8000)))
+    with LK:
+        _, _, path = _grid_host(kind, item_id)
+    st = os.stat(path)
+    key = (path, st.st_mtime_ns, st.st_size, n)
+    if key in _onset_cache:
+        return _onset_cache[key]
+    import loop_detector
+    with _peak_sem:
+        y = loop_detector.decode_mono(path, beat_grid.SR)
+        env = beat_grid.fine_envelope(y)
+    dur = len(y) / beat_grid.SR
+    edges = np.linspace(0, len(env), n + 1).astype(int)
+    vals = np.array([env[a:b].max() if b > a else 0.0 for a, b in zip(edges[:-1], edges[1:])])
+    top = np.percentile(vals, 99.5) or 1.0
+    out = (np.clip(vals / top, 0, 1) * 255).astype(np.uint8).tolist(), round(dur, 4)
+    if len(_onset_cache) > 16:
+        _onset_cache.clear()
+    _onset_cache[key] = out
+    return out
 
 
 def _video_path(video_id):

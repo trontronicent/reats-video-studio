@@ -320,6 +320,31 @@ class Curves(unittest.TestCase):
         self.assertNotIn("range", p)
         self.assertEqual(proj(range=[10, 30])["range"], [10, 30])
 
+    def test_tile_look_params(self):
+        p = editor.normalize(proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 24, "start": 0,
+                                          "radius": 900, "border_w": 4, "border_color": "#FF0000", "shadow": 0.5, "shadow_blur": 24, "shadow_x": -500}]))
+        c = p["clips"][0]
+        self.assertEqual((c["radius"], c["border_w"], c["border_color"], c["shadow"], c["shadow_x"]), (400, 4, "#ff0000", 0.5, -200))
+        self.assertNotIn("shadow_blur", c)                                 # the default is not stored
+        p = editor.normalize(proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 24, "start": 0,
+                                          "border_color": "red", "curves": {"radius": [{"t": 0, "v": 1}, {"t": 4, "v": 9}]}}]))
+        self.assertNotIn("border_color", p["clips"][0])
+        self.assertNotIn("curves", p["clips"][0])                          # not animatable
+        self.assertIsNone(editor.decor(p["clips"][0]))
+
+    def test_crop_and_rotation_params(self):
+        p = proj(clips=[{"id": "a", "track": "v1", "asset": {"type": "video", "id": "a"}, "src_in": 0, "src_out": 24, "start": 0,
+                         "crop_l": 20, "crop_r": 200, "crop_t": 0, "rot": 10, "curves": {"crop_b": [{"t": 0, "v": 0}, {"t": 10, "v": 50}]}}])
+        c = p["clips"][0]
+        self.assertEqual((c["crop_l"], c["crop_r"], c["rot"]), (20.0, 95.0, 10.0))
+        self.assertNotIn("crop_t", c)
+        self.assertEqual(p["settings"]["gap"], 0)
+        self.assertEqual(proj(settings={"w": 320, "h": 240, "fps": 24, "gap": 999})["settings"]["gap"], editor.GAP_MAX)
+        # the second edge of a pair gives way; same numbers in editor_model.test.cjs
+        self.assertEqual(editor.crop_at(c, 0), {"l": 0.2, "r": 0.75, "t": 0.0, "b": 0.0})
+        self.assertEqual(editor.crop_at({"crop_l": 60, "crop_r": 60}, 0), {"l": 0.6, "r": 0.35, "t": 0.0, "b": 0.0})
+        self.assertEqual(editor.crop_at(c, 5)["b"], 0.25)
+
     def test_volume_and_pan_curves_in_mix(self):
         p = proj(tracks=[{"id": "a1", "kind": "audio"}],
                  clips=[{"id": "c", "track": "a1", "asset": {"type": "audio", "id": "s"}, "src_in": 0, "src_out": 48, "start": 0,
@@ -456,6 +481,113 @@ class ComposeRender(unittest.TestCase):
         at = lambda n, x, y: "r" if f[n, y, x, 0] > 180 else "b" if f[n, y, x, 2] > 180 else "?"
         self.assertEqual((at(0, 20, 120), at(0, 175, 120), at(0, 160, 20)), ("r", "b", "b"))          # left half, vertically centred
         self.assertEqual((at(20, 20, 120), at(20, 300, 120), at(20, 240, 200)), ("b", "r", "b"))
+
+    def two(self, **top):
+        """blue base, red clip on V2 with the given fields -> frames"""
+        n, xs = top.pop("n", 24), top.pop("_x", [])
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=n), self.clip("top", "v2", n=n, **top)], transitions=xs)
+        f = self.frames(p, {"base": {"path": self.blue, "kind": "video"}, "top": {"path": self.red, "kind": "video"}})
+        return lambda i, x, y: "r" if f[i, y, x, 0] > 180 and f[i, y, x, 2] < 80 else "b" if f[i, y, x, 2] > 180 and f[i, y, x, 0] < 80 else "?"
+
+    def test_static_crop_keeps_the_picture_in_place(self):
+        at = self.two(crop_l=50)
+        self.assertEqual((at(0, 100, 120), at(0, 220, 120), at(0, 158, 20)), ("b", "r", "b"))
+        _, graph, _ = EX.build(proj(clips=[self.clip("a", crop_l=50)]), {"a": {"path": self.red, "kind": "video"}})
+        self.assertIn("crop=160:240:160:0", graph)
+
+    def test_animated_crop(self):
+        at = self.two(curves={"crop_r": [{"t": 0, "v": 0}, {"t": 20, "v": 50}]})
+        self.assertEqual((at(0, 300, 120), at(10, 300, 120), at(10, 200, 120), at(20, 200, 120), at(20, 100, 120)), ("r", "b", "r", "b", "r"))
+
+    def test_rotation_and_its_pivot(self):
+        at = self.two(scale=0.5, rot=90)                                  # 160 x 120 turned upright: 120 x 160
+        self.assertEqual((at(0, 160, 50), at(0, 90, 120), at(0, 160, 190)), ("r", "b", "r"))
+        # left half cut away, then turned about the visible centre (200, 120): 120 wide, 80 high
+        for kw in ({"crop_l": 50}, {"curves": {"crop_l": [{"t": 0, "v": 50}, {"t": 10, "v": 50}]}}):
+            at = self.two(scale=0.5, rot=90, **kw)
+            self.assertEqual((at(0, 145, 120), at(0, 255, 120), at(0, 200, 70), at(0, 200, 150), at(0, 130, 120)), ("r", "r", "b", "r", "b"), kw)
+
+    def test_effects_run_inside_the_tile(self):
+        x = [{"id": "i", "track": "v2", "a": None, "b": "top", "type": "wipeleft", "dur": 12}]
+        at = self.two(n=24, scale=0.5, x=-80, _x=x)                       # the tile covers x 0..160, y 60..180
+        self.assertEqual(sorted((at(6, 40, 120), at(6, 120, 120))), ["b", "r"])       # half way through, inside the tile
+        self.assertEqual((at(14, 40, 120), at(14, 120, 120), at(14, 240, 120), at(14, 80, 30)), ("r", "r", "b", "b"))
+
+    def test_transition_between_two_clips_of_one_tile(self):
+        green = os.path.join(self.tmp, "green.mp4")
+        subprocess.run([C.find_bin("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=lime:s=320x240:r=24:d=3", "-pix_fmt", "yuv420p", green], check=True)
+        half = {"crop_r": 50}                                             # the left half of the frame, in place
+        p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                 clips=[self.clip("base", n=48), self.clip("a", "v2", n=24, **half), self.clip("b", "v2", n=24, start=24, **half)],
+                 transitions=[{"id": "x", "track": "v2", "a": "a", "b": "b", "type": "wipeleft", "dur": 12}])
+        assets = {"base": {"path": self.blue, "kind": "video"}, "a": {"path": self.red, "kind": "video"}, "b": {"path": green, "kind": "video"}}
+        self.assertTrue(EX.same_tile(p["clips"][1], p["clips"][2], assets["a"], assets["b"]))
+        f = self.frames(p, assets).astype(int)
+        col = lambda i, x: "r" if f[i, 120, x, 0] > 180 and f[i, 120, x, 1] < 90 else "g" if f[i, 120, x, 1] > 180 and f[i, 120, x, 0] < 90 else "b" if f[i, 120, x, 2] > 180 else "?"
+        self.assertEqual(sorted((col(24, 40), col(24, 120))), ["g", "r"])         # half way: both halves of the tile
+        self.assertEqual((col(24, 240), col(10, 40), col(10, 120), col(36, 40), col(36, 120)), ("b", "r", "r", "g", "g"))
+
+    def test_dip_to_black_of_a_moved_base_clip_covers_the_picture(self):
+        p = proj(clips=[self.clip("a", n=48, scale=0.5)], transitions=[{"id": "o", "track": "v1", "a": "a", "b": None, "type": "fadeblack", "dur": 24}])
+        p["settings"]["bg"] = "#000080"
+        f = self.frames(p, {"a": {"path": self.red, "kind": "video"}}).astype(int)
+        self.assertAlmostEqual(f[0, 10, 10, 2], 128, delta=10)           # the background around the small picture
+        self.assertLess(f[36, 10, 10, 2], 30)                              # half way: everything dips to black
+        self.assertLess(f[36, 120, 160, 0], 30)
+
+    def test_corners_border_and_shadow(self):
+        old = EX.CACHE
+        EX.CACHE = self.tmp
+        try:
+            look = {"scale": 0.5, "radius": 30, "border_w": 6, "border_color": "#00ff00", "shadow": 1, "shadow_blur": 0, "shadow_x": 20, "shadow_y": 20}
+            p = proj(tracks=[{"id": "v2", "kind": "video"}, {"id": "v1", "kind": "video"}],
+                     clips=[self.clip("base", n=6), self.clip("top", "v2", n=6, **look)])
+            f = self.frames(p, {"base": {"path": self.blue, "kind": "video"}, "top": {"path": self.red, "kind": "video"}}).astype(int)
+            px = lambda x, y: tuple(f[3, y, x])                           # the tile covers x 80..240, y 60..180
+            self.assertGreater(px(82, 62)[2], 180)                        # rounded corner: the base shows
+            self.assertTrue(px(82, 120)[1] > 180 and px(82, 120)[0] < 90)   # border, inside the tile
+            self.assertTrue(px(160, 120)[0] > 180 and px(160, 120)[2] < 80)  # the picture
+            self.assertLess(max(px(230, 192)), 40)                         # shadow 20 px right and down
+            self.assertGreater(px(90, 192)[2], 180)                        # ... not on the other side
+            self.assertGreater(px(60, 120)[2], 180)
+            # the look counts as a tile even without any move, and two clips with different looks are not one tile
+            self.assertTrue(EX.tiled({"radius": 10}))
+            a = {"kind": "video", "w": 320, "h": 240}
+            self.assertFalse(EX.same_tile({"crop_r": 50}, {"crop_r": 50, "radius": 8}, a, a))
+            self.assertTrue(EX.same_tile({"crop_r": 50, "radius": 8}, {"crop_r": 50, "radius": 8}, a, a))
+        finally:
+            EX.CACHE = old
+
+    def test_look_follows_the_settled_size(self):
+        """a zoom-in starts tiny: corners and shadow are sized for where the clip settles, not for its first frame"""
+        d = editor.decor({"radius": 20, "shadow": 0.5, "shadow_blur": 10, "shadow_y": 10})
+        g = EX.look_geometry({"curves": {"scale": [{"t": 0, "v": 0.05}, {"t": 12, "v": 0.5}]}}, d, 320, 240)
+        self.assertAlmostEqual(g["r"], 40)
+        self.assertAlmostEqual(g["oy"], 20)
+        self.assertLess(g["m"], 60)
+        g = EX.look_geometry({"rot": 90, "scale": 0.5}, d, 320, 240)      # turned a quarter: the shadow still falls down
+        self.assertAlmostEqual(g["ox"], 20)
+        self.assertAlmostEqual(g["oy"], 0, places=6)
+        self.assertIsNone(EX.look({"radius": 20, "curves": {"crop_l": [{"t": 0, "v": 0}, {"t": 5, "v": 20}]}}))
+        big = {"scale": 0.05, "shadow": 1, "shadow_blur": 200, "shadow_x": 200, "shadow_y": 200}
+        self.assertLessEqual(EX.look_geometry(big, editor.decor(big), 320, 240)["m"], 324)      # margin capped by the tile size
+
+    def test_moved_title_lands_where_it_was_moved(self):
+        old = EX.CACHE
+        EX.CACHE = self.tmp
+        try:
+            def bright(x):
+                p = proj(clips=[self.clip("t", n=4, typ="title", title={"text": "HI", "size": 20}, x=x)])
+                f = self.frames(p, EX._assets(p))
+                cols = np.where((f[0].astype(int).sum(axis=2) > 600).any(axis=0))[0]
+                return cols.min(), cols.max()
+            a, b = bright(0), bright(60)
+            self.assertTrue(EX.tiled({"x": 60}))
+            self.assertAlmostEqual(b[0] - a[0], 60, delta=2)
+            self.assertAlmostEqual(b[1] - a[1], 60, delta=2)
+        finally:
+            EX.CACHE = old
 
     def test_bezier_position_rendered(self):
         """a strongly bent segment plus a very long one (the largest expression we write) land where curve_at says"""

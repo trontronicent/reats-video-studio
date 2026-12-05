@@ -206,6 +206,7 @@
   "s4.paths_hint": "e.g. existing ComfyUI\\models folders, shared model drives, or HuggingFace caches. Automatically synced to .env and ComfyUI's extra_model_paths.yaml.",
   "s4.saved_banner": "Already found: {found}/{total} models — approx. {gb} GB download saved!",
   "s4.cat_core_video": "Video Generation (LTX-2.3 & Gemma)",
+  "s4.cat_pose_control": "Pose Control (OpenPose & Pose Detection, Optional)",
   "s4.cat_video_upscale": "Video Upscaling (SeedVR2)",
   "s4.cat_image_gen": "Image Generation (FLUX.2 Klein)",
   "s4.cat_faceswap": "FaceSwap, Face Restoration (GFPGAN / CodeFormer) & Upscalers",
@@ -258,6 +259,7 @@
   "s6.overall_progress": "Overall Progress",
   "s6.steps_done": "{done} of {total} steps completed",
   "s6.activity_log": "Completion & Status Log",
+  "app.close_running": "Closing this window cancels the installation and ends the installer.",
   "s6.status_running": "Running…",
   "s6.status_done": "Done",
   "s6.status_error": "Error",
@@ -365,5 +367,15 @@
   "err.download_failed_hint": "Check the technical details and start again.",
   "err.hub_missing_title": "huggingface_hub missing",
   "err.hub_missing_msg": "“{name}” needs the huggingface_hub package in the selected Python environment.",
-  "err.hub_missing_hint": "Install the Python packages (“Repair venv” mode), then download the model again."
+  "err.hub_missing_hint": "Install the Python packages (“Repair venv” mode), then download the model again.",
+  "val.node_target_is_file": "There is a file where a custom node folder belongs: {path} - please remove or rename it.",
+  "val.model_local_only": "“{name}” has no download source - you have to provide the file yourself.",
+  "ms.model_local_only": "Skipped, no download source: {name}",
+  "verify.onnx_dual": "ONNX Runtime is installed twice (CPU {cpu} and GPU {gpu}) - repair mode cleans that up",
+  "verify.numpy_abi": "NumPy {numpy} does not work with {other} (repair mode updates it)",
+  "verify.broken_model": "Damaged model files: {files} - delete them and download again",
+  "err.launch_python_broken": "The Python environment from .env does not start.",
+  "err.torch_update_failed_title": "PyTorch cannot be updated as required",
+  "err.torch_update_failed_msg": "ComfyUI requires {spec}, which the selected PyTorch index does not provide: {index}",
+  "err.torch_update_failed_hint": "Pick a newer CUDA variant and run the repair again (details below)."
 }

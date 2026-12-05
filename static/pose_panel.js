@@ -12,6 +12,7 @@ const PosePanel = (() => {
     const box = opts.mount;
     box.classList.add("pp");
     box.innerHTML = `<label class="tg"><input type="checkbox" class="pp-on"><span class="sw"></span><span class="t"><span data-i18n="pose.control"></span><small class="pp-what"></small></span></label>
+      <div class="hint warn pp-unavail" hidden></div>
       <div class="pp-body" hidden>
         <div class="seg pp-src">
           <button type="button" data-s="editor" data-i18n="pose.src_editor"></button>
@@ -24,7 +25,7 @@ const PosePanel = (() => {
         <div class="pp-img" hidden>
           <div class="drop pp-drop" tabindex="0"><div class="pv"></div><div><b data-i18n="pose.pick_picture"></b><small data-i18n="pose.picture_hint"></small></div></div>
           <input type="file" class="pp-file" accept="image/png,image/jpeg,image/webp" hidden>
-          <div class="pp-row"><button type="button" class="btn sm ghost pp-lib" data-i18n="img.from_lib"></button><button type="button" class="btn sm pp-conv" data-i18n="pose.make_editable" hidden></button><button type="button" class="btn sm ghost pp-clr" hidden>✕</button></div>
+          <div class="pp-row"><button type="button" class="btn sm ghost pp-lib" data-i18n="img.from_lib"></button><button type="button" class="btn sm pp-conv" data-i18n="pose.make_editable" hidden></button><button type="button" class="btn sm ghost pp-clr" data-i18n-title="pose.clear_pic_tip" hidden>✕</button></div>
         </div>
         ${opts.video ? `<div class="pp-vid" hidden>
           <label class="f" data-i18n="pose.source_video"></label><select class="pp-video"></select>
@@ -42,6 +43,7 @@ const PosePanel = (() => {
         <input type="range" class="pp-strength" min="0.2" max="1.5" step="0.05">` : ""}
         <div class="pp-row pp-parts"><label class="tg slim"><input type="checkbox" class="pp-head"><span class="sw"></span><span class="t" data-i18n="pose.show_head"></span></label><label class="tg slim"><input type="checkbox" class="pp-hands"><span class="sw"></span><span class="t" data-i18n="pose.show_hands"></span></label><label class="tg slim"><input type="checkbox" class="pp-face"><span class="sw"></span><span class="t" data-i18n="pose.show_face"></span></label></div>
         <div class="hint pp-headnote"></div>
+        <div class="hint warn pp-missing" hidden></div>
         <div class="hint pp-note"></div>
       </div>`;
     const q = s => box.querySelector(s);
@@ -57,7 +59,7 @@ const PosePanel = (() => {
 
     function openEditor() {
       const { W, H, seconds, fps } = opts.target();
-      PoseEditor.open({ doc: v.doc, W, H, seconds, fps, video: opts.video, show: { hands: v.hands, face: v.face, head: v.head, legs: v.legs, anchors: !!opts.video && v.anchors }, onApply: (doc, show) => { v.doc = doc; v.hands = show.hands; v.face = show.face; v.head = show.head; v.legs = show.legs; v.source = "editor"; v.on = true; changed(); } });
+      PoseEditor.open({ doc: v.doc, W, H, seconds, fps, video: opts.video, available: opts.available, show: { hands: v.hands, face: v.face, head: v.head, legs: v.legs, anchors: !!opts.video && v.anchors }, onApply: (doc, show) => { if (opts.setSize && (doc.w !== W || doc.h !== H)) opts.setSize(doc.w, doc.h); v.doc = doc; v.hands = show.hands; v.face = show.face; v.head = show.head; v.legs = show.legs; v.source = "editor"; v.on = true; changed(); } });
     }
     function thumb() {
       const c = q(".pp-thumb"), g = c.getContext("2d"), { W, H } = opts.target();
@@ -79,16 +81,50 @@ const PosePanel = (() => {
       sel.value = v.video;
     }
     function render() {
-      q(".pp-on").checked = v.on; q(".pp-body").hidden = !v.on;
+      const av = opts.available ? opts.available() : null;
+      const hasLora = !av || !!av.lora, hasTrack = !av || !!av.track_lora, hasDet = !av || !!av.detector;
+      const anyVideo = !opts.video || hasLora || hasTrack;
+      const onEl = q(".pp-on"), unavail = q(".pp-unavail");
+      onEl.disabled = !anyVideo;
+      if (!anyVideo) {
+        v.on = false;
+        onEl.checked = false;
+        q(".pp-body").hidden = true;
+        unavail.hidden = false;
+        unavail.textContent = t("pose.unavail_video", { m: av.lora_file });
+        return;
+      }
+      unavail.hidden = true;
+      onEl.checked = v.on; q(".pp-body").hidden = !v.on;
       if (!v.on) return;
-      box.querySelectorAll(".pp-src button").forEach(b => b.classList.toggle("on", b.dataset.s === v.source));
+      if (opts.video && av) {
+        if (v.source === "image" && !hasLora) v.source = "editor";
+        if (v.source === "video" && !(hasLora && hasDet)) v.source = "editor";
+        if (v.source === "editor") {
+          if (v.tracks && !hasTrack) v.tracks = false;
+          if (!v.tracks && !hasLora) { v.tracks = true; v.anchors = false; }
+        }
+      }
+      box.querySelectorAll(".pp-src button").forEach(b => {
+        const s = b.dataset.s;
+        const ok = !opts.video || !av || s === "editor" || (s === "image" ? hasLora : (hasLora && hasDet));
+        b.disabled = !ok;
+        b.title = ok ? "" : t("pose.need_model", { m: s === "video" && !hasDet ? av.detector_file : av.lora_file });
+        b.classList.toggle("on", b.dataset.s === v.source);
+      });
       q(".pp-ed").hidden = v.source !== "editor"; q(".pp-img").hidden = v.source !== "image";
       if (opts.video) {
         q(".pp-vid").hidden = v.source !== "video";
         q(".pp-guide").hidden = v.source !== "editor"; q(".pp-keys").hidden = !v.anchors; q(".pp-legs").checked = v.legs;
         q(".pp-tracks").hidden = !v.tracks;
         const guide = v.tracks ? "tracks" : v.anchors ? "keys" : "full";
-        box.querySelectorAll(".pp-mode button").forEach(b => b.classList.toggle("on", b.dataset.g === guide));
+        box.querySelectorAll(".pp-mode button").forEach(b => {
+          const g = b.dataset.g;
+          const ok = !av || (g === "tracks" ? hasTrack : hasLora);
+          b.disabled = !ok;
+          b.title = ok ? "" : t("pose.need_model", { m: g === "tracks" ? av.track_file : av.lora_file });
+          b.classList.toggle("on", b.dataset.g === guide);
+        });
         videos(); q(".pp-start").value = v.video_start; q(".pp-strength").value = v.strength; q(".pp-sv").textContent = fmt(v.strength, 2);
       }
       const tracked = !!opts.video && v.source === "editor" && v.tracks;     // wrists only: no skeleton parts to pick
@@ -109,14 +145,21 @@ const PosePanel = (() => {
       }
       if (v.source === "image") {
         q(".pp-drop .pv").style.backgroundImage = v.image ? `url(${imgUrl(v.image)})` : "";
+        if (v.image) q(".pp-drop .pv").dataset.linFile = v.image; else delete q(".pp-drop .pv").dataset.linFile;
         q(".pp-conv").hidden = !v.image; q(".pp-clr").hidden = !v.image;
       }
-      const av = opts.available ? opts.available() : null, warn = [];
-      if (opts.video && av && !(tracked ? av.track_lora : av.lora)) warn.push(t("err.pose_lora_missing", { m: tracked ? av.track_file : av.lora_file }));
-      if (opts.video && av && v.source === "video" && !av.detector) warn.push(t("err.pose_detector_missing", { m: av.detector_file }));
+      const missing = [];
+      if (opts.video && av) {
+        if (!hasLora) missing.push(t("pose.disabled_skeleton", { m: av.lora_file }));
+        if (!hasTrack) missing.push(t("pose.disabled_tracks", { m: av.track_file }));
+        if (!hasDet) missing.push(t("pose.disabled_video_motion", { m: av.detector_file }));
+      }
+      const missEl = q(".pp-missing");
+      missEl.hidden = !missing.length;
+      if (missing.length) missEl.textContent = missing.join(" ");
       const note = q(".pp-note");
-      note.className = "hint pp-note" + (warn.length ? " warn" : "");
-      note.textContent = warn.length ? warn.join(" ") : t(opts.video ? "pose.note_video" : "pose.note_image");
+      note.className = "hint pp-note";
+      note.textContent = t(opts.video ? "pose.note_video" : "pose.note_image");
     }
 
     async function pickPicture(file) {
@@ -136,8 +179,8 @@ const PosePanel = (() => {
       } catch (e) { toast(e.message, true, e.hint); }
     }
 
-    q(".pp-on").onchange = e => { v.on = e.target.checked; if (v.on) ensureDoc(); changed(); };
-    box.querySelectorAll(".pp-src button").forEach(b => b.onclick = () => { v.source = b.dataset.s; if (v.source === "editor") ensureDoc(); changed(); });
+    q(".pp-on").onchange = e => { if (e.target.disabled) return; v.on = e.target.checked; if (v.on) ensureDoc(); changed(); };
+    box.querySelectorAll(".pp-src button").forEach(b => b.onclick = () => { if (b.disabled) return; v.source = b.dataset.s; if (v.source === "editor") ensureDoc(); changed(); });
     const card = q(".pp-card"), drop = q(".pp-drop"), file = q(".pp-file");
     card.onclick = openEditor;
     drop.onclick = () => file.click();
@@ -154,6 +197,7 @@ const PosePanel = (() => {
     q(".pp-head").onchange = e => { v.head = e.target.checked; changed(); };
     if (opts.video) {
       box.querySelectorAll(".pp-mode button").forEach(b => b.onclick = () => {
+        if (b.disabled) return;
         const keys = b.dataset.g === "keys";
         if (keys && !v.anchors) v.legs = false;      // free legs are what anchors are for
         v.anchors = keys; v.tracks = b.dataset.g === "tracks"; changed();

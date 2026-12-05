@@ -30,8 +30,8 @@ const MediaLib = (() => {
     if (!box) return;
     const cs = cats();
     const pills = [
-      `<span class="chip${catFilter === "all" ? " on" : ""}" data-c="all">${esc(t("ml.all"))}</span>`,
-      ...cs.map(c => `<span class="chip${catFilter === c.id ? " on" : ""}" data-c="${esc(c.id)}" style="--cc:${c.color || "#5b9cf5"}"><i class="cdot" style="background:${c.color || "#5b9cf5"}"></i>${esc(catName(c))}</span>`),
+      `<span class="chip${catFilter === "all" ? " on" : ""}" data-c="all" title="${esc(t("tip.ml.all"))}">${esc(t("ml.all"))}</span>`,
+      ...cs.map(c => `<span class="chip${catFilter === c.id ? " on" : ""}" data-c="${esc(c.id)}" title="${esc(t("ml.cat_chip_tip", { name: catName(c) }))}" style="--cc:${c.color || "#5b9cf5"}"><i class="cdot" style="background:${c.color || "#5b9cf5"}"></i>${esc(catName(c))}</span>`),
       `<button type="button" class="chip add" id="ml_cat_add" title="${esc(t("img.cat_add_tip"))}">＋ ${esc(t("img.cat_add"))}</button>`,
     ];
     box.innerHTML = pills.join("");
@@ -66,7 +66,7 @@ const MediaLib = (() => {
     }
     if (row) row.hidden = false;
     box.innerHTML = tags.slice(0, 30).map(([tg, n]) =>
-      `<span class="chip${tagFilter === tg ? " on" : ""}" data-tag="${esc(tg)}">#${esc(tg)} <small>${n}</small></span>`
+      `<span class="chip${tagFilter === tg ? " on" : ""}" data-tag="${esc(tg)}" title="${esc(t("ml.tag_chip_tip", { tag: tg }))}">#${esc(tg)} <small>${n}</small></span>`
     ).join("");
     box.querySelectorAll(".chip[data-tag]").forEach(el => {
       el.onclick = () => {
@@ -218,7 +218,7 @@ const MediaLib = (() => {
           ${tagsHtml}
           <div class="imgacts">
             <button class="btn sm ghost ml_fav${fav ? " on" : ""}" title="${esc(t("img.fav_tip"))}">${fav ? "★" : "☆"}</button>
-            <button class="btn sm ml_start">${esc(t("img.to_start"))}</button>
+            <button class="btn sm ml_start" title="${esc(t("img.to_start_tip"))}">${esc(t("img.to_start"))}</button>
             ${cardMenuBtns}
           </div>
         </div>
@@ -242,6 +242,7 @@ const MediaLib = (() => {
       };
 
       const asset = { type: kind, id };
+      if (key === flashKey) card.classList.add("flash");
       Menu.bind(card, () => (bulkMode ? null : Actions.forAsset(asset)));
       card.querySelector(".ml_send").onclick = e => { e.stopPropagation(); Actions.sendAt(e.currentTarget, asset); };
       card.querySelector(".ml_more").onclick = e => { e.stopPropagation(); Actions.openAt(e.currentTarget, asset); };
@@ -308,22 +309,22 @@ const MediaLib = (() => {
       </div>
       <div style="display:flex;flex-direction:column;gap:8px">
         <label class="f">${esc(t("img.name_lbl"))}</label>
-        <input type="text" id="vmd_name" value="${esc(it.title || "")}">
+        <input type="text" id="vmd_name" title="${esc(t("meta.name_tip"))}" value="${esc(it.title || "")}">
         <div class="r2">
-          <div><label class="f">${esc(t("img.category_lbl"))}</label><select id="vmd_cat">${catOpts}</select></div>
-          <div><label class="f">${esc(t("img.tags_lbl"))}</label><input type="text" id="vmd_tags" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
+          <div><label class="f">${esc(t("img.category_lbl"))}</label><select id="vmd_cat" title="${esc(t("meta.cat_tip"))}">${catOpts}</select></div>
+          <div><label class="f">${esc(t("img.tags_lbl"))}</label><input type="text" id="vmd_tags" title="${esc(t("meta.tags_tip"))}" value="${esc((it.tags || []).join(", "))}" placeholder="tag1, tag2"></div>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn sm pri" id="vmd_save">${esc(t("img.save_meta"))}</button>
-          <button class="btn sm rk${it.rating === 1 ? " on" : ""}" id="vmd_keep">★ ${esc(t("detail.keep"))}</button>
-          <button class="btn sm rr${it.rating === -1 ? " on" : ""}" id="vmd_rej">✕ ${esc(t("detail.reject"))}</button>
-          <button class="btn sm${inCmp ? " rk on" : ""}" id="vmd_cmp">${inCmp ? "✓ " + esc(t("cmp.added")) : "＋ " + esc(t("cmp.add"))}</button>
+          <button class="btn sm pri" id="vmd_save" title="${esc(t("meta.save_tip"))}">${esc(t("img.save_meta"))}</button>
+          <button class="btn sm rk${it.rating === 1 ? " on" : ""}" id="vmd_keep" title="${esc(t("tip.detail.keep"))}">★ ${esc(t("detail.keep"))}</button>
+          <button class="btn sm rr${it.rating === -1 ? " on" : ""}" id="vmd_rej" title="${esc(t("tip.detail.reject"))}">✕ ${esc(t("detail.reject"))}</button>
+          <button class="btn sm${inCmp ? " rk on" : ""}" id="vmd_cmp" title="${esc(t("tip.cmp.add"))}">${inCmp ? "✓ " + esc(t("cmp.added")) : "＋ " + esc(t("cmp.add"))}</button>
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <button class="btn sm" id="vmd_open">${esc(t("ml.open_studio"))}</button>
-          <a class="btn sm" href="${url}" download>${esc(t("detail.download"))}</a>
+          <button class="btn sm" id="vmd_open" title="${esc(t("meta.open_studio_tip"))}">${esc(t("ml.open_studio"))}</button>
+          <a class="btn sm" href="${url}" download title="${esc(t("tip.detail.download"))}">${esc(t("detail.download"))}</a>
           <button class="btn sm" id="vmd_aud" ${noTrack ? "disabled" : ""} title="${esc(t(noTrack ? "aud.no_track" : "aud.to_lib_tip"))}">${esc(t("aud.to_lib"))}</button>
-          <button class="btn sm ghost danger" id="vmd_del" style="color:var(--err)">${esc(t("detail.remove"))}</button>
+          <button class="btn sm ghost danger" id="vmd_del" title="${esc(t("tip.detail.remove"))}" style="color:var(--err)">${esc(t("detail.remove"))}</button>
         </div>
         <dl class="props" style="margin-top:4px">
           <dt>${esc(t("detail.resolution"))}</dt><dd>${it.w}×${it.h} · ${it.fps} fps · ${fmt(it.sec, 2)} s</dd>
@@ -331,8 +332,13 @@ const MediaLib = (() => {
           ${p.prompt ? `<dt>${esc(t("detail.prompt"))}</dt><dd>${esc(p.prompt)}</dd>` : ""}
         </dl>
       </div>
-    </div>`;
+    </div>
+    <div class="lin-strip" data-lin-strip="video:${esc(it.id)}" data-lin-pose="${it.inputs && it.inputs.pose && it.inputs.pose.kept ? "/libimg/" + esc(it.inputs.pose.kept) : ""}"></div>
+    <div class="lin-card" data-lin-card="video:${esc(it.id)}"></div>`;
+    m.dataset.item = "video:" + it.id;
     m.hidden = false;
+    Lineage.fill(body);
+    Menu.bind(body.querySelector("video"), () => Actions.video(it.id));
 
     $("vmd_save").onclick = async () => {
       try {
@@ -361,6 +367,20 @@ const MediaLib = (() => {
       await App.removeMany([it.id]);
       m.hidden = true;
     };
+  }
+
+  let flashKey = "";
+  /** show one item in the library: all filters off, scrolled into view, lit up for a moment */
+  function reveal(kind, id) {
+    typeFilter = "all"; catFilter = "all"; srcFilter = "all"; tagFilter = ""; query = ""; bulkMode = false; bulkKeys.clear();
+    $("ml_q").value = "";
+    $("ml_type_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.t === "all"));
+    $("ml_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.s === "all"));
+    const key = flashKey = `${KEY[kind]}:${id}`;
+    render();
+    const show = () => { const el = $("ml_gallery").querySelector(`.imgcard[data-key="${key}"]`); if (el) el.scrollIntoView({ block: "center" }); };
+    show(); setTimeout(show, 350);
+    setTimeout(() => { if (flashKey === key) { flashKey = ""; renderGallery(); } }, 2600);
   }
 
   function render() {
@@ -480,5 +500,6 @@ const MediaLib = (() => {
     activate: () => { if (typeof Images !== "undefined") Images.reloadLib(); if (typeof AudioLib !== "undefined") AudioLib.reloadLib(); render(); },
     render,
     openVideoDetail,
+    reveal,
   };
 })();

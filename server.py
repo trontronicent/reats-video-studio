@@ -18,6 +18,7 @@ import editor_titles
 import video_import
 import image_gen
 import img_library
+import lineage
 import loop_detector
 import music_import
 import pose
@@ -295,6 +296,15 @@ class H(BaseHTTPRequestHandler):
                     self.send(200, {"n": len(arr) // 2, "duration": dur, "peaks": arr.tolist()})
                 else:
                     self.send(200, arr.tobytes(), "application/octet-stream")
+            elif p in ("/api/grid", "/api/grid/onset"):
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                kind = "video" if (q.get("kind") or [""])[0] == "video" else "audio"
+                gid = (q.get("id") or [""])[0]
+                if p == "/api/grid":
+                    self.send(200, {"grid": audio_library.get_grid(kind, gid)})
+                else:
+                    vals, dur = audio_library.onset(kind, gid, int((q.get("n") or [8000])[0]))
+                    self.send(200, {"n": len(vals), "duration": dur, "onset": vals})
             elif p == "/api/images/library":
                 self.send(200, img_library.list_all())
             elif p == "/api/faceswap/status":
@@ -307,6 +317,8 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/create/source":
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 self.send(200, create.source_info((q.get("id") or [""])[0]))
+            elif p == "/api/lineage":
+                self.send(200, lineage.graph())
             elif p == "/api/library":
                 self.send(200, create.library())
             elif p == "/api/library/probe":
@@ -432,6 +444,12 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, {"item": audio_library.extract_from_video(b["video_id"])})
             elif p == "/api/audio_lib/analyze":
                 self.send(200, {"item": audio_library.analyze(b["id"], force=bool(b.get("force")))})
+            elif p == "/api/grid/save":
+                kind = "video" if b.get("kind") == "video" else "audio"
+                self.send(200, {"grid": audio_library.set_grid(kind, b["id"], b.get("grid"))})
+            elif p == "/api/grid/analyze":
+                kind = "video" if b.get("kind") == "video" else "audio"
+                self.send(200, {"grid": audio_library.analyze_grid(kind, b["id"], b.get("t0"), b.get("t1"))})
             elif p == "/api/audio_lib/import_drafts":
                 self.send(200, audio_library.import_drafts())
             elif p == "/api/audio_lib/save_loop":

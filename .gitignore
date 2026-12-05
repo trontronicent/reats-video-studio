@@ -20,3 +20,4 @@ start_video_studio.bat
 venv/
 ComfyUI/
 poses.json
+installer-testing.md
