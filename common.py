@@ -30,7 +30,8 @@ LK = threading.RLock()
 LOG = collections.deque(maxlen=500)
 ERRORS = collections.deque(maxlen=40)
 SAMPLES = collections.deque(maxlen=1500)   # dict per sample, see sampler()
-MON = {"vram_total": 24.0, "ram_total": 64.0, "gpu_ok": True, "gpu_error": ""}
+# vram_total is a display placeholder until nvidia-smi answers (the UI divides by it); gpu_ok tells whether it is real
+MON = {"vram_total": 24.0, "ram_total": psutil.virtual_memory().total / 2 ** 30, "gpu_ok": True, "gpu_error": ""}
 SRV = {"proc": None, "port": CFG.get_int("COMFYUI_PORT", 8189), "args": CFG.get_str("COMFYUI_EXTRA_ARGS", ""), "startup_s": None, "since": None, "run_tag": "idle", "log_file": ""}
 BUSY = {"owner": None}
 WATCH = {"cur": None, "guard": 0.0}        # job dict receiving peak updates + RAM guard threshold (GiB)
@@ -77,11 +78,13 @@ def find_bin(name):
                 return p
         except Exception:
             pass
-    for pat in (
-        rf"C:\Users\Reto\AppData\Local\Microsoft\WinGet\Links\{name}.exe",
-        rf"C:\Users\Reto\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg*\**\bin\{name}.exe",
-        rf"C:\ffmpeg\bin\{name}.exe",
-    ):
+    pats = [os.path.join(os.environ.get("SystemDrive", "C:") + os.sep, "ffmpeg", "bin", name + ".exe")]
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    if local_app:                            # winget installs ffmpeg per user, outside PATH until the next login
+        winget = os.path.join(glob.escape(local_app), "Microsoft", "WinGet")
+        pats[:0] = [os.path.join(winget, "Links", name + ".exe"),
+                    os.path.join(winget, "Packages", "Gyan.FFmpeg*", "**", "bin", name + ".exe")]
+    for pat in pats:
         for p in glob.glob(pat, recursive=True):
             if os.path.isfile(p):
                 return p
@@ -248,7 +251,7 @@ def _parse_comfy_http_error(body_bytes, code):
             for e in (errs or [])[:2]:
                 em = e.get("message", "")
                 ed = e.get("details", "")
-                parts.append("%s: %s%s" % (ctype, em, (" — " + ed) if ed else ""))
+                parts.append("%s: %s%s" % (ctype, em, (": " + ed) if ed else ""))
     summary = "; ".join(parts) if parts else (raw[:400] or ("HTTP %d" % code))
     return summary, raw[:1000]
 

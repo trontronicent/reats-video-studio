@@ -36,7 +36,7 @@ const EdInspector = (() => {
       <input type="number" id="ed_s_gap" title="${esc(t("ed.gap_tip"))}" min="0" max="200" step="1" value="${s.gap || 0}">
       <dl class="props"><dt>${esc(t("ed.duration"))}</dt><dd>${sec(M.projectEnd(p))} s · ${M.projectEnd(p)} ${esc(t("c.frames_word"))}</dd>
         <dt>${esc(t("ed.clips"))}</dt><dd>${p.clips.length}</dd>
-        <dt>${esc(t("ed.range"))}</dt><dd>${r ? `${sec(r[0])} – ${sec(r[1])} s` : "–"}</dd>
+        <dt>${esc(t("ed.range"))}</dt><dd>${r ? `${sec(r[0])} - ${sec(r[1])} s` : "-"}</dd>
         <dt>${esc(t("ed.markers"))}</dt><dd>${(p.markers || []).length}</dd></dl>
       ${r ? `<div class="ed-ibtns"><button class="btn sm" id="ed_s_rplay">▶ ${esc(t("ed.preview_range"))}</button><button class="btn sm ghost" id="ed_s_rclr">${esc(t("ed.range_clear"))}</button></div>` : ""}
       <p class="hint">${esc(t("ed.hint_menu"))}</p>`;
@@ -189,7 +189,7 @@ const EdInspector = (() => {
         <label class="tg slim ed-tg" title="${esc(t("meta.title_box_tip"))}"><input type="checkbox" id="ed_t_box" ${x.box ? "checked" : ""}><span class="sw"></span><span class="t">${esc(t("ed.title_box"))}</span></label>
         ${p.clips.filter(o => o.title).length > 1 ? `<div class="ed-ibtns"><button type="button" class="btn sm" id="ed_t_all" title="${esc(t("ed.title_all_tip"))}">${esc(t("ed.title_all"))} ▾</button></div>` : ""}` : ""}
       <dl class="props"><dt>${esc(t("ed.start"))}</dt><dd>${sec(c.start)} s</dd><dt>${esc(t("ed.length"))}</dt><dd>${sec(M.dur(c))} s · ${M.dur(c)} ${esc(t("c.frames_word"))}</dd>
-        ${!M.isStill(c) ? `<dt>${esc(t("ed.source"))}</dt><dd>${sec(c.src_in)} – ${sec(c.src_out)} s</dd>` : ""}
+        ${!M.isStill(c) ? `<dt>${esc(t("ed.source"))}</dt><dd>${sec(c.src_in)} - ${sec(c.src_out)} s</dd>` : ""}
         <dt>${esc(t("ed.track"))}</dt><dd>${esc(tr.name)}${c.link ? " · " + Icon("link") : ""}</dd>
         ${m.bpm ? `<dt>BPM</dt><dd>${fmt(m.bpm, 1)}</dd>` : ""}</dl>
       ${M.isStill(c) ? `<label class="f">${esc(t("ed.still_len"))}</label><input type="number" id="ed_c_len" title="${esc(t("meta.still_len_tip"))}" min="0.1" step="0.1" value="${fmt(M.dur(c) / F, 2)}">` : ""}

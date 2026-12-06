@@ -1,4 +1,4 @@
-/* "Import from music generators": songs of Reat's Music Studio and ComfyUI, listen first, then copy into the audio
+/* "Import from music generators": songs of the ACE-Step Music Studio and ComfyUI, listen first, then copy into the audio
    library - and, from the editor, straight onto the timeline. The sources are only read. */
 const MusicImport = (() => {
   const { $, get, post, toast, esc, fmt } = App;
@@ -61,7 +61,7 @@ const MusicImport = (() => {
         <button type="button" class="icon sm mu-play" title="${esc(t(playing === it.key ? "aud.pause" : "mu.listen"))}">${playing === it.key ? "⏸" : "▶"}</button>
         <div class="mu-text"><b>${it.starred ? "★ " : ""}${esc(it.name)}</b><small title="${esc(it.caption)}">${esc(it.caption || srcName(it.source))}</small></div>
         <div class="mu-meta">${it.imported ? `<span class="tag ok">${esc(t("mu.imported"))}</span>` : ""}<span class="tag">${esc(it.source === "comfy" ? "ComfyUI" : srcName(it.source))}</span>
-          <span>${it.duration == null ? "–" : AudioLib.durTxt(it.duration)}</span><span>${it.bpm ? Math.round(it.bpm) + " BPM" : ""}</span><span>${esc(I18N.date(it.created))}</span></div>
+          <span>${it.duration == null ? "-" : AudioLib.durTxt(it.duration)}</span><span>${it.bpm ? Math.round(it.bpm) + " BPM" : ""}</span><span>${esc(I18N.date(it.created))}</span></div>
       </div>`).join("");
     $("mu_list").innerHTML = bad + (rows || `<div class="empty">${esc(t(busy ? "mu.loading" : "lib.nothing_found"))}</div>`);
     $("mu_more").hidden = busy || items.length >= total;

@@ -152,7 +152,7 @@ const Compare = (() => {
   }
   function renderDiff(its) {
     const val = (i, k) => k === "enh_seed" ? (i.params.enhance ? i.enh_seed ?? "" : "") : i.params[k];
-    const show = v => v === true ? t("common.yes") : v === false ? t("common.no") : v === "" || v == null ? "–" : typeof v === "object" ? JSON.stringify(v) : String(v);
+    const show = v => v === true ? t("common.yes") : v === false ? t("common.no") : v === "" || v == null ? "-" : typeof v === "object" ? JSON.stringify(v) : String(v);
     const keys = [...new Set(its.flatMap(i => Object.keys(i.params)).concat("enh_seed"))].filter(k => !SKIP.has(k));
     const rows = keys.filter(k => new Set(its.map(i => show(val(i, k)))).size > 1);
     rows.sort((a, b) => (a === "seed" ? -1 : b === "seed" ? 1 : 0));

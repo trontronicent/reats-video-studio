@@ -1,6 +1,6 @@
 """Import songs from the local music generators into the audio library:
 
-* Reat's Music Studio (ACE-Step): its history database, opened strictly read-only, with titles, captions and BPM;
+* the ACE-Step Music Studio (MUSIC_STUDIO_DB in .env, else its default per-user location): its history database, opened strictly read-only, with titles, captions and BPM;
 * ComfyUI (MiniMax Music 3, YuE2, ...): the audio files below ComfyUI/output/audio.
 
 Nothing in the sources is ever written, moved or deleted: importing copies a file into the audio library
@@ -11,7 +11,7 @@ import audio_library
 import common as C
 from common import Msg, log
 
-MUSIC_DB = os.environ.get("VS_MUSIC_DB") or os.path.join(os.path.expanduser("~"), ".reatsmusicstudio", "reatsmusicstudio.db")
+MUSIC_DB = C.CFG.get_str("MUSIC_STUDIO_DB") or os.environ.get("VS_MUSIC_DB") or os.path.join(os.path.expanduser("~"), ".reatsmusicstudio", "reatsmusicstudio.db")
 COMFY_AUDIO = os.path.join(C.OUT, "audio")
 SOURCES = ("musicstudio", "comfy")
 SCAN_TTL = 20
@@ -177,7 +177,7 @@ def import_items(keys):
         if not e:
             errors.append({"name": k, "error": "not found"})
             continue
-        origin = {"generator": e["caption"] if e["source"] == "comfy" else "Reat's Music Studio", "path": e["path"]}
+        origin = {"generator": e["caption"] if e["source"] == "comfy" else "Music Studio (ACE-Step)", "path": e["path"]}
         if e["history_id"]:
             origin["history_id"] = e["history_id"]
         try:

@@ -13,8 +13,8 @@
   <div class="search"><input id="q" data-i18n-ph="lib.search_ph" autocomplete="off"><button class="search-clr" id="q_clr" hidden data-i18n-title="common.clear">✕</button></div>
   <div class="grow"></div>
   <div class="meters">
-    <div class="meter" data-i18n-title="tip.meter_vram"><span>VRAM <b id="m_vram">–</b></span><div class="bar" id="mb_vram"><i style="width:0"></i></div></div>
-    <div class="meter" data-i18n-title="tip.meter_ram"><span>RAM <b id="m_ram">–</b></span><div class="bar" id="mb_ram"><i style="width:0"></i></div></div>
+    <div class="meter" data-i18n-title="tip.meter_vram"><span>VRAM <b id="m_vram">-</b></span><div class="bar" id="mb_vram"><i style="width:0"></i></div></div>
+    <div class="meter" data-i18n-title="tip.meter_ram"><span>RAM <b id="m_ram">-</b></span><div class="bar" id="mb_ram"><i style="width:0"></i></div></div>
   </div>
   <div class="spill" id="spill"><span class="dot"></span><span id="spill_t" data-i18n="srv.offline"></span></div>
   <button class="btn sm ghost" id="srvfree" hidden data-i18n="srv.free_vram" data-i18n-title="tip.srv.free_vram"></button>
@@ -74,7 +74,7 @@
     <div class="cph">
       <span class="lbl" data-i18n="c.title"></span>
       <span class="cph-r">
-        <span class="dstat" id="c_dstat" data-i18n-title="draft.status_title">–</span>
+        <span class="dstat" id="c_dstat" data-i18n-title="draft.status_title">-</span>
         <button class="btn sm" id="c_drafts" data-i18n="draft.open"></button>
         <button class="icon" id="c_reset" data-i18n-title="c.reset">↺</button>
       </span>
@@ -237,7 +237,7 @@
         </div>
         <div class="r2">
           <div><label class="f" data-i18n="c.fps"></label><select id="c_fps"><option>24</option><option>25</option><option>48</option><option>50</option></select></div>
-          <div><label class="f" data-i18n="c.result"></label><div class="kv" id="c_info" style="padding-top:7px">–</div></div>
+          <div><label class="f" data-i18n="c.result"></label><div class="kv" id="c_info" style="padding-top:7px">-</div></div>
         </div>
         <div class="hint" id="c_warn"></div>
         <div class="advbox" id="c_advisor">
@@ -559,7 +559,7 @@
         <div><label class="f" data-i18n="c.port"></label><input type="number" id="t_port"></div>
       </div>
       <label class="f" data-i18n="t.prompt"></label><textarea id="t_prompt" rows="4"></textarea>
-      <div id="t_planBox" class="kv" style="margin-top:10px">–</div><div id="t_planErr" class="err"></div>
+      <div id="t_planBox" class="kv" style="margin-top:10px">-</div><div id="t_planErr" class="err"></div>
     </section>
     <section>
       <h3 data-i18n="t.stop_rules"></h3>

@@ -478,7 +478,7 @@ const Editor = (() => {
     const r = proj && proj.export_range;
     if (!r) return "";
     const pg = beatsOn && projGrid(), f = F();
-    const bars = pg ? `${t("ed.bar")} ${EdGrid.label(pg.g, r[0] / f)} – ${EdGrid.label(pg.g, r[1] / f)} · ` : "";
+    const bars = pg ? `${t("ed.bar")} ${EdGrid.label(pg.g, r[0] / f)} - ${EdGrid.label(pg.g, r[1] / f)} · ` : "";
     return bars + clock(r[1] - r[0]);
   }
   /** quantize: the starts of the selected clips (one per linked group) jump to the nearest grid point */
@@ -638,7 +638,7 @@ const Editor = (() => {
         .map(c => media(c.asset).bpm).find(v => v > 20);
       const [w, h] = M.ltxSize(proj.settings.w, proj.settings.h);
       App.setTab("create");
-      await Create.fromTimeline({ pid: proj.id, name: proj.name, from: a, to: b, F: F(), label: `${clock(a)} – ${clock(b)}` },
+      await Create.fromTimeline({ pid: proj.id, name: proj.name, from: a, to: b, F: F(), label: `${clock(a)} - ${clock(b)}` },
         { audio: r.audio.file, image: r.image ? r.image.file : "", bpm: tempo || 0, fps: s.fps, sec: s.sec, width: w, height: h });
     } catch (e) { toast(e.message, true); }
   }
@@ -831,7 +831,7 @@ const Editor = (() => {
     const url = "/api/editor/export/preview?id=" + j.id, box = $("edp_box");
     closePreview();
     box.innerHTML = `<div class="vstage"><video class="active edp-video" controls playsinline preload="auto" src="${url}"></video><video class="vstandby edp-video" controls playsinline preload="auto" src="${url}"></video></div>`;
-    $("edp_title").textContent = t("ed.preview_title", { name: j.name }) + (j.range ? ` · ${clock(j.range[0])} – ${clock(j.range[1])}` : "");
+    $("edp_title").textContent = t("ed.preview_title", { name: j.name }) + (j.range ? ` · ${clock(j.range[0])} - ${clock(j.range[1])}` : "");
     $("m_ed_preview").hidden = false;
     // the rendered sound loops in WebAudio and a second video takes over at the seam: no pause between passes
     const frames = j.range ? j.range[1] - j.range[0] : M.projectEnd(proj);

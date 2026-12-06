@@ -61,3 +61,10 @@ Added since the version number was introduced:
   of a moved or scaled clip now run inside its own frame, and motion presets (fly in / out, zoom, pop) add ordinary keyframes.
 - Tiles can have rounded corners, a border (inside, in any colour) and a soft drop shadow, set in the inspector. The shadow
   falls the same way on screen even when the tile is turned.
+- No more paths of the developer's machine in the app: the Image Studio finds its Python only through `STUDIO_FLUX_PYTHON`
+  (a venv folder works too), the HuggingFace cache through `HF_HOME` / `MODEL_SEARCH_PATHS`, ffmpeg through the current
+  user's winget folder. New `.env` key `FACESWAP_MODEL_DIRS` for face swap, restore and upscale models from an
+  A1111 / Forge "models" folder or the insightface models, and `MUSIC_STUDIO_DB` for the music import. The unused keys
+  `STUDIO_HOST` and `STUDIO_*_DIR` (except `STUDIO_OUTPUT_DIR`) are dropped from `.env` on the next installer run.
+- When the GPU cannot be read, the size advisor plans for a small card instead of a fixed 24 GB.
+- Texts no longer use dashes as punctuation.

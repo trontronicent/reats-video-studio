@@ -94,7 +94,7 @@ video{max-width:100%;max-height:300px;margin-top:8px;border-radius:6px;backgroun
     <div><label>ComfyUI-Port</label><input id="port" type="number"></div>
   </div>
   <label>Prompt</label><textarea id="prompt" rows="4"></textarea>
-  <div id="planBox" class="plan">–</div><div id="planErr" class="err"></div>
+  <div id="planBox" class="plan">-</div><div id="planErr" class="err"></div>
  </section>
  <section style="margin-top:16px">
   <h2>Abbruchbedingungen</h2>
@@ -166,7 +166,7 @@ async function plan(){const c=getCfg();$("planErr").textContent="";
  try{const p=await post("/api/plan",c);const a=p.axes;
   window._planAxes=a;if(S&&S.status!=="running")drawMatrix();
   $("planBox").innerHTML=`<b>${p.runs}</b> Läufe geplant · ${a.outer.length} × ${a.inner.length}<br><span class="hint">${a.outer.map(x=>x.label).join(" · ")}<br>innen: ${a.inner.map(x=>x.label).join(" · ")}</span>`;
- }catch(e){$("planBox").textContent="–";$("planErr").textContent=e.message;}}
+ }catch(e){$("planBox").textContent="-";$("planErr").textContent=e.message;}}
 document.querySelectorAll("input,select,textarea").forEach(el=>el.addEventListener("input",()=>{getCfg();schedPlan();if(el.id==="resolutions")chips();}));
 
 $("bStart").onclick=async()=>{try{sel=null;await post("/api/start",getCfg());}catch(e){alert(e.message)}};
@@ -175,7 +175,7 @@ $("bClear").onclick=()=>post("/api/clear");
 $("bCsv").onclick=()=>location="/api/export.csv";
 $("bJson").onclick=()=>location="/api/export.json";
 
-const fmt=(v,d=1)=>v==null?"–":Number(v).toFixed(d);
+const fmt=(v,d=1)=>v==null?"-":Number(v).toFixed(d);
 const LBL={ok:"OK",limit:"Limit",error:"Fehler",oom:"VRAM-OOM",timeout:"Timeout",guard:"RAM-Bremse",skipped:"übersprungen",stopped:"gestoppt"};
 function tag(s){return `<span class="tag s-${s}">${LBL[s]||s}</span>`}
 
@@ -191,8 +191,8 @@ function render(){
   ["VRAM jetzt",`${fmt(last[1])} / ${fmt(S.vram_total,0)} GiB`,`Basis ${fmt(base.vram,1)}`],
   ["RAM jetzt",`${fmt(last[2])} / ${fmt(S.ram_total,0)} GiB`,`Basis ${fmt(base.ram,1)} · frei ${fmt(last[6])}`],
   ["ComfyUI-Prozess",`${fmt(last[4])} GiB`,`Auslagerung ${fmt(last[5])} GiB`],
-  ["Fortschritt",total?`${done} / ${total}`:"–",cur?`läuft: ${cur.w}x${cur.h}, ${fmt(cur.sec)} s`:""],
-  ["Aktueller Lauf",cur?`${fmt(S.now-cur.t0,0)} s`:"–",cur?`Spitze V ${fmt(cur.vram_peak)} · R ${fmt(cur.ram_peak)}`:""]];
+  ["Fortschritt",total?`${done} / ${total}`:"-",cur?`läuft: ${cur.w}x${cur.h}, ${fmt(cur.sec)} s`:""],
+  ["Aktueller Lauf",cur?`${fmt(S.now-cur.t0,0)} s`:"-",cur?`Spitze V ${fmt(cur.vram_peak)} · R ${fmt(cur.ram_peak)}`:""]];
  $("kpis").innerHTML=k.map(x=>`<div class="kpi"><span>${x[0]}</span><b>${x[1]}</b><span>${x[2]}</span></div>`).join("");
  drawChart();drawMatrix();drawTable();
  $("log").textContent=S.log.join("\n");$("log").scrollTop=1e9;
@@ -244,11 +244,11 @@ function drawDetail(s){
  $("detail").innerHTML=`<dl class="detail"><dt>Kombination</dt><dd>${s.w}x${s.h}, ${fmt(s.sec)} s, ${s.frames} Frames ${tag(s.status)}</dd>
  <dt>Dauer</dt><dd>${fmt(s.wall_s)} s (ComfyUI intern ${fmt(s.exec_s)} s)</dd>
  <dt>VRAM-Spitze</dt><dd>${fmt(s.vram_peak,2)} GiB</dd><dt>RAM-Spitze</dt><dd>${fmt(s.ram_peak)} GiB (Prozess ${fmt(s.rss_peak)} GiB, Auslagerung ${fmt(s.swap_peak)} GiB)</dd>
- <dt>GPU-Last Ø</dt><dd>${s.util_avg??"–"} %</dd><dt>Datei</dt><dd>${s.file?s.file+" ("+fmt(s.file_mb)+" MB)":"–"}</dd>
+ <dt>GPU-Last Ø</dt><dd>${s.util_avg??"-"} %</dd><dt>Datei</dt><dd>${s.file?s.file+" ("+fmt(s.file_mb)+" MB)":"-"}</dd>
  ${s.error?`<dt>Meldung</dt><dd>${s.error}</dd>`:""}</dl>${f}`;
 }
 function drawTable(){
- const rows=S.steps.map(s=>`<tr><td>${s.idx+1}</td><td>${s.w}x${s.h}</td><td>${fmt(s.sec)} s</td><td>${s.frames}</td><td>${tag(s.status)}</td><td>${fmt(s.wall_s)}</td><td>${fmt(s.vram_peak,2)}</td><td>${fmt(s.ram_peak)}</td><td>${fmt(s.rss_peak)}</td><td>${fmt(s.swap_peak)}</td><td>${s.util_avg??"–"}</td><td>${s.error||""}</td></tr>`).join("");
+ const rows=S.steps.map(s=>`<tr><td>${s.idx+1}</td><td>${s.w}x${s.h}</td><td>${fmt(s.sec)} s</td><td>${s.frames}</td><td>${tag(s.status)}</td><td>${fmt(s.wall_s)}</td><td>${fmt(s.vram_peak,2)}</td><td>${fmt(s.ram_peak)}</td><td>${fmt(s.rss_peak)}</td><td>${fmt(s.swap_peak)}</td><td>${s.util_avg??"-"}</td><td>${s.error||""}</td></tr>`).join("");
  $("tbl").innerHTML=`<tr><th>#</th><th>Auflösung</th><th>Dauer</th><th>Frames</th><th>Status</th><th>Zeit s</th><th>VRAM GiB</th><th>RAM GiB</th><th>Prozess GiB</th><th>Auslag. GiB</th><th>GPU %</th><th>Meldung</th></tr>${rows}`;
 }
 

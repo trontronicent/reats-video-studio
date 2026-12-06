@@ -93,7 +93,7 @@ const Create = (() => {
   function dstat(kind) {
     dkind = kind;
     const el = $("c_dstat"); el.className = "dstat " + kind;
-    el.textContent = { pending: t("draft.pending"), saved: t("draft.saved"), error: t("draft.error"), stale: t("draft.stale_short") }[kind] || "–";
+    el.textContent = { pending: t("draft.pending"), saved: t("draft.saved"), error: t("draft.error"), stale: t("draft.stale_short") }[kind] || "-";
   }
   function persist() {
     try { localStorage.setItem(LS, JSON.stringify(cfg())); } catch (e) { }
@@ -318,7 +318,7 @@ const Create = (() => {
       if (px >= 0 && px <= W) { g.fillStyle = "#ffffff"; g.fillRect(px, 0, 1.5, H); }
     }
     const tcEl = $("c_aud_tc"), fps = +$("c_fps").value || 24;
-    if (tcEl) tcEl.textContent = `${tc(s)} – ${tc(e)} · ${fmt(len, 3)} s (${Math.round(len * fps)}f @ ${fps}fps)`;
+    if (tcEl) tcEl.textContent = `${tc(s)} - ${tc(e)} · ${fmt(len, 3)} s (${Math.round(len * fps)}f @ ${fps}fps)`;
     const zl = $("c_aud_zlvl"), zf = $("c_aud_zfit"), pan = $("c_aud_pan");
     if (zl) zl.textContent = `${audZoom >= 10 ? Math.round(audZoom) : fmt(audZoom, 1).replace(/\.0$/, "")}×`;
     if (zf) zf.hidden = audZoom <= 1.05;
@@ -372,7 +372,7 @@ const Create = (() => {
       const tags = [`${lp.bars} ${t("a2v.bars")}`, `${lp.ltx_frames}f`, `Δ${lp.drift_ms > 0 ? "+" : ""}${Math.round(lp.drift_ms)}ms`,
       lp.has_vocals ? Icon("mic") : "", lp.clean_cut ? "✂✓" : "✂⚠"].filter(Boolean).join(" · ");
       b.title = t("a2v.loop_tip", { sim: fmt(lp.similarity, 2), db: fmt(lp.rms_drift_db, 1), m: fmt(lp.musical_length, 3) });
-      b.innerHTML = `<span class="sc">${Math.round(lp.score)}</span><span>${tc(lp.start)} – ${tc(lp.end)} · ${fmt(lp.length, 3)} s</span><span class="tags">${tags}</span>`;
+      b.innerHTML = `<span class="sc">${Math.round(lp.score)}</span><span>${tc(lp.start)} - ${tc(lp.end)} · ${fmt(lp.length, 3)} s</span><span class="tags">${tags}</span>`;
       b.onclick = () => {
         stopLoopPreview();
         syncAudioInputs(lp.start, lp.start + lp.ltx_length);
@@ -856,7 +856,7 @@ const Create = (() => {
     const recent = st.jobs.filter(j => (j.kind === "video" || j.kind === "upscale") && ["ok", "error", "cancelled"].includes(j.status)).slice(0, 4);
     if (!run && !queued.length && !recent.some(j => j.status !== "ok" && Date.now() / 1000 - j.t1 < 600)) { box.innerHTML = ""; box.dataset.sk = ""; return; }
     if (box.dataset.sk !== "1") {
-      box.innerHTML = `<div class="job"><div class="row1"><div><b id="j_title">–</b> <span id="j_tag"></span></div><div><button class="btn sm" id="j_cancel" title="${esc(t("tip.job.cancel"))}">${t("job.cancel")}</button> <button class="btn sm ghost" id="j_cancel_all" title="${esc(t("tip.job.clear_queue"))}">${t("job.clear_queue")}</button></div></div>
+      box.innerHTML = `<div class="job"><div class="row1"><div><b id="j_title">-</b> <span id="j_tag"></span></div><div><button class="btn sm" id="j_cancel" title="${esc(t("tip.job.cancel"))}">${t("job.cancel")}</button> <button class="btn sm ghost" id="j_cancel_all" title="${esc(t("tip.job.clear_queue"))}">${t("job.clear_queue")}</button></div></div>
         <div class="prog" id="j_prog"><i style="width:0"></i></div><div class="kv" id="j_kv"></div><details id="j_gem" hidden><summary>${t("job.gemma_live")}</summary><div class="ptext" id="j_gem_t"></div></details>
         <canvas class="ch" id="j_chart"></canvas><div class="qlist" id="j_q"></div><div id="j_recent" style="margin-top:10px"></div></div>`;
       box.dataset.sk = "1"; box.dataset.gem = "";
@@ -1163,22 +1163,22 @@ const Create = (() => {
       : `${esc(p.src_rel || origId)}`) : "";
     const upChain = origId ? `<div class="chain"><span class="lbl">${t("detail.orig_video")}</span> ${origLink}</div>` : "";
     const ffRows = ff => ff ? [
-      [t("detail.ff_format"), esc(ff.format || "–")],
-      [t("detail.ff_vcodec"), `${esc(ff.vcodec || "–")}${ff.pix_fmt ? " · " + esc(ff.pix_fmt) : ""}${ff.v_fps ? " · " + ff.v_fps + " fps" : ""}${ff.v_bitrate_kbps ? " · " + ff.v_bitrate_kbps + " kbps" : ""}`],
+      [t("detail.ff_format"), esc(ff.format || "-")],
+      [t("detail.ff_vcodec"), `${esc(ff.vcodec || "-")}${ff.pix_fmt ? " · " + esc(ff.pix_fmt) : ""}${ff.v_fps ? " · " + ff.v_fps + " fps" : ""}${ff.v_bitrate_kbps ? " · " + ff.v_bitrate_kbps + " kbps" : ""}`],
       [t("detail.ff_acodec"), ff.acodec ? `${esc(ff.acodec)}${ff.sample_rate ? " · " + ff.sample_rate + " Hz" : ""}${ff.channels ? " · " + ff.channels + " ch" : ""}` : t("detail.silent")],
-      [t("detail.ff_bitrate"), `${ff.bitrate_kbps ? ff.bitrate_kbps + " kbps" : "–"} · ${fmt(it.file_mb, 2)} MB`],
+      [t("detail.ff_bitrate"), `${ff.bitrate_kbps ? ff.bitrate_kbps + " kbps" : "-"} · ${fmt(it.file_mb, 2)} MB`],
     ] : [[t("detail.ff_format"), "…"]];
     const howTxt = { keep: t("vu.how_keep"), remux: t("vu.how_remux"), audio: t("vu.how_audio"), full: t("vu.how_full") };
     const settingsCard = it.mode === "upload"
       ? `<details class="card acc" data-card="settings"${cardOpen("settings", true)}><summary class="lbl">${t("vu.card")}</summary>${dl([
-        [t("vu.orig_name"), esc(up.orig_name || "–")], [t("vu.orig_size"), fmt(up.orig_mb || 0, 1) + " MB"],
-        [t("vu.orig_codec"), esc([up.vcodec, up.bits > 8 ? up.bits + " bit" : "", up.hdr ? "HDR" : ""].filter(Boolean).join(" · ") || "–") + " / " + esc(up.acodec || t("detail.silent"))],
-        [t("vu.processing"), esc(howTxt[up.how] || "–") + (up.hdr && up.how === "full" ? " · " + esc(t("vu.hdr_tonemapped")) : "")],
-        [t("vu.flags"), [up.vfr ? t("vu.vfr") : "", up.rotation ? t("vu.rotated", { d: up.rotation }) : ""].filter(Boolean).join(" · ") || "–"]])}</details>`
+        [t("vu.orig_name"), esc(up.orig_name || "-")], [t("vu.orig_size"), fmt(up.orig_mb || 0, 1) + " MB"],
+        [t("vu.orig_codec"), esc([up.vcodec, up.bits > 8 ? up.bits + " bit" : "", up.hdr ? "HDR" : ""].filter(Boolean).join(" · ") || "-") + " / " + esc(up.acodec || t("detail.silent"))],
+        [t("vu.processing"), esc(howTxt[up.how] || "-") + (up.hdr && up.how === "full" ? " · " + esc(t("vu.hdr_tonemapped")) : "")],
+        [t("vu.flags"), [up.vfr ? t("vu.vfr") : "", up.rotation ? t("vu.rotated", { d: up.rotation }) : ""].filter(Boolean).join(" · ") || "-"]])}</details>`
       : it.mode === "edit" ? "" : it.mode === "upscale"
       ? `<details class="card acc" data-card="settings"${cardOpen("settings", false)}><summary class="lbl">${t("detail.up_settings")}</summary>${dl([
-        [t("detail.model"), esc(p.seedvr2_model || "–")],
-        [t("detail.up_target"), `${p.up_target_res || "–"}p → ${it.w}×${it.h}`],
+        [t("detail.model"), esc(p.seedvr2_model || "-")],
+        [t("detail.up_target"), `${p.up_target_res || "-"}p → ${it.w}×${it.h}`],
         [t("detail.up_batch"), `${p.seedvr2_batch ?? 5} · ${t("detail.up_toverlap")}: ${p.seedvr2_temporal_overlap ?? 2}`],
         [t("detail.up_attn"), esc(p.seedvr2_attention || "sdpa") + (Array.isArray(it.notes) && it.notes.length ? ` (${esc(it.notes.join(", "))})` : "")],
         [t("detail.up_swap"), String(p.seedvr2_blocks_to_swap ?? 0)],
@@ -1188,7 +1188,7 @@ const Create = (() => {
         [t("detail.codec"), `${p.container || "auto"} / ${p.codec || "auto"}${p.codec && p.codec !== "auto" ? " · CRF " + p.crf : ""}`]])}</details>`
       : `<details class="card acc" data-card="settings"${cardOpen("settings", false)}><summary class="lbl">${t("detail.gen_settings")}</summary>${dl([
         ["Sampler", p.sampler], ["CFG", p.cfg], ["Sigmas", esc(p.sigmas)], ["Upscale", p.upscale ? "×2 · Sigmas " + esc(p.up_sigmas) : t("common.off")], [t("detail.enhance"), p.enhance ? "Gemma" : t("common.off")],
-        [t("detail.vae"), `${p.tile_size} / ${p.overlap} · ${t("detail.time")} ${p.temporal_size} / ${p.temporal_overlap}`], [t("detail.negative"), esc(p.negative)], ["LoRA", [p.lora1, p.lora2].filter(Boolean).join(", ") || "–"],
+        [t("detail.vae"), `${p.tile_size} / ${p.overlap} · ${t("detail.time")} ${p.temporal_size} / ${p.temporal_overlap}`], [t("detail.negative"), esc(p.negative)], ["LoRA", [p.lora1, p.lora2].filter(Boolean).join(", ") || "-"],
         [t("detail.codec"), `${p.container || "auto"} / ${p.codec || "auto"}${p.codec && p.codec !== "auto" ? " · CRF " + p.crf : ""}`]])}</details>`;
     const abpm = +((it.inputs && it.inputs.audio && it.inputs.audio.bpm) || p.audio_bpm || it.bpm || 0);
     const bpmTxt = abpm > 0 ? (abpm % 1 === 0 ? String(abpm) : fmt(abpm, 1)) : "";
@@ -1252,7 +1252,7 @@ const Create = (() => {
         const au = (it.inputs && it.inputs.audio) || {}, af = au.file || p.audio_file;
         const as = +(au.start ?? p.audio_start ?? 0), ae = +(au.end ?? (as + it.sec)), astr = +(au.strength ?? p.audio_strength ?? 1);
         const aurl = "/aud/" + encodeURIComponent(af);
-        return [[t("a2v.title"), `<a href="${aurl}" target="_blank" download="${esc(af)}">${esc(af)}</a> · <b>${tc(as)} – ${tc(ae)}</b> (${fmt(ae - as, 2)} s · ${t("a2v.strength")} ${fmt(astr, 2)}${bpmTxt ? ` · <b>${bpmTxt} BPM</b>` : ""})<br><audio class="aud-mini" controls preload="metadata" src="${aurl}#t=${as},${ae}"></audio>`]];
+        return [[t("a2v.title"), `<a href="${aurl}" target="_blank" download="${esc(af)}">${esc(af)}</a> · <b>${tc(as)} - ${tc(ae)}</b> (${fmt(ae - as, 2)} s · ${t("a2v.strength")} ${fmt(astr, 2)}${bpmTxt ? ` · <b>${bpmTxt} BPM</b>` : ""})<br><audio class="aud-mini" controls preload="metadata" src="${aurl}#t=${as},${ae}"></audio>`]];
       })() : []), ["FPS", it.fps], [t("detail.sound"), it.audio ? t("common.yes") : t("common.no")], [t("detail.created"), I18N.date(it.created)]])}</details>
     </div>
     <div class="cards">
@@ -1261,7 +1261,7 @@ const Create = (() => {
     <div class="cards">
       ${settingsCard}
       ${ext ? "" : `<details class="card acc" data-card="metrics"${cardOpen("metrics", false)}><summary class="lbl">${t("detail.metrics")}</summary>${dl([
-        [t("detail.runtime"), fmt(it.wall_s, 1) + " s"], [t("detail.vram_peak"), fmt(it.vram_peak, 2) + " GiB"], [t("detail.ram_peak"), fmt(it.ram_peak, 1) + " GiB"], [t("detail.rss"), fmt(it.rss_peak, 1) + " GiB"], [t("detail.gpu_avg"), (it.util_avg ?? "–") + " %"]])} </details>`}
+        [t("detail.runtime"), fmt(it.wall_s, 1) + " s"], [t("detail.vram_peak"), fmt(it.vram_peak, 2) + " GiB"], [t("detail.ram_peak"), fmt(it.ram_peak, 1) + " GiB"], [t("detail.rss"), fmt(it.rss_peak, 1) + " GiB"], [t("detail.gpu_avg"), (it.util_avg ?? "-") + " %"]])} </details>`}
     </div>
     <div class="cards">
       <details class="card acc" id="d_ffprobe_card" data-card="ffprobe"${cardOpen("ffprobe", false)}><summary class="lbl">${t("detail.ffprobe")}</summary><div id="d_ffprobe">${dl(ffRows(it.ffprobe))}</div></details>

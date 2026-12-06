@@ -1094,7 +1094,7 @@ class JobRunner:
         issues: list[tuple[str, dict[str, Any]]] = []
         py = P.probe_python(py_exe, manifest) if py_exe else {"ok": False, "error": "no_python"}
         if not py.get("ok"):
-            issues.append(("verify.python", {"path": py_exe or "–"}))
+            issues.append(("verify.python", {"path": py_exe or "-"}))
         else:
             torch = py.get("torch") or {}
             if py.get("broken"):
@@ -1114,7 +1114,7 @@ class JobRunner:
                 issues.append(("verify.no_cuda", {"ver": torch.get("version", "?")}))
         comfy = P.probe_comfyui(comfy_dir, port=comfy_port, manifest=manifest) if comfy_dir else {"ok": False, "error": "empty"}
         if not comfy.get("exists") or comfy.get("error"):
-            issues.append(("verify.no_comfy", {"path": comfy_dir or "–"}))
+            issues.append(("verify.no_comfy", {"path": comfy_dir or "-"}))
         elif comfy.get("missing_native_nodes"):
             issues.append(("verify.nodes", {"nodes": ", ".join(comfy["missing_native_nodes"][:5])}))
         if py.get("ok") and comfy.get("exists") and not comfy.get("error"):

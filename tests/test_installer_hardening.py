@@ -290,7 +290,8 @@ class TestRepairPlan(Tmp):                                      # B05, B06, B09,
         node = P.load_manifest()["comfyui"]["custom_nodes"][0]
         with mock.patch.object(A, "_pipeline_comfy_dir", lambda cfg: self.p("ComfyUI")), \
                 mock.patch.object(A, "_is_comfy", lambda d: True), mock.patch.object(A, "_installs_comfy", lambda c, m: False), \
-                mock.patch.object(A, "_node_ids", lambda c, m, d: [node["id"]]), mock.patch.object(A, "_non_empty_dir", lambda d: True):
+                mock.patch.object(A, "_node_ids", lambda c, m, d: [node["id"]]), mock.patch.object(A, "_non_empty_dir", lambda d: True), \
+                mock.patch.object(A, "STUDIO_DIR", self.td):          # the config step must never write the real .env
             try:
                 r._execute_pipeline({"python_path": self.p("python.exe")}, P.load_manifest(), "repair_venv")
             except Exception:

@@ -26,6 +26,7 @@ NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTALLER_DIR = os.path.dirname(os.path.abspath(__file__))
 STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
 PARENT_DIR = os.path.dirname(STUDIO_DIR)
+SYS_DRIVE = os.environ.get("SystemDrive", "C:") + os.sep
 
 
 def load_manifest() -> dict[str, Any]:
@@ -222,13 +223,13 @@ def evaluate_requirements(
 
     # Tailored studio preset suggestion
     if tier == "optimal":
-        preset = {"ltx_res": "960×544 / 1280×704", "ltx_dur": "8–16 s (warm)", "flux": "FLUX.2 Klein 9B / 4B"}
+        preset = {"ltx_res": "960×544 / 1280×704", "ltx_dur": "8-16 s (warm)", "flux": "FLUX.2 Klein 9B / 4B"}
     elif tier == "good":
-        preset = {"ltx_res": "960×544", "ltx_dur": "8–12 s", "flux": "FLUX.2 Klein 4B / 9B"}
+        preset = {"ltx_res": "960×544", "ltx_dur": "8-12 s", "flux": "FLUX.2 Klein 4B / 9B"}
     elif tier == "limited":
-        preset = {"ltx_res": "768×448", "ltx_dur": "4–8 s", "flux": "FLUX.2 Klein 4B"}
+        preset = {"ltx_res": "768×448", "ltx_dur": "4-8 s", "flux": "FLUX.2 Klein 4B"}
     else:
-        preset = {"ltx_res": "Editor / Library", "ltx_dur": "–", "flux": "–"}
+        preset = {"ltx_res": "Editor / Library", "ltx_dur": "-", "flux": "-"}
 
     return {
         "tier": tier,
@@ -387,8 +388,8 @@ def _find_bin(name: str) -> str:
         os.path.join(STUDIO_DIR, ".installer_runtime", "**", f"{name}.exe"),
         os.path.join(user, "AppData", "Local", "Microsoft", "WinGet", "Links", f"{name}.exe"),
         os.path.join(user, "AppData", "Local", "Microsoft", "WinGet", "Packages", "**", f"{name}.exe"),
-        rf"C:\Program Files\Git\cmd\{name}.exe",
-        rf"C:\ffmpeg\bin\{name}.exe",
+        os.path.join(os.environ.get("ProgramFiles", SYS_DRIVE + "Program Files"), "Git", "cmd", f"{name}.exe"),
+        os.path.join(SYS_DRIVE, "ffmpeg", "bin", f"{name}.exe"),
     ]
     for pat in pats:
         for p in glob.glob(pat, recursive=("**" in pat)):
@@ -491,7 +492,7 @@ def probe_port(port: int) -> dict[str, Any]:
     finally:
         s.close()
 
-    # Port is in use — identify if it's ComfyUI or Reat's Video Studio
+    # Port is in use: identify if it's ComfyUI or Reat's Video Studio
     service = "unknown"
     for endpoint, label in (
         (f"http://127.0.0.1:{p}/system_stats", "comfyui"),
@@ -1188,8 +1189,8 @@ def discover_comfyui(existing_env: dict[str, str] | None = None, port: int = 818
     candidates.extend([
         os.path.join(PARENT_DIR, "ComfyUI"),
         os.path.join(STUDIO_DIR, "ComfyUI"),
-        r"C:\ComfyUI",
-        r"C:\ComfyUI_windows_portable\ComfyUI",
+        os.path.join(SYS_DRIVE, "ComfyUI"),                       # usual install spots of a standalone ComfyUI
+        os.path.join(SYS_DRIVE, "ComfyUI_windows_portable", "ComfyUI"),
     ])
     seen: set[str] = set()
     out = []

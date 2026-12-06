@@ -174,8 +174,8 @@
       "hf_repo": "Lightricks/LTX-2.3-22b-IC-LoRA-Motion-Track-Control",
       "hf_file": "ltx-2.3-22b-ic-lora-motion-track-control-ref0.5.safetensors",
       "gated": false,
-      "desc_en": "Optional: pose control guidance \"Hand tracks\" — only the wrists follow, the rest stays free.",
-      "desc_de": "Optional: Führung „Handspuren“ der Pose-Steuerung — nur die Handgelenke folgen, der Rest bleibt frei."
+      "desc_en": "Optional: pose control guidance \"Hand tracks\": only the wrists follow, the rest stays free.",
+      "desc_de": "Optional: Führung „Handspuren“ der Pose-Steuerung: nur die Handgelenke folgen, der Rest bleibt frei."
     },
     {
       "id": "sdpose_wholebody",

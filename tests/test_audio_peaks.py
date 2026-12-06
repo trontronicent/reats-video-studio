@@ -1,5 +1,5 @@
 r"""Waveform peak tests: known sine amplitude, bucket count, cache + invalidation on mtime.
-Run: J:\ComfyUI-LTX\venv\Scripts\python.exe -I video_studio\tests\test_audio_peaks.py"""
+Run: <STUDIO_PYTHON> -I video_studio\tests\test_audio_peaks.py"""
 import os
 import shutil
 import sys

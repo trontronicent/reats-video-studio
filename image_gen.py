@@ -1,5 +1,5 @@
-"""Image Studio backend: generates images via FLUX.2-klein-4B/9B (reusing Reat's Music Studio
-HF cache & venv) with multi-reference [Index] prompting, unified categorized Image Library storage,
+"""Image Studio backend: generates images via FLUX.2-klein-4B/9B (separate Python set by STUDIO_FLUX_PYTHON,
+weights from the HuggingFace cache) with multi-reference [Index] prompting, unified categorized Image Library storage,
 and standalone/inline Roop-equivalent Face Swap.
 """
 import collections
@@ -76,10 +76,15 @@ def _find_flux_python():
         os.environ.get("STUDIO_FLUX_PYTHON", ""),
         os.environ.get("VIDEO_STUDIO_FLUX_PYTHON", ""),
         os.environ.get("STUDIO_PYTHON", ""),
-        r"F:\acestep\ACE-Step-1.5\.venv\Scripts\python.exe",
         C.PY,
     ]
     for p in candidates:
+        p = (p or "").strip().strip('"')
+        if not p:
+            continue
+        if os.path.isdir(p):                    # the installer's picker stores the venv folder, not the exe
+            p = next((c for c in (os.path.join(p, "Scripts", "python.exe"), os.path.join(p, "python.exe"))
+                      if os.path.isfile(c)), "")
         if p and os.path.isfile(p):
             return p
     return ""
@@ -94,11 +99,8 @@ def _hf_hub_roots():
     for sp in C.CFG.get_model_search_paths():
         roots.append(sp)
         roots.append(os.path.join(sp, "hub"))
+    # Under a service account (e.g. NT AUTHORITY\SYSTEM) "~" is the system profile: set HF_HOME in .env there.
     roots.append(os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub"))
-    # When launched under NT AUTHORITY\SYSTEM (e.g. via The Gateway), ~ resolves to systemprofile;
-    # fall back to the interactive user's HuggingFace cache.
-    if os.path.isdir(r"C:\Users\Reto\.cache\huggingface\hub"):
-        roots.append(r"C:\Users\Reto\.cache\huggingface\hub")
     return list(dict.fromkeys(os.path.normpath(r) for r in roots if r))
 
 
@@ -305,7 +307,7 @@ def submit(raw):
     if not py:
         raise Msg(
             "err.flux_venv_missing",
-            "Reat's Music Studio Python environment not found (F:\\acestep\\ACE-Step-1.5\\.venv)",
+            "No Python environment for image generation found (STUDIO_FLUX_PYTHON)",
             hint_key="err.hint_flux_venv",
         )
     p = normalize(raw)

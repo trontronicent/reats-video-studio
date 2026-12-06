@@ -41,7 +41,7 @@ const Tester = (() => {
       const p = await post("/api/tester/plan", cfg()); planAxes = p.axes; const a = p.axes;
       T("planBox").innerHTML = t("tst.plan", { n: p.runs, a: a.outer.length, b: a.inner.length }) + `<br>${loc(a.outer.map(x => x.label ? (a.outer_kind === "res" ? resLabel(x) : x.label) : "").join(" · "))}<br>${t("tst.inner")}: ${loc(a.inner.map(x => (a.outer_kind === "res" ? x.label : resLabel(x))).join(" · "))}`;
       if (S && S.status !== "running") drawMatrix();
-    } catch (e) { T("planBox").textContent = "–"; T("planErr").textContent = e.message; }
+    } catch (e) { T("planBox").textContent = "-"; T("planErr").textContent = e.message; }
   }
 
   function render() {
@@ -54,8 +54,8 @@ const Tester = (() => {
     const k = [[t("tst.k_vram"), `${fmt(last[1])} / ${fmt(S.vram_total, 0)} GiB`, `${t("tst.base")} ${fmt(base.vram, 1)}`],
       [t("tst.k_ram"), `${fmt(last[2])} / ${fmt(S.ram_total, 0)} GiB`, `${t("tst.base")} ${fmt(base.ram, 1)} · ${t("tst.free")} ${fmt(last[6])}`],
       [t("tst.k_proc"), `${fmt(last[4])} GiB`, `${t("tst.swap")} ${fmt(last[5])} GiB`],
-      [t("tst.k_progress"), total ? `${done} / ${total}` : "–", cur ? `${t("tst.running_now")}: ${cur.w}x${cur.h}, ${fmt(cur.sec)} s` : ""],
-      [t("tst.k_current"), cur ? `${fmt(S.now - cur.t0, 0)} s` : "–", cur ? `${t("tst.peak")} V ${fmt(cur.vram_peak)} · R ${fmt(cur.ram_peak)}` : ""]];
+      [t("tst.k_progress"), total ? `${done} / ${total}` : "-", cur ? `${t("tst.running_now")}: ${cur.w}x${cur.h}, ${fmt(cur.sec)} s` : ""],
+      [t("tst.k_current"), cur ? `${fmt(S.now - cur.t0, 0)} s` : "-", cur ? `${t("tst.peak")} V ${fmt(cur.vram_peak)} · R ${fmt(cur.ram_peak)}` : ""]];
     T("kpis").innerHTML = k.map(x => `<div class="kpi"><span>${x[0]}</span><b>${x[1]}</b><span>${x[2]}</span></div>`).join("");
     redraw(); drawMatrix(); drawTable();
     T("log").textContent = S.log.join("\n"); T("log").scrollTop = 1e9;
@@ -91,10 +91,10 @@ const Tester = (() => {
     T("detail").innerHTML = `<dl class="detail"><dt>${t("tst.d_combo")}</dt><dd>${s.w}x${s.h} (${t("orient." + App.orient(s.w, s.h))}), ${fmt(s.sec)} s, ${s.frames} ${t("c.frames_word")} ${tag(s.status)}</dd>
       <dt>${t("tst.d_time")}</dt><dd>${fmt(s.wall_s)} s (${t("tst.d_internal")} ${fmt(s.exec_s)} s)</dd><dt>${t("detail.vram_peak")}</dt><dd>${fmt(s.vram_peak, 2)} GiB</dd>
       <dt>${t("detail.ram_peak")}</dt><dd>${fmt(s.ram_peak)} GiB (${t("tst.d_proc")} ${fmt(s.rss_peak)} GiB, ${t("tst.swap")} ${fmt(s.swap_peak)} GiB)</dd>
-      <dt>${t("detail.gpu_avg")}</dt><dd>${s.util_avg ?? "–"} %</dd><dt>${t("detail.file")}</dt><dd>${s.file ? esc(s.file) + " (" + fmt(s.file_mb) + " MB)" : "–"}</dd>${msg ? `<dt>${t("tst.d_msg")}</dt><dd>${esc(msg)}</dd>` : ""}${v}</dl>`;
+      <dt>${t("detail.gpu_avg")}</dt><dd>${s.util_avg ?? "-"} %</dd><dt>${t("detail.file")}</dt><dd>${s.file ? esc(s.file) + " (" + fmt(s.file_mb) + " MB)" : "-"}</dd>${msg ? `<dt>${t("tst.d_msg")}</dt><dd>${esc(msg)}</dd>` : ""}${v}</dl>`;
   }
   function drawTable() {
-    const rows = S.steps.map(s => `<tr><td>${s.idx + 1}</td><td>${s.w}x${s.h}</td><td>${fmt(s.sec)} s</td><td>${s.frames}</td><td>${tag(s.status)}</td><td>${fmt(s.wall_s)}</td><td>${fmt(s.vram_peak, 2)}</td><td>${fmt(s.ram_peak)}</td><td>${fmt(s.rss_peak)}</td><td>${fmt(s.swap_peak)}</td><td>${s.util_avg ?? "–"}</td><td>${esc(stepErr(s))}</td></tr>`).join("");
+    const rows = S.steps.map(s => `<tr><td>${s.idx + 1}</td><td>${s.w}x${s.h}</td><td>${fmt(s.sec)} s</td><td>${s.frames}</td><td>${tag(s.status)}</td><td>${fmt(s.wall_s)}</td><td>${fmt(s.vram_peak, 2)}</td><td>${fmt(s.ram_peak)}</td><td>${fmt(s.rss_peak)}</td><td>${fmt(s.swap_peak)}</td><td>${s.util_avg ?? "-"}</td><td>${esc(stepErr(s))}</td></tr>`).join("");
     T("tbl").innerHTML = `<tr><th>#</th><th>${t("tst.h_res")}</th><th>${t("tst.h_dur")}</th><th>${t("tst.h_frames")}</th><th>Status</th><th>${t("tst.h_time")}</th><th>VRAM GiB</th><th>RAM GiB</th><th>${t("tst.h_proc")}</th><th>${t("tst.h_swap")}</th><th>GPU %</th><th>${t("tst.d_msg")}</th></tr>${rows}`;
   }
 

@@ -110,7 +110,7 @@ const I18N = (() => {
     window.dispatchEvent(new CustomEvent("vs:lang", { detail: { lang } }));
   }
   // Locale-aware number / date formatting (decimal comma in German, ...).
-  const num = (v, d = 1) => (v == null || isNaN(v)) ? "–" : new Intl.NumberFormat(lang, { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
+  const num = (v, d = 1) => (v == null || isNaN(v)) ? "-" : new Intl.NumberFormat(lang, { minimumFractionDigits: d, maximumFractionDigits: d }).format(v);
   const date = ts => new Date(ts * 1000).toLocaleString(lang);
   return { init, t, msg, apply, set, num, date, qm, langs: () => langs, lang: () => lang };
 })();

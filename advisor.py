@@ -29,6 +29,7 @@ TIERS = [
     {"id": "hd", "mp": 0.905, "upscale": False, "ideal_s": 5.0, "max_s_cap": 16.0},
     {"id": "fhd_up", "mp": 2.089, "upscale": True, "ideal_s": 4.0, "max_s_cap": 8.0},
 ]
+UNKNOWN_GPU_VRAM = 8.0      # GiB assumed when nvidia-smi cannot be read (the minimum the installer supports)
 
 
 def snap(val, q):
@@ -105,6 +106,8 @@ def recommend(aspect="16:9", fps=24, current=None):
     # If ComfyUI is already running, it owns the GPU VRAM itself; only subtract non-ComfyUI overhead if offline.
     external_vram = 0.0 if warm else max(0.0, res["vram_used"] - 1.5)
     eff_vram = round(max(4.0, res["vram_total"] - external_vram), 1)
+    if not res.get("gpu_ok", True):
+        eff_vram = min(eff_vram, UNKNOWN_GPU_VRAM)      # GPU not readable: plan for a small card, not a placeholder
 
     # Effective RAM budget for LTX peak:
     # Total RAM minus non-ComfyUI OS/app usage minus 2.0 GiB safety margin.

@@ -48,9 +48,9 @@ def _find_model(env_var: str, candidates: list[str]) -> str:
 
 
 def _extra_search_dirs(subdirs: tuple[str, ...]) -> list[str]:
-    raw = os.environ.get("MODEL_SEARCH_PATHS", "").strip()
-    if not raw:
-        return []
+    # FACESWAP_MODEL_DIRS feeds only face swap, restore and upscale models (e.g. an A1111/Forge "models" folder)
+    # without leaking them into the video model menus the way MODEL_SEARCH_PATHS would.
+    raw = ";".join(os.environ.get(k, "").strip() for k in ("FACESWAP_MODEL_DIRS", "MODEL_SEARCH_PATHS"))
     out = []
     for base in raw.split(";"):
         b = base.strip().strip('"').strip("'")
@@ -69,7 +69,6 @@ def _find_upscalers() -> dict[str, str]:
     dirs = [
         os.path.join(HERE, "models", "upscalers"),
         *_extra_search_dirs(("upscale_models", "upscalers", "RealESRGAN", "ESRGAN")),
-        r"C:\SD\webui\models\RealESRGAN",
     ]
     for d in dirs:
         if not os.path.isdir(d):
@@ -86,8 +85,6 @@ def _find_swappers() -> dict[str, str]:
     dirs = [
         os.path.join(HERE, "models", "faceswap"),
         *_extra_search_dirs(("faceswap", "insightface", "roop", "faceswaplab")),
-        r"C:\SD\webui\models\roop",
-        r"C:\SD\webui\models\faceswaplab",
     ]
     for d in dirs:
         if not os.path.isdir(d):
@@ -122,12 +119,10 @@ def discover_models() -> dict:
         "gfpgan": _find_model("VIDEO_STUDIO_GFPGAN_MODEL", [
             os.path.join(local_dir, "GFPGANv1.4.pth"),
             *(os.path.join(d, "GFPGANv1.4.pth") for d in extra_fs),
-            r"C:\SD\webui\models\GFPGAN\GFPGANv1.4.pth",
         ]),
         "codeformer": _find_model("VIDEO_STUDIO_CODEFORMER_MODEL", [
             os.path.join(local_dir, "codeformer-v0.1.0.pth"),
             *(os.path.join(d, "codeformer-v0.1.0.pth") for d in extra_fs),
-            r"C:\SD\webui\models\Codeformer\codeformer-v0.1.0.pth",
         ]),
         "upscalers": upscalers,
     }

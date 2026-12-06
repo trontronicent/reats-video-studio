@@ -1,4 +1,4 @@
-r"""Beat grid tests. Run: J:\ComfyUI-LTX\venv\Scripts\python.exe -I video_studio\tests\test_beat_grid.py"""
+r"""Beat grid tests. Run: <STUDIO_PYTHON> -I video_studio\tests\test_beat_grid.py"""
 import os, sys, time
 import numpy as np
 

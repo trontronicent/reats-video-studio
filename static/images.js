@@ -758,7 +758,7 @@ const Images = (() => {
     const recentErr = st.jobs.find(j => j.status === "error" && j.t1 && Date.now() / 1000 - j.t1 < 600);
     if (!run && !queued.length && !recentErr) { box.innerHTML = ""; box.dataset.sk = ""; return; }
     if (box.dataset.sk !== "1") {
-      box.innerHTML = `<div class="job"><div class="row1"><div><b id="img_j_title">–</b> <span id="img_j_tag"></span></div>
+      box.innerHTML = `<div class="job"><div class="row1"><div><b id="img_j_title">-</b> <span id="img_j_tag"></span></div>
         <div><button class="btn sm" id="img_cancel">${t("job.cancel")}</button> <button class="btn sm ghost" id="img_cancel_all">${t("job.clear_queue")}</button></div></div>
         <div class="prog" id="img_j_prog"><i style="width:0"></i></div><div class="kv" id="img_j_kv"></div><div class="qlist" id="img_j_q"></div><div id="img_j_err"></div></div>`;
       box.dataset.sk = "1";

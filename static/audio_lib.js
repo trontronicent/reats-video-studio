@@ -164,7 +164,7 @@ const AudioLib = (() => {
         </div>
         <dl class="props">
           <dt>${esc(t("aud.lbl_length"))}</dt><dd>${durTxt(it.duration)} · ${fmt(it.duration, 2)} s</dd>
-          <dt>BPM</dt><dd id="amd_bpm_v">${it.bpm ? fmt(it.bpm, 1) + (it.beats ? ` · ${it.beats} ${esc(t("aud.beats"))}` : "") : "–"}</dd>
+          <dt>BPM</dt><dd id="amd_bpm_v">${it.bpm ? fmt(it.bpm, 1) + (it.beats ? ` · ${it.beats} ${esc(t("aud.beats"))}` : "") : "-"}</dd>
           <dt>${esc(t("aud.lbl_format"))}</dt><dd>${esc((it.codec || "").toUpperCase())} · ${fmt((it.sample_rate || 0) / 1000, 1)}&nbsp;kHz · ${it.channels === 1 ? "Mono" : it.channels === 2 ? "Stereo" : (it.channels || "?") + " ch"}${it.size ? ` · ${fmt(it.size / 1048576, 1)}&nbsp;MB` : ""}</dd>
           <dt>${esc(t("ml.lbl_src"))}</dt><dd>${esc(srcLabel(it.source))}${vid ? ` · <a href="#" id="amd_vid">${esc(t("aud.from_video", { title: vid.title || vid.id }))}</a>` : ""}</dd>
         </dl>
@@ -194,7 +194,7 @@ const AudioLib = (() => {
       try {
         const r = await post("/api/audio_lib/analyze", { id, force: true });
         await loadLib();
-        if (detailId === id && !m.hidden) $("amd_bpm_v").textContent = r.item.bpm ? `${fmt(r.item.bpm, 1)} · ${r.item.beats} ${t("aud.beats")}` : "–";
+        if (detailId === id && !m.hidden) $("amd_bpm_v").textContent = r.item.bpm ? `${fmt(r.item.bpm, 1)} · ${r.item.beats} ${t("aud.beats")}` : "-";
       } catch (e) { toast(e.message, true); }
       finally { if (b.isConnected) { b.disabled = false; b.textContent = t("aud.analyze"); } }
     };

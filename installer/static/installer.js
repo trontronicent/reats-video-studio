@@ -1,4 +1,4 @@
-/* Reat's Video Studio Visual Browser Installer — Frontend State Machine & Live SSE UI */
+/* Reat's Video Studio Visual Browser Installer · Frontend State Machine & Live SSE UI */
 (() => {
   const TOKEN = window.__INSTALLER_TOKEN__ || "";
   const STEPS = [
@@ -508,7 +508,7 @@
   function renderS1() {
     const g = S.boot.gpu;
     const sys = S.boot.system;
-    const cpu = S.boot.cpu || { name: "–", physical_cores: 0, logical_threads: 0, is_64bit: true };
+    const cpu = S.boot.cpu || { name: "-", physical_cores: 0, logical_threads: 0, is_64bit: true };
     const req = S.boot.requirements || { tier: "good", checks: {}, recommendations: [], preset: {} };
     const tools = S.boot.tools;
     const cudaJob = S.job && S.job.mode === "cuda_download" ? S.job : null;
@@ -534,8 +534,8 @@
         </div>
         <div class="preset-bar">
           <span class="lbl" style="align-self:center">${esc(t("s1.preset_label"))}:</span>
-          <span class="pill mut">LTX-2.3: <b>${esc(req.preset.ltx_res || "–")}</b> (${esc(req.preset.ltx_dur || "–")})</span>
-          <span class="pill mut">Image Studio: <b>${esc(req.preset.flux || "–")}</b></span>
+          <span class="pill mut">LTX-2.3: <b>${esc(req.preset.ltx_res || "-")}</b> (${esc(req.preset.ltx_dur || "-")})</span>
+          <span class="pill mut">Image Studio: <b>${esc(req.preset.flux || "-")}</b></span>
         </div>
       </div>
 
@@ -543,12 +543,12 @@
         <div class="card">
           <h3>${esc(t("s1.gpu"))} ${pill(g.status === "ok", g.status === "warn")}</h3>
           ${g.nvidia_found
-            ? `<div><b>${esc(g.gpu_name)}</b> — ${g.vram_gb} GB VRAM</div>`
+            ? `<div><b>${esc(g.gpu_name)}</b> · ${g.vram_gb} GB VRAM</div>`
             : `<div style="color:var(--err)">${esc(t("s1.gpu_none"))}</div><div class="hint">${esc(t("s1.gpu_none_hint"))}</div>`}
         </div>
         <div class="card">
           <h3>${esc(t("s1.driver"))} ${pill(g.nvidia_found && !g.needs_driver_update, g.needs_driver_update)}</h3>
-          <div>Driver: <b>${esc(g.driver_version || "–")}</b> · Max CUDA: <b>${esc(g.driver_cuda_max || "–")}</b></div>
+          <div>Driver: <b>${esc(g.driver_version || "-")}</b> · Max CUDA: <b>${esc(g.driver_cuda_max || "-")}</b></div>
           <div class="hint">CUDA Toolkit (nvcc): ${g.nvcc_installed ? `v${esc(g.nvcc_version)}` : "not installed (optional)"}</div>
         </div>
         <div class="card">
@@ -566,7 +566,7 @@
       <div class="card">
         <h3>${esc(t("s1.tools"))} ${pill(tools.git.installed && tools.ffmpeg.installed && sys.vcpp_ok, true)}</h3>
         <div style="font:12px var(--mono);color:var(--mut)">
-          Git: ${tools.git.installed ? "✓" : "✕"} · FFmpeg: ${tools.ffmpeg.installed ? "✓" : "✕"} · uv: ${tools.uv.installed ? "✓" : "–"} · VC++ Runtime: ${sys.vcpp_ok ? "✓" : "✕"}
+          Git: ${tools.git.installed ? "✓" : "✕"} · FFmpeg: ${tools.ffmpeg.installed ? "✓" : "✕"} · uv: ${tools.uv.installed ? "✓" : "-"} · VC++ Runtime: ${sys.vcpp_ok ? "✓" : "✕"}
         </div>
       </div>
 
@@ -753,7 +753,7 @@
           const desc = S.lang === "de" ? n.desc_de : n.desc_en;
           return `<label class="chk">
             <input type="checkbox" data-cn="${esc(n.id)}" ${checked ? "checked" : ""} ${n.installed ? "disabled" : ""}>
-            <span><b>${esc(n.name)}</b> ${n.installed ? `<span class="pill ok">Installed</span>` : ""} — <span style="color:var(--mut)">${esc(desc)}</span></span>
+            <span><b>${esc(n.name)}</b> ${n.installed ? `<span class="pill ok">Installed</span>` : ""} · <span style="color:var(--mut)">${esc(desc)}</span></span>
           </label>`;
         }).join("")}
       </div>`;
@@ -993,7 +993,7 @@
               <div class="ms-row ${esc(m.status)}">
                 <span class="ms-ts">${esc(m.ts)}</span>
                 <span class="ms-ico">${ico}</span>
-                <span class="ms-txt"><b>${esc(t(m.key, m.params || {}))}</b>${m.detail ? ` <span class="ms-det">— ${esc(m.detail)}</span>` : ""}</span>
+                <span class="ms-txt"><b>${esc(t(m.key, m.params || {}))}</b>${m.detail ? ` <span class="ms-det">· ${esc(m.detail)}</span>` : ""}</span>
               </div>`;
           }).join("")}
         </div>
@@ -1346,7 +1346,7 @@
       <p>${esc(t("modal.privacy_p2"))}</p>
 
       <h4>♥ ${esc(t("modal.credits_own_h"))}</h4>
-      <p><b>${esc(cr.own.title)}</b> — ${esc(cr.own.author)}<br><span style="color:var(--mut)">${esc(ownNote)}</span></p>
+      <p><b>${esc(cr.own.title)}</b> · ${esc(cr.own.author)}<br><span style="color:var(--mut)">${esc(ownNote)}</span></p>
 
       <h4>★ ${esc(t("modal.credits_3p_h"))}</h4>
       <table class="credit-tbl">

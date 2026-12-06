@@ -1,7 +1,7 @@
 """Standalone subprocess worker for FLUX.2-klein image generation + optional inline Face Swap.
 
-Executed with Reat's Music Studio venv (F:\\acestep\\ACE-Step-1.5\\.venv\\Scripts\\python.exe)
-which already has diffusers (Flux2KleinPipeline), torch, onnxruntime, scipy, and PIL.
+Executed with the Python set in STUDIO_FLUX_PYTHON (falls back to STUDIO_PYTHON), which needs
+diffusers (Flux2KleinPipeline), torch, onnxruntime, scipy and PIL.
 
 Because this runs in a dedicated child process and explicitly unloads all sub-models before exiting,
 100% of VRAM and system RAM is guaranteed to be released immediately after each batch.

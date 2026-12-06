@@ -1,5 +1,5 @@
 r"""Audio Library tests (CRUD, dedup, bulk, categories, gc independence, path whitelist).
-Run: J:\ComfyUI-LTX\venv\Scripts\python.exe -I video_studio\tests\test_audio_library.py"""
+Run: <STUDIO_PYTHON> -I video_studio\tests\test_audio_library.py"""
 import os
 import shutil
 import sys

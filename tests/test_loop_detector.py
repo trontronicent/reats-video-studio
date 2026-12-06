@@ -1,4 +1,4 @@
-r"""Loop detector tests. Run: J:\ComfyUI-LTX\venv\Scripts\python.exe -I video_studio\tests\test_loop_detector.py"""
+r"""Loop detector tests. Run: <STUDIO_PYTHON> -I video_studio\tests\test_loop_detector.py"""
 import os, sys, time
 import numpy as np
 

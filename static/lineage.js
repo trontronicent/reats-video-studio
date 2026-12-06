@@ -56,7 +56,7 @@ const Lineage = (() => {
   function role(e) {
     return t("lin.r_" + e.role, { n: e.index == null ? "" : e.index, s: e.sec == null ? "?" : fmt(e.sec, 2) });
   }
-  const span = e => (e.start == null ? "" : e.end == null ? `${fmt(+e.start, 2)} s` : `${fmt(+e.start, 2)}–${fmt(+e.end, 2)} s`);
+  const span = e => (e.start == null ? "" : e.end == null ? `${fmt(+e.start, 2)} s` : `${fmt(+e.start, 2)}-${fmt(+e.end, 2)} s`);
   function detail(e) {
     const bits = [];
     if (e.role === "keyframe" && e.sec != null) bits.push(`${fmt(e.sec, 2)} s`);

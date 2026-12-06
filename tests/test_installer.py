@@ -51,6 +51,17 @@ class TestEnvFile(unittest.TestCase):
             masked = envfile.mask_secrets(vals)
             self.assertNotIn("secret", masked["HF_TOKEN"])
 
+    def test_retired_keys_are_dropped_and_faceswap_dirs_kept(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = os.path.join(td, ".env")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("STUDIO_HOST=0.0.0.0\nSTUDIO_IMAGE_DIR=\nFACESWAP_MODEL_DIRS=D:\\A1111\\models\n")
+            envfile.write_env_file(p, {}, create_backup=False)
+            vals, _w, _e = envfile.read_env_file(p)
+            for k in envfile.RETIRED_KEYS:
+                self.assertNotIn(k, vals)
+            self.assertEqual(vals["FACESWAP_MODEL_DIRS"], r"D:\A1111\models")
+
 
 class TestModelsAndYaml(unittest.TestCase):
     def test_scan_deduplication_and_part_ignore(self):
