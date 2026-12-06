@@ -3,7 +3,7 @@ stay smooth. Only the browser preview uses them; export, frame grabs and sound a
 
 A proxy keeps the source's frame timing exactly (same frame count and timestamps), has no audio and is cached in
 editor_cache/proxy/<id>_<short side>_<source key>.mp4. One worker thread, no GPU lock."""
-import hashlib, os, re, subprocess, threading, time
+import hashlib, os, re, subprocess, threading
 
 import common as C
 import editor
@@ -11,7 +11,6 @@ import editor_export
 from common import Msg, log
 
 MIN_H, MAX_H = 144, 1440
-KEEP_DAYS = 30
 LK = threading.RLock()
 WAKE = threading.Event()
 JOBS = {}                    # file name -> {name, src, h, dur, status: queued|running|error, pct, error, proc, drop}
@@ -120,9 +119,9 @@ def _sweep(gone):
 
 
 def sweep_old(now=None):
-    """Start-up clean-up: half-written files and proxies nobody asked for in KEEP_DAYS."""
-    now = now or time.time()
-    _sweep(lambda f: f.endswith(".part") or now - os.path.getmtime(f) > KEEP_DAYS * 86400)
+    """Start-up clean-up: half-written files and proxies nobody asked for in settings proxy_days."""
+    import cleanup                                    # (late: cleanup imports this module)
+    cleanup.execute(cleanup.plan(now=now, rules=("proxy",)))
 
 
 def run(j):

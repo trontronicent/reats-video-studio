@@ -223,7 +223,33 @@ def backup_env_file(path: str) -> str:
         bak = f"{path}.bak.{stamp}_{n}"
         n += 1
     shutil.copy2(path, bak)
+    prune_backups(path)
     return bak
+
+
+BACKUP_KEEP = 3
+_BAK_RE = re.compile(r"\.bak\.\d{8}-\d{6}(_\d+)?")
+
+
+def prune_backups(path: str, keep: int = BACKUP_KEEP) -> list[str]:
+    """Delete all but the newest `keep` timestamped backups of path. Other files (e.g. a hand-made .env.bak) stay."""
+    folder, base = os.path.split(os.path.abspath(path))
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return []
+    mine = [n for n in names if n.startswith(base) and _BAK_RE.fullmatch(n[len(base):])]
+    # newest first: by stamp, then by the collision counter (_1, _2, ...) of the same second
+    mine.sort(key=lambda n: (n[len(base) + 5:len(base) + 20], int((n.rsplit("_", 1)[1]) if "_" in n[len(base) + 5:] else 0)),
+              reverse=True)
+    gone = []
+    for n in mine[keep:]:
+        try:
+            os.remove(os.path.join(folder, n))
+            gone.append(n)
+        except OSError:
+            pass
+    return gone
 
 
 def write_env_file(

@@ -14,7 +14,6 @@ LIBIMG = os.path.join(C.HERE, "lib_images")
 CUR = os.path.join(DIR, "current.json")
 PREFS = os.path.join(DIR, "prefs.json")
 
-HIST_KEEP = 60
 SNAP_EVERY = 300          # seconds between automatic history snapshots while editing
 D = {"rev": 0, "data": {}, "saved": 0.0, "snap_t": 0.0, "snap_sig": ""}
 FIT_DEF = {"mode": "fill", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "rot": 0, "pad": "blur", "color": "#000000"}
@@ -70,12 +69,17 @@ def put(data, base_rev=None, force=False):
 
 
 # ---------------------------------------------------------------- history
+def settings_keep():
+    import settings                                   # (late: keeps this module's imports as they were)
+    return settings.get("history_keep")
+
+
 def snapshot(data, label="auto"):
     with LK:
         sid = "%s_%s" % (time.strftime("%Y%m%d_%H%M%S"), uuid.uuid4().hex[:4])
         _write(os.path.join(HIST, sid + ".json"), {"id": sid, "saved": time.time(), "label": label, "data": data})
         D["snap_t"], D["snap_sig"] = time.time(), _sig(data)
-        for old in sorted(glob.glob(os.path.join(HIST, "*.json")))[:-HIST_KEEP]:
+        for old in sorted(glob.glob(os.path.join(HIST, "*.json")))[:-settings_keep()]:
             try:
                 os.remove(old)
             except OSError:
@@ -246,6 +250,7 @@ def process(name, fit, W, H):
     out_name = "studio_p_%s.png" % key
     out = os.path.join(C.INP, out_name)
     if os.path.exists(out):
+        C.touch(out)
         return out_name
     im = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
     if f["rot"]:
@@ -289,32 +294,37 @@ def keep_for_library(proc_name, tag):
         return ""
 
 
-def gc(max_age_days=14):
-    """Remove uploaded originals that no draft, history entry, named draft or library item references any more."""
+# Helper files the studio itself writes into ComfyUI's input folder: <prefix>_<sha1 hex> plus the studio's extensions.
+# Exact names only: the folder belongs to ComfyUI and holds the user's own files too (e.g. "pose_reference.png").
+STUDIO_INPUT_RE = re.compile(
+    r"(studio_p_[0-9a-f]{16}\.png"
+    r"|a2v_[0-9a-f]{12}\.wav"
+    r"|(pose|posepic|posetrack|posedet|motion)_[0-9a-f]{14}\.(mp4|png)(\.png|\.n)?"
+    r"|(cont|up)_[0-9a-f]{12}\.[A-Za-z0-9]{2,5})")
+
+
+def studio_input_files():
     try:
-        blob = ""
-        for f in [CUR, os.path.join(C.HERE, "library.json"), os.path.join(C.HERE, "image_library.json")] + glob.glob(os.path.join(HIST, "*.json")) + glob.glob(os.path.join(NAMED, "*.json")):
-            try:
-                with open(f, encoding="utf8") as fh:
-                    blob += fh.read()
-            except OSError:
-                pass
-        n = 0
-        for f in glob.glob(os.path.join(IMG, "u_*")) + glob.glob(os.path.join(AUD, "a_*")):
-            if os.path.basename(f) not in blob and time.time() - os.path.getmtime(f) > max_age_days * 86400:
-                os.remove(f)
-                n += 1
-        for f in [x for pat in ("studio_p_*", "a2v_*", "pose_*", "posepic_*", "posetrack_*", "posedet_*", "motion_*") for x in glob.glob(os.path.join(C.INP, pat))]:
-            if time.time() - os.path.getmtime(f) > 7 * 86400:
-                os.remove(f)
-                n += 1
+        names = os.listdir(C.INP)
+    except OSError:
+        return []
+    return [os.path.join(C.INP, n) for n in names if STUDIO_INPUT_RE.fullmatch(n) and os.path.isfile(os.path.join(C.INP, n))]
+
+
+def gc():
+    """Start-up cleanup: unused uploads, the studio's old helper files in ComfyUI's input folder and expired studio trash,
+    as computed by cleanup.plan with the values of the settings page. History is cut by snapshot(), proxies by
+    editor_proxy.sweep_old()."""
+    try:
+        import cleanup, lineage, trash                    # (late: they read this module's folders)
+        trash.repair()
+        n = cleanup.execute(cleanup.plan(rules=("uploads", "input", "trash")))
         if n:
             log("cleanup: %d unused media files removed" % n)
-        import lineage                                    # (it reads this module's folders)
         lineage.prune_origins(lambda name: os.path.basename(name) == name
-                              and any(os.path.isfile(os.path.join(d, name)) for d in (IMG, AUD, C.INP)))
+                              and (any(os.path.isfile(os.path.join(d, name)) for d in (IMG, AUD, C.INP)) or trash.holds(name)))
     except Exception as e:
-        log("image cleanup failed: %s" % e)
+        log("cleanup failed: %s" % e)
 
 
 # ---------------------------------------------------------------- audio
@@ -398,6 +408,7 @@ def prepare_audio(name, start_s, duration_s):
     out_name = "a2v_%s.wav" % key
     os.makedirs(C.INP, exist_ok=True)
     out = os.path.join(C.INP, out_name)
+    C.touch(out)
     if not os.path.exists(out):
         cmd = [C.find_bin("ffmpeg"), "-y", "-v", "error", "-ss", "%.3f" % start_s, "-i", src,
                "-t", "%.3f" % duration_s, "-vn", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", out]

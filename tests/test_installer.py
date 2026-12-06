@@ -64,6 +64,21 @@ class TestEnvFile(unittest.TestCase):
 
 
 class TestModelsAndYaml(unittest.TestCase):
+    def test_other_gemma_quantisation_counts_as_found(self):
+        manifest = {"models": [{"id": "gemma3_text_encoder", "comfy_subdir": "text_encoders",
+                                "filenames": ["gemma_3_12B_it_fp8_scaled.safetensors"], "size_gb": 12.3, "recommended": True}]}
+        with tempfile.TemporaryDirectory() as td:
+            res = M.scan_models([], td, "", manifest)
+            self.assertFalse(res["models"][0]["found"])            # nothing there: the download stays preselected
+            enc = os.path.join(td, "models", "text_encoders")
+            os.makedirs(enc)
+            with open(os.path.join(enc, "gemma-3-12b-it-Q4_K_M.safetensors"), "wb") as f:
+                f.write(b"x" * 64)
+            res = M.scan_models([], td, "", manifest)
+            self.assertTrue(res["models"][0]["found"])
+            self.assertIn("gemma-3-12b-it-Q4_K_M", res["models"][0]["matched_path"])
+            self.assertTrue(os.path.isabs(res["models"][0]["matched_path"]))
+
     def test_scan_deduplication_and_part_ignore(self):
         manifest = {
             "models": [

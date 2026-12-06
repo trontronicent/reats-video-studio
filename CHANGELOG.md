@@ -68,3 +68,26 @@ Added since the version number was introduced:
   `STUDIO_HOST` and `STUDIO_*_DIR` (except `STUDIO_OUTPUT_DIR`) are dropped from `.env` on the next installer run.
 - When the GPU cannot be read, the size advisor plans for a small card instead of a fixed 24 GB.
 - Texts no longer use dashes as punctuation.
+- Installer: on a fresh install the Gemma 3 text encoder is preselected like the main checkpoint (without it nothing
+  renders), and another Gemma quantisation in `text_encoders` counts as found. Installing into a new ComfyUI folder shows
+  where it goes instead of an error, models without a download source say which folder they belong in, the summary shows
+  translated values, long paths wrap, and the remaining English labels, badges and folder dialogs are translated.
+- Face swap, restore and upscale models are also found in ComfyUI's own `models` folder, where the installer places them.
+- Tooltips for the prompt field, the grid source in the editor and the scale field of "Match format to picture"; the
+  sidebar footer wraps instead of being cut off; mode names are the same everywhere ("First + Last").
+- The unused legacy `index.html` in the project root is removed.
+- Security: the studio only answers its own pages. Requests from other web pages (Origin) and through foreign host
+  names (DNS rebinding) are refused; before, any open web page could delete library items or start ComfyUI with its own
+  arguments. Scripts on the same machine work as before.
+- The automatic cleanup in ComfyUI's `input` folder only removes the studio's own helper files (exact names), not the
+  user's files that happen to start with `pose_`, `motion_` and the like; the studio's `cont_` and `up_` copies are
+  cleaned up too now. Files the studio reuses count as used again, so a cleanup cannot take them from a job.
+- `COMFYUI_EXTRA_ARGS` keeps Windows paths intact (`D:\out` used to arrive as `D:out`).
+- Only the newest three `.env` backups are kept.
+- Settings page (⚙): cleanup rules (unused uploads, helper files in ComfyUI's `input`, history entries, editor proxies,
+  studio trash), the studio trash with restore, and the `.env` values. A change that would delete files which stayed so
+  far shows them first (count, size, examples) and moves them into the studio trash; restored files start a new grace
+  period. `.env` changes are checked (ports, folders, ffmpeg answering) and shown with their consequences (restart, new
+  address, library videos left in the old output folder, `extra_model_paths.yaml`, ComfyUI reachable from the network)
+  before anything is written, with a backup. Python paths and the ComfyUI folder stay in the installer; the HuggingFace
+  token is never sent to the page.

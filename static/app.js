@@ -83,12 +83,14 @@ const App = (() => {
     hidePv();
     if (EdSide.editing() !== (name === "editor")) { EdSide.setEditing(name === "editor"); renderLib(); }
     $("tab-tester").hidden = name !== "tester";
+    if ($("tab-settings")) $("tab-settings").hidden = name !== "settings";
     if (name === "tester") Tester.activate();
     else {
       Tester.deactivate();
       if (name === "images") Images.activate();
       else if (name === "media") { if (typeof MediaLib !== "undefined") MediaLib.activate(); }
       else if (name === "editor") { if (typeof Editor !== "undefined") Editor.activate(); }
+      else if (name === "settings") { if (typeof Settings !== "undefined") Settings.activate(); }
       else Create.activate();
     }
     setTimeout(() => VHeal.check(), 0);
@@ -301,6 +303,7 @@ const App = (() => {
     if (tab === "images") return "images";
     if (tab === "media") return "media";
     if (tab === "tester") return "tester";
+    if (tab === "settings") return "settings";
     return "video";
   }
 
@@ -386,9 +389,9 @@ const App = (() => {
         ]
       }];
     }
-    if (ctx === "tester") {
+    if (ctx === "tester" || ctx === "settings") {
       return [{
-        title: t("nav.tester"),
+        title: t(ctx === "tester" ? "nav.tester" : "nav.settings"),
         items: [
           ["Esc", t("keys.close_modal")],
         ]

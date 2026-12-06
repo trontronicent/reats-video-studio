@@ -21,6 +21,8 @@ except Exception:
 
 _LOADED = False
 ENV_PATH = ""
+LOADED: dict[str, str] = {}       # the .env values as read at start-up (the settings page compares them with the file)
+OVERRIDDEN: set[str] = set()      # keys a real environment variable overrides: the .env value has no effect
 
 
 def locate_env_file() -> str:
@@ -37,9 +39,14 @@ def load_env(force: bool = False) -> str:
         return ENV_PATH
     ENV_PATH = locate_env_file()
     vals, _warns, existed = read_env_file(ENV_PATH)
+    LOADED.clear()
+    OVERRIDDEN.clear()
     if existed:
+        LOADED.update(vals)
         for k, v in vals.items():
             if v != "":
+                if k in os.environ and os.environ[k] != v:
+                    OVERRIDDEN.add(k)
                 try:
                     os.environ.setdefault(k, v)
                 except (ValueError, OSError):

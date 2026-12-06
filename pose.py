@@ -538,7 +538,9 @@ def detection_canvas(w, h):
 def _comfy_input(prefix, key, ext):
     os.makedirs(C.INP, exist_ok=True)
     name = "%s_%s%s" % (prefix, hashlib.sha1(key.encode()).hexdigest()[:14], ext)
-    return name, os.path.join(C.INP, name)
+    path = os.path.join(C.INP, name)
+    C.touch(path, path + ".n")                    # reused: the cleanup must not take it from a running job
+    return name, path
 
 
 def write_video(frames, path, fps):

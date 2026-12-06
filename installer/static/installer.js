@@ -548,17 +548,17 @@
         </div>
         <div class="card">
           <h3>${esc(t("s1.driver"))} ${pill(g.nvidia_found && !g.needs_driver_update, g.needs_driver_update)}</h3>
-          <div>Driver: <b>${esc(g.driver_version || "-")}</b> · Max CUDA: <b>${esc(g.driver_cuda_max || "-")}</b></div>
-          <div class="hint">CUDA Toolkit (nvcc): ${g.nvcc_installed ? `v${esc(g.nvcc_version)}` : "not installed (optional)"}</div>
+          <div>${esc(t("ui.driver"))}: <b>${esc(g.driver_version || "-")}</b> · Max CUDA: <b>${esc(g.driver_cuda_max || "-")}</b></div>
+          <div class="hint">CUDA Toolkit (nvcc): ${g.nvcc_installed ? `v${esc(g.nvcc_version)}` : esc(t("ui.nvcc_none"))}</div>
         </div>
         <div class="card">
           <h3>${esc(t("s1.cpu"))} ${pill(cpu.is_64bit && cpu.logical_threads >= 8, cpu.is_64bit && cpu.logical_threads >= 4)}</h3>
           <div><b>${esc(cpu.name)}</b></div>
-          <div class="hint">${cpu.physical_cores} Cores / ${cpu.logical_threads} Threads · ${cpu.is_64bit ? "64-bit" : "32-bit"}</div>
+          <div class="hint">${esc(t("ui.cores_threads", { cores: cpu.physical_cores, threads: cpu.logical_threads }))} · ${cpu.is_64bit ? "64-bit" : "32-bit"}</div>
         </div>
         <div class="card">
           <h3>${esc(t("s1.ram"))} ${pill(sys.ram_total_gb >= 32, sys.ram_total_gb >= 16)}</h3>
-          <div><b>${sys.ram_total_gb} GB</b> total (${sys.ram_avail_gb} GB free) · Windows ${esc(sys.os_release)} (${esc(sys.arch)})</div>
+          <div><b>${esc(t("ui.ram_line", { total: sys.ram_total_gb, free: sys.ram_avail_gb }))}</b> · Windows ${esc(sys.os_release)} (${esc(sys.arch)})</div>
           ${sys.ram_total_gb < 32 ? `<div class="hint" style="color:var(--warn)">${esc(t("s1.ram_warn"))}</div>` : ""}
         </div>
       </div>
@@ -666,7 +666,7 @@
         <div class="field expert-only" style="margin-top:12px;margin-bottom:0">
           <label>${esc(t("s2.flux_py"))}</label>
           <div class="row-in">
-            <input id="in_flux_py" type="text" value="${esc(S.cfg.flux_python)}" placeholder="Optional">
+            <input id="in_flux_py" type="text" value="${esc(S.cfg.flux_python)}" placeholder="${esc(t("ui.optional"))}">
             <button class="btn sm" id="b_browse_flux" type="button">${esc(t("btn.browse"))}</button>
           </div>
         </div>
@@ -674,16 +674,16 @@
   }
 
   function renderPyProbe(py) {
-    if (!py.exists) return `<div class="pill err">✕ Python not found: ${esc(py.error || "")}</div>`;
+    if (!py.exists) return `<div class="pill err">✕ ${esc(t("ui.py_not_found"))}: ${esc(py.error || "")}</div>`;
     const torch = py.torch || {};
     const conflicts = py.conflicts || [];
     const toInstall = [...(py.missing_core || []), ...(S.cfg.install_image_faceswap_pkgs ? (py.missing_extra || []) : [])];
     return `
       <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px">
         <span class="pill ${py.version_ok ? "ok" : "err"}">Python ${esc(py.version)}</span>
-        <span class="pill ${py.is_venv || py.is_portable ? "ok" : "warn"}">${py.is_portable ? "Portable" : (py.is_venv ? "Venv" : "System Python")}</span>
-        <span class="pill ${torch.installed && torch.cuda_available ? "ok" : "warn"}">Torch ${esc(torch.version || "missing")} ${torch.cuda_available ? `(CUDA ${esc(torch.cuda_version)})` : "(no CUDA)"}</span>
-        <span class="pill ${py.missing_core.length === 0 ? "ok" : "info"}">${py.missing_core.length === 0 ? "Core packages OK" : `${py.missing_core.length} core pkg(s) missing`}</span>
+        <span class="pill ${py.is_venv || py.is_portable ? "ok" : "warn"}">${py.is_portable ? "Portable" : (py.is_venv ? "Venv" : t("ui.system_python"))}</span>
+        <span class="pill ${torch.installed && torch.cuda_available ? "ok" : "warn"}">Torch ${esc(torch.version || t("ui.missing"))} ${torch.cuda_available ? `(CUDA ${esc(torch.cuda_version)})` : `(${esc(t("ui.no_cuda"))})`}</span>
+        <span class="pill ${py.missing_core.length === 0 ? "ok" : "info"}">${esc(py.missing_core.length === 0 ? t("ui.core_ok") : t("ui.core_missing", { n: py.missing_core.length }))}</span>
       </div>
       ${toInstall.length && !S.cfg.venv_readonly ? `
         <div class="hint" style="margin-top:8px"><b>${esc(t("s2.will_install"))}:</b> <code>${esc(toInstall.join(", "))}</code></div>` : ""}
@@ -753,13 +753,18 @@
           const desc = S.lang === "de" ? n.desc_de : n.desc_en;
           return `<label class="chk">
             <input type="checkbox" data-cn="${esc(n.id)}" ${checked ? "checked" : ""} ${n.installed ? "disabled" : ""}>
-            <span><b>${esc(n.name)}</b> ${n.installed ? `<span class="pill ok">Installed</span>` : ""} · <span style="color:var(--mut)">${esc(desc)}</span></span>
+            <span><b>${esc(n.name)}</b> ${n.installed ? `<span class="pill ok">${esc(t("ui.installed"))}</span>` : ""} · <span style="color:var(--mut)">${esc(desc)}</span></span>
           </label>`;
         }).join("")}
       </div>`;
   }
 
   function renderComfyProbe(c) {
+    // a fresh install target is supposed to be missing or empty: that is the good case, not an error
+    if (S.cfg.comfy_action === "install" && S.cfg.comfy_dir && c.error !== "empty") {
+      if (!c.exists) return `<div style="margin-top:10px"><span class="pill info">⬇ ${esc(t("s3.install_here", { path: S.cfg.comfy_dir }))}</span></div>`;
+      if (c.error === "not_comfyui_dir") return `<div style="margin-top:10px"><span class="pill warn">${esc(t("s3.install_dir_exists", { path: S.cfg.comfy_dir }))}</span></div>`;
+    }
     if (c.error && c.error !== "not_comfyui_dir" && c.error !== "empty") {
       return `<div style="margin-top:10px"><span class="pill err">✕ ${esc(c.error)}</span></div>`;
     }
@@ -846,10 +851,13 @@
                         </div>
                         <div class="hint" style="margin-top:2px">${esc(desc)}</div>
                         ${m.found ? `<div class="model-meta" style="color:var(--ok)">✓ ${esc(t("s4.found_in"))}: ${esc(m.matched_path)}</div>` : ""}
+                        ${!m.found && !canDl && m.comfy_subdir ? `<div class="model-meta">${esc(t("s4.manual_place", {
+                          files: (m.filenames || []).slice(0, 1).join(""),
+                          dir: `${(S.cfg.comfy_dir || "ComfyUI").replace(/[\\/]+$/, "")}\\models\\${m.comfy_subdir.replace(/\//g, "\\")}` }))}</div>` : ""}
                       </div>
                       <div>
                         ${m.found
-                          ? `<span class="pill ok">✓ Ready</span>`
+                          ? `<span class="pill ok">✓ ${esc(t("ui.ready"))}</span>`
                           : (canDl
                             ? `<label class="chk" style="margin:0"><input type="checkbox" data-dlm="${esc(m.id)}" ${checked ? "checked" : ""}><span>${esc(t("s4.select_dl"))}</span></label>`
                             : `<span class="pill mut">${esc(t("s4.not_found"))}</span>`)}
@@ -875,7 +883,7 @@
         <div class="field expert-only" style="margin-top:12px;margin-bottom:0">
           <label>${esc(t("s4.hf_home"))}</label>
           <div class="row-in">
-            <input id="in_hf_home" type="text" value="${esc(S.cfg.hf_home)}" placeholder="Default (~/.cache/huggingface)">
+            <input id="in_hf_home" type="text" value="${esc(S.cfg.hf_home)}" placeholder="${esc(t("ui.hf_default"))}">
             <button class="btn sm" id="b_browse_hfhome" type="button">${esc(t("btn.browse"))}</button>
           </div>
         </div>
@@ -935,7 +943,7 @@
 
         <div class="field expert-only" style="margin-top:12px;margin-bottom:0">
           <label>${esc(t("s5.ffmpeg_path"))}</label>
-          <input id="in_ffmpeg" type="text" value="${esc(S.cfg.ffmpeg_path)}" placeholder="Auto-detect">
+          <input id="in_ffmpeg" type="text" value="${esc(S.cfg.ffmpeg_path)}" placeholder="${esc(t("ui.auto_detect"))}">
         </div>
       </div>`;
   }
@@ -1038,12 +1046,12 @@
 
       <div class="card">
         <div class="grid2" style="font-size:13px">
-          <div><span class="lbl">${esc(t("s6.summary_mode"))}</span><div><b>${esc(S.cfg.mode)}</b></div></div>
+          <div><span class="lbl">${esc(t("s6.summary_mode"))}</span><div><b>${esc(t({ fresh: "s0.mode_fresh", config_only: "s0.mode_config", repair_venv: "s0.mode_repair", manage_models: "s0.mode_models" }[S.cfg.mode] || S.cfg.mode))}</b></div></div>
           <div><span class="lbl">${esc(t("s6.summary_python"))}</span><div style="font-family:var(--mono);font-size:12px">${esc(S.cfg.venv_action === "create" ? S.cfg.venv_dir : S.cfg.python_path)}</div></div>
-          <div><span class="lbl">${esc(t("s6.summary_comfy"))}</span><div style="font-family:var(--mono);font-size:12px">${esc(S.cfg.comfy_dir)} (${esc(S.cfg.comfy_action)})</div></div>
+          <div><span class="lbl">${esc(t("s6.summary_comfy"))}</span><div style="font-family:var(--mono);font-size:12px">${esc(S.cfg.comfy_dir)} (${esc(t("ui.comfy_" + S.cfg.comfy_action))})</div></div>
           <div><span class="lbl">${esc(t("s6.summary_output"))}</span><div style="font-family:var(--mono);font-size:12px">${esc(S.cfg.output_dir)}</div></div>
           <div><span class="lbl">${esc(t("s6.summary_paths"))}</span><div>${S.probes.models ? esc(t("s6.summary_paths_with_models", { paths: S.cfg.model_search_paths.length, found: S.probes.models.found_count || 0 })) : esc(t("s6.summary_paths_val", { paths: S.cfg.model_search_paths.length }))}</div></div>
-          <div><span class="lbl">${esc(t("s6.summary_downloads"))}</span><div>${dlList.length ? `${dlList.length} model(s) (~${totalDlGb.toFixed(1)} GB)` : esc(t("s6.summary_none"))}</div></div>
+          <div><span class="lbl">${esc(t("s6.summary_downloads"))}</span><div>${dlList.length ? esc(t("ui.dl_summary", { n: dlList.length, gb: totalDlGb.toFixed(1) })) : esc(t("s6.summary_none"))}</div></div>
         </div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn pri" id="b_run_install" type="button" ${running || hasBlockers ? "disabled" : ""}>▶ ${esc(t("btn.start_install"))}</button>
@@ -1131,14 +1139,14 @@
     if (inVenvDir) inVenvDir.oninput = () => { S.cfg.venv_dir = inVenvDir.value; };
     const bBrowseVenv = $("b_browse_venv");
     if (bBrowseVenv) bBrowseVenv.onclick = async () => {
-      const p = await browseFolder("Select Venv Folder", S.cfg.venv_dir);
+      const p = await browseFolder(t("ui.pick_venv"), S.cfg.venv_dir);
       if (p) { S.cfg.venv_dir = p; renderStage(); }
     };
     const inPy = $("in_py_path");
     if (inPy) inPy.oninput = () => { S.cfg.python_path = inPy.value; S.probes.python = null; };
     const bBrowsePy = $("b_browse_py");
     if (bBrowsePy) bBrowsePy.onclick = async () => {
-      const p = await browseFolder("Select Existing Venv Folder", S.cfg.python_path);
+      const p = await browseFolder(t("ui.pick_existing_venv"), S.cfg.python_path);
       if (p) { S.cfg.python_path = p; S.probes.python = await api("/api/probe/python", { path: p }); renderStage(); }
     };
     document.querySelectorAll("[data-jump-step]").forEach((btn) => {
@@ -1176,7 +1184,7 @@
     if (inFlux) inFlux.oninput = () => { S.cfg.flux_python = inFlux.value; };
     const bBrowseFlux = $("b_browse_flux");
     if (bBrowseFlux) bBrowseFlux.onclick = async () => {
-      const p = await browseFolder("Select FLUX Venv Folder", S.cfg.flux_python);
+      const p = await browseFolder(t("ui.pick_flux"), S.cfg.flux_python);
       if (p) { S.cfg.flux_python = p; renderStage(); }
     };
 
@@ -1189,7 +1197,7 @@
     if (inComfyPort) inComfyPort.oninput = () => { S.cfg.comfy_port = portValue(inComfyPort.value); S.probes.comfy = null; renderStepper(); };
     const bBrowseComfy = $("b_browse_comfy");
     if (bBrowseComfy) bBrowseComfy.onclick = async () => {
-      const p = await browseFolder("Select ComfyUI Folder", S.cfg.comfy_dir);
+      const p = await browseFolder(t("ui.pick_comfy"), S.cfg.comfy_dir);
       if (p) {
         setComfyDir(p);
         S.probes.comfy = await api("/api/probe/comfyui", { path: p, port: S.cfg.comfy_port });
@@ -1221,7 +1229,7 @@
     // Step 4: Model Search Paths & HF Token
     const bAddPath = $("b_add_path");
     if (bAddPath) bAddPath.onclick = async () => {
-      const p = await browseFolder("Add Model Search Folder");
+      const p = await browseFolder(t("ui.pick_model_add"));
       S.cfg.model_search_paths.push(p || "");
       renderStage();
       if (p) await scanModels();
@@ -1234,7 +1242,7 @@
     document.querySelectorAll("[data-sp-browse]").forEach((btn) => {
       btn.onclick = async () => {
         const idx = Number(btn.dataset.spBrowse);
-        const p = await browseFolder("Select Model Folder", S.cfg.model_search_paths[idx]);
+        const p = await browseFolder(t("ui.pick_model"), S.cfg.model_search_paths[idx]);
         if (p) { S.cfg.model_search_paths[idx] = p; await scanModels(); }
       };
     });
@@ -1273,7 +1281,7 @@
     if (inHfHome) inHfHome.oninput = () => { S.cfg.hf_home = inHfHome.value; };
     const bBrowseHfHome = $("b_browse_hfhome");
     if (bBrowseHfHome) bBrowseHfHome.onclick = async () => {
-      const p = await browseFolder("Select HuggingFace Cache Folder", S.cfg.hf_home);
+      const p = await browseFolder(t("ui.pick_hf"), S.cfg.hf_home);
       if (p) { S.cfg.hf_home = p; await scanModels(); }
     };
 
@@ -1282,7 +1290,7 @@
     if (inOut) inOut.oninput = () => { S.cfg.output_dir = inOut.value; S.outEdited = true; S.probes.output = null; };
     const bBrowseOut = $("b_browse_out");
     if (bBrowseOut) bBrowseOut.onclick = async () => {
-      const p = await browseFolder("Select Output Folder", S.cfg.output_dir);
+      const p = await browseFolder(t("ui.pick_output"), S.cfg.output_dir);
       if (p) { S.cfg.output_dir = p; S.outEdited = true; S.probes.output = await api("/api/probe/path", { path: p }); renderStage(); }
     };
     const bCheckOut = $("b_check_out");
@@ -1350,7 +1358,7 @@
 
       <h4>★ ${esc(t("modal.credits_3p_h"))}</h4>
       <table class="credit-tbl">
-        <thead><tr><th>Component</th><th>Role</th><th>License</th></tr></thead>
+        <thead><tr><th>${esc(t("ui.col_component"))}</th><th>${esc(t("ui.col_role"))}</th><th>${esc(t("ui.col_license"))}</th></tr></thead>
         <tbody>
           ${cr.third_party.map((c) => `
             <tr>

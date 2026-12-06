@@ -3,11 +3,12 @@
 Run with the ComfyUI venv python:  venv\\Scripts\\python.exe video_studio\\server.py   ->  http://127.0.0.1:8190
 Tabs: Create (prompt ComfyUI with every LTX option, library) and Limit Tester (sweep until VRAM/RAM limits).
 """
-import atexit, json, mimetypes, os, re, threading, time, traceback, urllib.parse
+import atexit, json, mimetypes, os, re, subprocess, threading, time, traceback, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import advisor
 import audio_library
+import cleanup
 import common as C
 import create
 import drafts
@@ -15,6 +16,7 @@ import editor
 import editor_export
 import editor_proxy
 import editor_titles
+import envedit
 import video_import
 import image_gen
 import img_library
@@ -22,7 +24,9 @@ import lineage
 import loop_detector
 import music_import
 import pose
+import settings
 import tester
+import trash
 
 UI_PORT = C.CFG.get_int("STUDIO_PORT", 8190)
 STARTING = {"on": False, "error": "", "error_key": "", "error_params": {}}
@@ -90,13 +94,57 @@ AUDIO_MIME = {".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg", 
               ".wav": "audio/wav", ".mp3": "audio/mpeg"}       # Windows mimetypes reads the registry and gets some of these wrong
 
 
+def trash_ids(v):
+    """Trash entry ids from a request: a list of strings, else none (never a string, `in` would match substrings)."""
+    return [i for i in v if isinstance(i, str)] if isinstance(v, list) else []
+
+
 def safe_join(base, rel):
     f = os.path.realpath(os.path.join(base, urllib.parse.unquote(rel)))
     return f if (f == base or f.startswith(base + os.sep)) and os.path.isfile(f) else None
 
 
+LOCAL_NAMES = ("127.0.0.1", "localhost", "::1")
+
+
+def _hostname(netloc):
+    """'localhost:8190' -> 'localhost', '[::1]:8190' -> '::1'; '' when it cannot be read."""
+    try:
+        return (urllib.parse.urlsplit("//" + netloc).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def request_allowed(host, origin):
+    """Only the studio's own pages may talk to it. The Host check stops DNS rebinding (a foreign name that resolves
+    to 127.0.0.1), the Origin check stops other web pages from sending requests. Clients without these headers
+    (scripts, tests) are not browsers and pass."""
+    if host and _hostname(host) not in LOCAL_NAMES:
+        return False
+    if origin is None:
+        return True
+    o = urllib.parse.urlsplit(origin.strip())
+    if o.scheme not in ("http", "https") or (o.hostname or "").lower() not in LOCAL_NAMES:
+        return False                                  # also "null" (sandboxed frames, file:// pages)
+    return not host or o.netloc.lower() == host.strip().lower()
+
+
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        if request_allowed(self.headers.get("Host"), self.headers.get("Origin")):
+            return True
+        try:                                          # read a small body away: closing on unread data resets the socket
+            n = int(self.headers.get("Content-Length") or 0)
+            if 0 < n <= 2 ** 20:
+                self.rfile.read(n)
+        except (ValueError, OSError):
+            pass
+        self.send_error(403, "Request from a foreign page or host refused")
+        return False
 
     def log_message(self, *a):
         pass
@@ -336,6 +384,13 @@ class H(BaseHTTPRequestHandler):
             elif p.startswith("/out/"):
                 f = safe_join(C.OUT, p[5:])
                 self.send_file(f) if f else self.send(404, {"error": "not found"})
+            elif p == "/api/settings":
+                self.send(200, {"values": settings.current(), "schema": settings.schema(), "broken": settings.STATE["broken"],
+                                "busy": cleanup.busy()})
+            elif p == "/api/trash":
+                self.send(200, trash.summary())
+            elif p == "/api/settings/env":
+                self.send(200, envedit.load())
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_get())
             elif p == "/api/draft":
@@ -551,6 +606,29 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, pose.render_data(b))
             elif p == "/api/create/upscale":
                 self.send(200, create.submit_upscale(b))
+            elif p == "/api/settings/preview":
+                vals = b.get("values") if isinstance(b.get("values"), dict) else {}
+                errs = settings.validate(vals)
+                self.send(200, {"errors": errs, "preview": cleanup.summary([] if errs else cleanup.preview(vals)), "busy": cleanup.busy()})
+            elif p == "/api/settings/save":
+                code, payload = cleanup.save_settings(b)
+                self.send(code, payload)
+            elif p in ("/api/settings/env/preview", "/api/settings/env/save"):
+                base, changes = b.get("base"), b.get("changes") or {}
+                if not isinstance(changes, dict):
+                    raise C.Msg("err.env_invalid", "Some values are not valid")
+                fn = envedit.preview if p.endswith("/preview") else envedit.save
+                self.send(200, fn(base if isinstance(base, str) else "", changes))
+            elif p == "/api/settings/open_installer":
+                if "systemprofile" in os.environ.get("USERPROFILE", "").lower():
+                    raise C.Msg("err.installer_no_desktop", "The studio runs without a desktop: start install.bat yourself")
+                subprocess.Popen(["cmd", "/c", "start", "", os.path.join(C.HERE, "install.bat")], cwd=C.HERE,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                self.send(200, {"ok": True})
+            elif p == "/api/trash/restore":
+                self.send(200, cleanup.restore(trash_ids(b.get("ids"))))
+            elif p == "/api/trash/empty":                     # no "ids": everything; anything but a list: nothing
+                self.send(200, {"deleted": trash.empty(None if "ids" not in b else trash_ids(b["ids"]))})
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_set(b))
             elif p == "/api/draft":

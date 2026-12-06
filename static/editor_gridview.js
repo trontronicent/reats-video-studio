@@ -18,7 +18,7 @@ const EdGridView = (() => {
     box = $("ed_gridv");
     if (!box) return;
     box.innerHTML = `<div class="ed-cvbar">
-        <select id="gv_src" class="cv-clip"></select>
+        <select id="gv_src" class="cv-clip" data-i18n-title="gv.src_tip"></select>
         <small id="gv_info" class="gv-info"></small>
         <span class="grow"></span>
         <button class="btn sm ghost" id="gv_x2" data-i18n-title="gv.x2_tip">×2</button>

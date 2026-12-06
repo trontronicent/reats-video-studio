@@ -51,6 +51,9 @@ def _extra_search_dirs(subdirs: tuple[str, ...]) -> list[str]:
     # FACESWAP_MODEL_DIRS feeds only face swap, restore and upscale models (e.g. an A1111/Forge "models" folder)
     # without leaking them into the video model menus the way MODEL_SEARCH_PATHS would.
     raw = ";".join(os.environ.get(k, "").strip() for k in ("FACESWAP_MODEL_DIRS", "MODEL_SEARCH_PATHS"))
+    # ComfyUI's own models folder last: the installer checks and places these models in <ComfyUI>\models\<subdir>
+    comfy = os.environ.get("COMFYUI_DIR", "").strip() or os.path.join(os.path.dirname(HERE), "ComfyUI")
+    raw += ";" + os.path.join(comfy, "models")
     out = []
     for base in raw.split(";"):
         b = base.strip().strip('"').strip("'")

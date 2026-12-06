@@ -3,7 +3,7 @@ resource sampling (VRAM / RAM / RSS / swap), RAM guard, progress events via Comf
 
 Only one job (limit-test sweep OR create job) may own the ComfyUI server at a time (see BUSY).
 """
-import asyncio, collections, glob, json, os, shlex, subprocess, threading, time, urllib.error, urllib.request, uuid
+import asyncio, collections, glob, json, os, subprocess, threading, time, urllib.error, urllib.request, uuid
 
 import psutil
 
@@ -57,6 +57,16 @@ def log(msg):
     with LK:
         LOG.append("%s  %s" % (time.strftime("%H:%M:%S"), msg))
     print(msg, flush=True)
+
+
+def touch(*paths):
+    """Mark files that are reused (same content, same name) as used now: the cleanup goes by modification time."""
+    for p in paths:
+        try:
+            if os.path.isfile(p):
+                os.utime(p)
+        except OSError:
+            pass
 
 
 def find_bin(name):
@@ -461,11 +471,34 @@ def free_port(port):
         time.sleep(1)
 
 
+def split_args(s):
+    """Split COMFYUI_EXTRA_ARGS the way people type them on Windows: spaces separate, double or single quotes group
+    (and are removed), backslashes stay literal. shlex.split would turn D:\\out into D:out."""
+    out, cur, quote, has = [], [], None, False
+    for ch in str(s or ""):
+        if quote:
+            if ch == quote:
+                quote = None
+            else:
+                cur.append(ch)
+        elif ch in "\"'":
+            quote, has = ch, True
+        elif ch.isspace():
+            if cur or has:
+                out.append("".join(cur))
+            cur, has = [], False
+        else:
+            cur.append(ch)
+    if cur or has:
+        out.append("".join(cur))
+    return out
+
+
 def start_server(port, args=""):
     stop_server()
     SRV.update(port=int(port), args=args or "")
     free_port(int(port))
-    extra = shlex.split(args or "")
+    extra = split_args(args)
     cmd = [PY, "main.py", "--port", str(int(port))] + extra
     # a custom STUDIO_OUTPUT_DIR must also be where ComfyUI writes, else finished videos are "not found"
     if os.path.normcase(OUT) != os.path.normcase(os.path.realpath(os.path.join(COMFY, "output"))) \

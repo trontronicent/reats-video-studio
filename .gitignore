@@ -21,3 +21,7 @@ venv/
 ComfyUI/
 poses.json
 installer-testing.md
+settings.json
+settings.json.tmp
+trash/
+docs/

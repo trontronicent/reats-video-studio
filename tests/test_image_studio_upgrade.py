@@ -85,6 +85,51 @@ class TestImageLibraryAndNormalize(unittest.TestCase):
         self.assertEqual(p_all["faceswap"]["faces_index"], [-1])
 
 
+class TestFaceSwapModelPlacement(unittest.TestCase):
+    """The installer tells users to put face swap models into <ComfyUI>\\models\\<comfy_subdir>: the engine must find them there."""
+
+    def test_engine_finds_models_where_the_installer_places_them(self):
+        import faceswap_engine as fe
+        with open(os.path.join(HERE, "installer", "manifest.json"), encoding="utf8") as fh:
+            man = json.load(fh)
+        models = {m["id"]: m for m in man["models"]}
+        keys = {"faceswap_inswapper": "swapper", "faceswap_det": "det", "faceswap_rec": "rec",
+                "faceswap_gfpgan": "gfpgan", "faceswap_codeformer": "codeformer", "image_realesrgan": "upscalers"}
+        tmp = tempfile.mkdtemp(prefix="vs_test_fsplace_")
+        comfy = os.path.join(tmp, "ComfyUI")
+        for mid in keys:
+            m = models[mid]
+            d = os.path.join(comfy, "models", *m["comfy_subdir"].split("/"))
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, m["filenames"][0]), "wb").close()
+        clear = [k for k in os.environ if k.startswith("VIDEO_STUDIO_") and k.endswith("_MODEL")]
+        clear += ["FACESWAP_MODEL_DIRS", "MODEL_SEARCH_PATHS"]
+        saved = {k: os.environ.get(k) for k in clear + ["COMFYUI_DIR", "USERPROFILE", "HOME"]}
+        old_here = fe.HERE
+        try:
+            for k in clear:
+                os.environ.pop(k, None)
+            os.environ["COMFYUI_DIR"] = comfy
+            os.environ["USERPROFILE"] = os.environ["HOME"] = os.path.join(tmp, "home")
+            fe.HERE = os.path.join(tmp, "studio")
+            found = fe.discover_models()
+        finally:
+            fe.HERE = old_here
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            shutil.rmtree(tmp, ignore_errors=True)
+        root = os.path.join(comfy, "models")
+        for mid, key in keys.items():
+            got = found[key]
+            if isinstance(got, dict):
+                got = got.get(models[mid]["filenames"][0], "")
+            self.assertTrue(got and os.path.normcase(got).startswith(os.path.normcase(root)),
+                            "%s not found under ComfyUI\\models\\%s (got %r)" % (mid, models[mid]["comfy_subdir"], got))
+
+
 class TestFaceSwapPixelDiff(unittest.TestCase):
     def test_swap_changes_main_face_significantly(self):
         import faceswap_engine as fe

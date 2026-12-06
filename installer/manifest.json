@@ -118,7 +118,7 @@
       "name": "Gemma 3 12B Text Encoder (FP8)",
       "category": "core_video",
       "required": false,
-      "recommended": false,
+      "recommended": true,
       "comfy_subdir": "text_encoders",
       "filenames": ["gemma_3_12B_it_fp8_scaled.safetensors"],
       "size_gb": 12.3,

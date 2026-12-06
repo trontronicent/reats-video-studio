@@ -218,6 +218,14 @@ def scan_models(
                             })
 
         found = len(matches) > 0
+        if not found and m.get("id") == "gemma3_text_encoder":
+            # any Gemma 3 quantisation already in text_encoders does the job: do not push a 12 GB download onto it
+            other = modelpaths.gemma_encoders(comfy_dir, search_paths if isinstance(search_paths, list) else [])
+            if other:
+                found = True
+                fp = os.path.join(comfy_dir or "", "models", "text_encoders", other[0])
+                matches = [{"path": os.path.normpath(fp) if os.path.isfile(fp) else os.path.join("text_encoders", other[0]),
+                            "root": "", "size_gb": 0.0}]
         saved = float(m.get("size_gb") or 0.0) if found else 0.0
         total_saved_gb += saved
         results.append({

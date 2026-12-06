@@ -188,6 +188,7 @@ def prepare_images(p):
         ext = os.path.splitext(src)[1] or ".mp4"
         pr["cont"] = "cont_%s%s" % (drafts.hashlib.sha1(("%s|%s" % (p["src_rel"], os.path.getmtime(src))).encode()).hexdigest()[:12], ext)
         dst = os.path.join(C.INP, pr["cont"])
+        C.touch(dst)
         if not os.path.exists(dst):
             os.makedirs(C.INP, exist_ok=True)
             drafts.shutil.copyfile(src, dst)
@@ -911,6 +912,7 @@ def submit_upscale(raw):
     ext = os.path.splitext(src_path)[1] or ".mp4"
     inp_name = "up_%s%s" % (drafts.hashlib.sha1(("%s|%s" % (src["rel"], os.path.getmtime(src_path))).encode()).hexdigest()[:12], ext)
     dst = os.path.join(C.INP, inp_name)
+    C.touch(dst)
     if not os.path.exists(dst):
         os.makedirs(C.INP, exist_ok=True)
         drafts.shutil.copyfile(src_path, dst)
