@@ -130,6 +130,10 @@ Everything since 0.8.0.
 - **README** for testers in English and German: requirements, installation, first steps, updating and reporting problems.
 - **Updating:** release ZIPs never contain user files, so a new ZIP can be unpacked over an existing install (or use
   `git pull`), then the installer's "Check & Repair Venv" brings requirements and launcher up to date.
+- **Tests for everyone who clones:** `tests\run_tests.ps1` runs the Python, JavaScript and translation tests, `-Ui`
+  adds browser tests (Playwright in Microsoft Edge) that click through every tab in English and German at three window
+  sizes and through the main flows, on a throwaway copy of the studio with tiny test media. The README explains which
+  download contains the tests (only a Git clone, not the ZIP) and how to run them.
 
 ## 0.8.0 (pre-release)
 

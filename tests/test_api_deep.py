@@ -114,6 +114,9 @@ class TestDeepFaceSwap(unittest.TestCase):
         import faceswap_engine as fe
         if not fe.model_status()["available"]:
             self.skipTest("FaceSwap ONNX models not present")
+        import importlib.util
+        if importlib.util.find_spec("onnxruntime") is None:
+            self.skipTest("onnxruntime is not installed in this Python (face swap runs in the Image Studio's Python)")
 
         import numpy as np
         from PIL import Image

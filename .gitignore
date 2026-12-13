@@ -21,6 +21,7 @@ venv/
 ComfyUI/
 poses.json
 installer-testing.md
+CODE_REVIEW.md
 settings.json
 settings.json.tmp
 trash/
@@ -30,3 +31,8 @@ models/
 .venv/
 dist/
 *.tmp
+
+# browser tests (tests/ui): installed packages and run results
+tests/ui/node_modules/
+tests/ui/test-results/
+tests/ui/playwright-report/

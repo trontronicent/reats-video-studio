@@ -42,12 +42,12 @@ Measured on an RTX 4090 (24 GB) with 64 GB RAM: 1280x704 up to 16 seconds per cl
 
 ## Installation
 
-1. Get the studio:
-   - **ZIP:** download `reats-video-studio-<version>.zip` from the
-     [releases](https://github.com/trontronicent/reats-video-studio/releases) and unpack it,
+1. Get the studio. There are two ways, see also [Which download?](#which-download):
+   - **ZIP (without tests, right for most people):** download `reats-video-studio-<version>.zip`
+     from the [releases](https://github.com/trontronicent/reats-video-studio/releases) and unpack it,
      for example to `C:\AI\reats-video-studio`. Avoid folders that need admin rights
      (such as `C:\Program Files`).
-   - **Git:** `git clone https://github.com/trontronicent/reats-video-studio.git`
+   - **Git (with tests):** `git clone https://github.com/trontronicent/reats-video-studio.git`
 2. Double click **`install.bat`**. It opens the installer in your browser
    (`http://127.0.0.1:8199`). If no suitable Python is found, it fetches its own copy into
    `.installer_runtime\` without touching your system.
@@ -56,6 +56,29 @@ Measured on an RTX 4090 (24 GB) with 64 GB RAM: 1280x704 up to 16 seconds per cl
    For every model it shows where it comes from and under which license it stands.
 4. At the end, start the studio with the launcher the installer created. It opens at
    `http://127.0.0.1:8190`. ComfyUI runs in the background on port 8189.
+
+## Which download?
+
+| | ZIP from the releases | Git clone |
+|---|---|---|
+| For whom | everyone who simply wants to **use** the studio | everyone who wants to **develop** or **run the tests** |
+| Contains | the studio and the installer | all of that, plus the `tests\` folder and the helper scripts in `tools\` |
+| Needs | nothing extra | [Git for Windows](https://git-scm.com/download/win) |
+| Updating | unpack the new ZIP over it | `git pull` |
+
+The green **Code → Download ZIP** button on GitHub also gives you the version **without** tests.
+You only get the tests through `git clone`.
+
+How to clone the project with tests:
+
+1. Install [Git for Windows](https://git-scm.com/download/win) (just keep clicking "Next").
+2. Open the folder where the studio should live, for example `C:\AI`. Type `powershell` into the
+   Explorer address bar and press Enter. A blue window opens in that folder.
+3. Type this and press Enter:
+   ```powershell
+   git clone https://github.com/trontronicent/reats-video-studio.git
+   ```
+4. Continue with the [installation](#installation) from step 2 (`install.bat`).
 
 ## First steps
 
@@ -75,6 +98,55 @@ Your own files (library, drafts, `.env`, settings, output, models) are never par
 
 Then start `install.bat` again and choose **Check & Repair Venv**. That installs new
 requirements and refreshes the launcher. Read [CHANGELOG.md](CHANGELOG.md) to see what changed.
+
+## Running the tests (optional)
+
+The tests check automatically that the studio still works, for example after a change of your own
+or an update. You do not need them for normal use. They are only part of the
+[Git clone](#which-download), not of the ZIP.
+
+**Your data is safe.** The tests work in their own temporary folders, and the browser tests start a
+separate copy of the studio on a free port. Your library, drafts, settings and your running studio
+are not touched, and nothing is generated.
+
+**Once, before the first run:**
+
+1. The studio must have been set up once with `install.bat` (the tests use its Python).
+2. For the JavaScript and browser tests: install [Node.js](https://nodejs.org)
+   (the "LTS" version, just keep clicking "Next").
+
+**Starting the tests:** in the studio folder, type `powershell` into the Explorer address bar,
+press Enter and type one of these commands:
+
+- **Basic tests** (Python, JavaScript, translations, takes about 1 to 2 minutes):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1
+  ```
+- **Basic tests and browser tests** (about 1 minute more):
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 -Ui
+  ```
+- **Only the browser tests:**
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 -OnlyUi
+  ```
+
+At the end it says **All tests passed.** in green, or in red which part failed.
+
+**What the browser tests do:** they open the studio invisibly in Microsoft Edge, click through
+every part, in English and German and at three window sizes, and check for example that nothing
+sticks out of the window, that every text is translated and that filters, settings, the editor
+and the export work. Sound always stays muted. The first time, the script downloads the test tool
+Playwright (about 20 MB, only into the `tests\ui` folder).
+
+**When a browser test fails:** a screenshot and a recording are saved for every failure.
+Open an overview with:
+```powershell
+cd tests\ui
+npx playwright show-report
+```
+More options (watching along, single tests, a run against a copy of your real library) are in
+[tests/ui/README.md](tests/ui/README.md).
 
 ## Reporting a problem
 

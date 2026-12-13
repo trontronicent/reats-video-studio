@@ -1,0 +1,15 @@
+{
+  "name": "reats-video-studio-ui-tests",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests for Reat's Video Studio (Playwright). See README.md in this folder.",
+  "scripts": {
+    "ui": "playwright test",
+    "ui:headed": "playwright test --headed",
+    "ui:report": "playwright show-report",
+    "ui:install": "playwright install chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
+  }
+}

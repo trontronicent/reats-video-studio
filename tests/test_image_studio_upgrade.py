@@ -135,6 +135,9 @@ class TestFaceSwapPixelDiff(unittest.TestCase):
         import faceswap_engine as fe
         if not fe.model_status()["available"]:
             self.skipTest("FaceSwap ONNX models not present")
+        import importlib.util
+        if importlib.util.find_spec("onnxruntime") is None:
+            self.skipTest("onnxruntime is not installed in this Python (face swap runs in the Image Studio's Python)")
         src_p = os.path.join(HERE, "img_library", "lib_d746bbbef6d9_5dc1.jpg")
         tgt_p = os.path.join(HERE, "img_library", "genera_431c827e7f.png")
         if not (os.path.isfile(src_p) and os.path.isfile(tgt_p)):
