@@ -86,4 +86,20 @@ test("snap frames and nearest point", () => {
   assert.deepStrictEqual(fr.slice(0, 4), [6, 18, 30, 42]);
   assert.strictEqual(G.nearest(g, 24, 20, "1/4"), 18);
   assert.strictEqual(G.nearest(g, 24, 20, "bar"), 6);
+  assert.strictEqual(G.stepPoint(g, 24, 18, 1, "1/4"), 30);
+  assert.strictEqual(G.stepPoint(g, 24, 18, -1, "1/4"), 6);
+  assert.strictEqual(G.stepPoint(g, 24, 6, 1, "bar"), 54);
+});
+
+test("makeConstant flattens multi-anchor grid using current section tempo and phase", () => {
+  const g = two();                                                       // section 0: 120 BPM (0.5s), section 1: 160 BPM (0.375s)
+  const c0 = G.makeConstant(g, 4);
+  assert.strictEqual(c0.anchors.length, 2);
+  near(G.bpmAt(c0, 0), 120, 1e-3);
+  near(G.timeOf(c0, 4), 3, 1e-3);
+  const c1 = G.makeConstant(g, 12);
+  assert.strictEqual(c1.anchors.length, 2);
+  near(G.bpmAt(c1, 0), 160, 1e-3);
+  near(G.timeOf(c1, 12), 6.5, 1e-3);
+  assert.strictEqual(G.makeConstant(c0, 0), null);                       // already constant
 });

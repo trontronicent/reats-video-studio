@@ -441,6 +441,3 @@ def category_delete(cat_id):
             if it.get("category") == cat_id:
                 it["category"] = "generated"
         _save()
-
-
-load()

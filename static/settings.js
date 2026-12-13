@@ -10,6 +10,7 @@ const Settings = (() => {
     ["env.g_programs", ["FFMPEG_PATH", "FFPROBE_PATH"]],
     ["env.g_hf", ["HF_HOME", "HF_TOKEN"]],
   ];
+  const NEVER = 0;                       // "do not delete automatically" (history: keep every entry)
   let S = null, E = null, wired = false;
   const msg = e => I18N.msg({ key: e.key, params: e.params || {}, error: "" });
   // sizes: small files must not read "0.0 MB"
@@ -19,17 +20,23 @@ const Settings = (() => {
   /* ---------------------------------------------------------------- cleanup */
   function renderFields() {
     $("set_fields").innerHTML = FIELDS.map(([k, unit]) => {
-      const sc = S.schema[k], tip = esc(t("set." + k + "_tip"));
+      const sc = S.schema[k], tip = esc(t("set." + k + "_tip")), off = S.values[k] === NEVER;
+      const nv = k === "history_keep" ? "set.never_keep" : "set.never";
       return `<div class="set-row" data-k="${k}"><label for="set_${k}" title="${tip}">${esc(t("set." + k))}</label>
-        <input type="number" id="set_${k}" min="${sc.min}" max="${sc.max}" step="1" value="${S.values[k]}" title="${tip}">
-        <span>${esc(t(unit))}</span><span class="def">${esc(t("set.default", { v: sc.default }))}</span></div>`;
+        <input type="number" id="set_${k}" min="${sc.min}" max="${sc.max}" step="1" value="${off ? sc.default : S.values[k]}" title="${tip}" ${off ? "disabled" : ""}>
+        <span>${esc(t(unit))}</span><span class="def">${esc(t("set.default", { v: sc.default }))}</span>
+        <label class="never" title="${esc(t(nv + "_tip"))}"><input type="checkbox" id="set_${k}_never" ${off ? "checked" : ""}> ${esc(t(nv))}</label></div>`;
     }).join("");
+    for (const [k] of FIELDS) $("set_" + k + "_never").onchange = e => { $("set_" + k).disabled = e.target.checked; };
     $("set_broken").hidden = !S.broken;
     $("set_busy").hidden = !S.busy;
   }
   function readFields() {
     const v = {};
-    for (const [k] of FIELDS) { const raw = $("set_" + k).value.trim(); v[k] = /^-?\d+$/.test(raw) ? parseInt(raw, 10) : raw; }
+    for (const [k] of FIELDS) {
+      if ($("set_" + k + "_never").checked) { v[k] = NEVER; continue; }
+      const raw = $("set_" + k).value.trim(); v[k] = /^-?\d+$/.test(raw) ? parseInt(raw, 10) : raw;
+    }
     return v;
   }
   function showErrors(errs) {
@@ -41,10 +48,10 @@ const Settings = (() => {
     });
   }
   function warnBody(pv, trashDays) {
-    const until = new Date(Date.now() + trashDays * 86400000).toLocaleDateString(I18N.lang());
+    const until = trashDays === NEVER ? "" : new Date(Date.now() + trashDays * 86400000).toLocaleDateString(I18N.lang());
     const lines = Object.entries(pv.rules).map(([r, x]) =>
       `<li>${esc(t("set.warn_line", { rule: t("set.rule_" + r), n: x.count, mb: mb(x.mb, x.count) }))}<div class="ex">${x.examples.map(esc).join(", ")}${x.count > x.examples.length ? ", …" : ""}</div></li>`);
-    return `<p>${esc(t("set.warn_intro"))}</p><ul>${lines.join("")}</ul><p>${esc(t("set.warn_trash", { date: until }))}</p>`
+    return `<p>${esc(t("set.warn_intro"))}</p><ul>${lines.join("")}</ul><p>${esc(until ? t("set.warn_trash", { date: until }) : t("set.warn_trash_never"))}</p>`
       + (pv.rules.trash ? `<p class="note">${esc(t("set.warn_gone"))}</p>` : "");
   }
   function confirmCleanup(pv, trashDays) {
@@ -181,10 +188,30 @@ const Settings = (() => {
     };
   }
   async function loadEnv() { E = await get("/api/settings/env"); renderEnv(); }
+  /* ---------------------------------------------------------------- bug report */
+  // the ZIP is built on demand (GPU probe included, a second or two) and saved like any download
+  async function saveDiagnostics() {
+    const b = $("about_diag"), label = b.textContent;
+    b.disabled = true; b.textContent = t("about.diag_busy");
+    try {
+      const r = await fetch("/api/diagnostics");
+      if (!r.ok) throw new Error(r.status + " " + r.statusText);
+      const name = (/filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "") || [])[1] || "diagnostics.zip";
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast(t("about.diag_done", { name }));
+    } catch (e) { toast(e.message, true); }
+    finally { b.disabled = false; b.textContent = label; }
+  }
+
   async function openInstaller() { try { await post("/api/settings/open_installer", {}); } catch (e) { toast(e.message, true); } }
 
   /* ---------------------------------------------------------------- page */
   async function load() {
+    const st = App.getStatus && App.getStatus();
+    $("about_ver").textContent = st && st.version ? t("about.ver", { v: st.version }) : "";
     S = await get("/api/settings");
     renderFields();
     await loadTrash();
@@ -198,6 +225,7 @@ const Settings = (() => {
     $("set_empty").onclick = emptyTrash;
     $("env_save").onclick = saveEnv;
     $("env_installer").onclick = openInstaller;
+    $("about_diag").onclick = saveDiagnostics;
     window.addEventListener("vs:lang", relabel);
   }
   // language switch: render again in the new language, keeping what was typed and ticked

@@ -88,7 +88,7 @@ def test_image_gen_options_and_normalize():
     k4 = next(m for m in opts["models"] if m["key"] == "klein-4b")
     assert isinstance(k4["cached"], bool), k4               # whether it is cached depends on the machine
     if not (opts["available"] and k4["cached"]):
-        print("note: FLUX Python or FLUX.2-klein-4B weights not found here, availability not checked")
+        print("note: ComfyUI or the FLUX.2 Klein 4B files not found here, availability not checked")
 
     p = image_gen.normalize({"prompt": "cinematic neon alley", "width": 1000, "height": 500, "count": 3})
     assert p["width"] % 32 == 0 and p["height"] % 32 == 0, p
@@ -96,6 +96,7 @@ def test_image_gen_options_and_normalize():
 
 
 def test_flux_python_accepts_venv_folder():
+    """STUDIO_FLUX_PYTHON now only picks the Face Swap interpreter; a venv folder still works."""
     import tempfile
     from unittest import mock
     with tempfile.TemporaryDirectory() as td:
@@ -103,9 +104,9 @@ def test_flux_python_accepts_venv_folder():
         os.makedirs(os.path.dirname(exe))
         open(exe, "w").close()
         with mock.patch.dict(os.environ, {"STUDIO_FLUX_PYTHON": td, "VIDEO_STUDIO_FLUX_PYTHON": ""}):
-            assert image_gen._find_flux_python() == exe
+            assert image_gen._faceswap_python() == exe
         with mock.patch.dict(os.environ, {"STUDIO_FLUX_PYTHON": '"%s"' % exe, "VIDEO_STUDIO_FLUX_PYTHON": ""}):
-            assert image_gen._find_flux_python() == exe
+            assert image_gen._faceswap_python() == exe
 
 
 def test_advisor_is_conservative_without_gpu_reading():
@@ -126,6 +127,24 @@ def test_advisor_is_conservative_without_gpu_reading():
         or blind["resources"]["tile_size_rec"] < ok["resources"]["tile_size_rec"]
 
 
+def test_start_server_explains_missing_comfyui():
+    import tempfile
+    orig, stopped = C.COMFY, []
+    orig_stop = C.stop_server
+    try:
+        C.COMFY = tempfile.mkdtemp()            # an empty folder: no main.py
+        C.stop_server = lambda: stopped.append(1)
+        try:
+            C.start_server(8188)
+            raise AssertionError("start_server must refuse a folder without main.py")
+        except C.Msg as e:
+            assert e.key == "err.comfy_not_found" and e.params["dir"] == C.COMFY, (e.key, e.params)
+            assert e.hint_key == "err.hint_comfy_not_found"
+        assert not stopped, "a running ComfyUI must not be stopped for a start that cannot work"
+    finally:
+        C.COMFY, C.stop_server = orig, orig_stop
+
+
 if __name__ == "__main__":
     test_advisor_dimensions_and_vram_scaling()
     test_error_classification()
@@ -133,4 +152,5 @@ if __name__ == "__main__":
     test_image_gen_options_and_normalize()
     test_flux_python_accepts_venv_folder()
     test_advisor_is_conservative_without_gpu_reading()
+    test_start_server_explains_missing_comfyui()
     print("ALL TESTS OK")

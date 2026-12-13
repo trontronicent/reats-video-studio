@@ -3,26 +3,18 @@ import json, os, threading
 
 import common as C
 from common import Msg
+from installer import cleanup_settings as CS
 
-FILE = os.path.join(C.HERE, "settings.json")
+FILE = os.path.join(C.HERE, CS.FILE_NAME)
 LK = threading.Lock()
-# key: (default, min, max)
-SCHEMA = {
-    "uploads_days": (14, 1, 365),     # unused uploaded images / audio (drafts/images, drafts/audio)
-    "input_days": (7, 1, 365),        # the studio's helper files in ComfyUI's input folder
-    "history_keep": (60, 5, 500),     # autosave history entries of the Create form
-    "proxy_days": (30, 1, 365),       # editor proxies nobody asked for
-    "trash_days": (14, 1, 365),       # studio trash entries
-}
+SCHEMA = CS.SCHEMA                     # key: (default, min, max), shared with the installer
 STATE = {"broken": False}
 
 
-def defaults():
-    return {k: v[0] for k, v in SCHEMA.items()}
-
-
-def _is_int(v):
-    return isinstance(v, int) and not isinstance(v, bool)
+defaults = CS.defaults
+schema = CS.schema
+never = CS.never                       # 0: the rule deletes nothing (history: keeps every entry)
+_is_int = CS.is_int
 
 
 def _read():
@@ -40,20 +32,11 @@ def _read():
 
 
 def current():
-    d, out = _read(), defaults()
-    for k, (_, lo, hi) in SCHEMA.items():
-        v = d.get(k)
-        if _is_int(v) and lo <= v <= hi:
-            out[k] = v
-    return out
+    return CS.clean(_read())
 
 
 def get(key):
     return current()[key]
-
-
-def schema():
-    return {k: {"default": d, "min": lo, "max": hi} for k, (d, lo, hi) in SCHEMA.items()}
 
 
 def validate(values):
@@ -66,7 +49,7 @@ def validate(values):
             errs[k] = {"key": "set.err_unknown", "params": {}}
         elif not _is_int(v):
             errs[k] = {"key": "set.err_int", "params": {}}
-        elif not SCHEMA[k][1] <= v <= SCHEMA[k][2]:
+        elif not CS.in_range(k, v):
             errs[k] = {"key": "set.err_range", "params": {"min": SCHEMA[k][1], "max": SCHEMA[k][2]}}
     return errs
 

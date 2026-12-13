@@ -13,12 +13,12 @@ const EdSide = (() => {
   const read = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 
   /** hover buttons of a row */
-  const acts = (play) => `<span class="li-acts">${play != null ? `<button type="button" class="li-btn li-play" title="${esc(t(play ? "aud.pause" : "aud.play"))}">${play ? "⏸" : "▶"}</button>` : ""}
+  const acts = (play, id) => `<span class="li-acts">${play != null ? `<button type="button" class="li-btn li-play${play ? " on" : ""}" data-id="${esc(id || "")}" title="${esc(t(play ? "aud.pause" : "aud.play"))}">${play ? "⏸" : "▶"}</button>` : ""}
     <button type="button" class="li-btn li-add" title="${esc(t("ed.add_at_playhead"))}">＋</button><button type="button" class="li-btn li-more" title="${esc(t("act.menu"))}">⋯</button></span>`;
 
   const row = (asset, id, thumb, thumbInner, name, sub, sub2, extra) => `<div class="li${marked === asset + ":" + id ? " on" : ""}" tabindex="0" draggable="true" data-asset="${asset}" data-id="${esc(id)}">
     <div class="th${extra && extra.cls ? " " + extra.cls : ""}" style="${thumb ? `background-image:url(${esc(thumb)})` : ""}">${thumbInner || ""}</div>
-    <div><b title="${esc(name)}">${esc(name)}</b><small>${esc(sub)}</small>${sub2 ? `<small>${esc(sub2)}</small>` : ""}</div>${acts(extra && extra.play)}</div>`;
+    <div><b title="${esc(name)}">${esc(name)}</b><small>${esc(sub)}</small>${sub2 ? `<small>${esc(sub2)}</small>` : ""}</div>${acts(extra && extra.play, id)}</div>`;
 
   function matches(hay) { const q = App.query().trim().toLowerCase(); return !q || hay.join(" ").toLowerCase().includes(q); }
 
@@ -69,7 +69,8 @@ const EdSide = (() => {
   const markedVideo = () => (marked && marked.startsWith("video:") ? marked.slice(6) : null);
 
   // ---------------------------------------------------------------- sidebar chrome
-  function filtersOpen() { const v = read(LS_FILTERS[editing ? "ed" : "std"]); return v == null ? !editing : v === "1"; }
+  // closed until opened once: three rows of chips would push the list down; the button's dot shows active filters
+  function filtersOpen() { const v = read(LS_FILTERS[editing ? "ed" : "std"]); return v === "1"; }
   function syncChrome() {
     document.body.classList.toggle("in-editor", editing);
     const videos = !editing || type === "video";
@@ -109,7 +110,7 @@ const EdSide = (() => {
       if (b) {
         e.stopPropagation(); App.hidePreview();
         if (b.classList.contains("li-add")) Editor.add(assetOf(el));
-        else if (b.classList.contains("li-play")) { AudioLib.toggle(el.dataset.id); setTimeout(() => { if (editing && type === "audio") App.renderLib(); }, 150); }
+        else if (b.classList.contains("li-play")) AudioLib.toggle(el.dataset.id);
         else { const m = menuFor(el); if (m) Menu.at(b, m.items, { title: m.title }); }
         return;
       }

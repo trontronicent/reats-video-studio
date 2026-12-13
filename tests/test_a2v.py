@@ -92,6 +92,102 @@ class TestAudioToVideo(unittest.TestCase):
         self.assertEqual(cv_node["inputs"]["audio"], [la_id, 0])
         self.assertIn("save", ids)
 
+    def test_a2v_gen_frames_ceil(self):
+        # Always smallest 8n+1 covering the requested seconds
+        self.assertEqual(create._a2v_gen_frames(5.0, 24), 121)
+        self.assertEqual(create._a2v_gen_frames(7.680, 24), 185)
+        self.assertEqual(create._a2v_gen_frames(7.500, 24), 185)
+        self.assertEqual(create._a2v_gen_frames(7.800, 24), 193)
+        p, _ = create.normalize({"mode": "a2v", "prompt": "dance", "audio_file": "a_test.wav", "seconds": 7.8, "fps": 24})
+        self.assertEqual(p["frames"], 193)
+        self.assertAlmostEqual(p["seconds"], 7.8, places=4)
+
+    def test_trim_a2v_output_exact_duration_and_metadata(self):
+        import json, subprocess, tempfile
+        info = drafts.save_audio_upload("loop_src.wav", _make_wav_data_url(3.0, 48000))
+        td = tempfile.mkdtemp(prefix="a2v_trim_test_")
+        vid = os.path.join(td, "clip.mp4")
+        try:
+            # Synthesize a 49-frame (2.0417 s @ 24fps) video with ComfyUI prompt metadata tag
+            subprocess.run([
+                C.find_bin("ffmpeg"), "-y", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=24",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-frames:v", "49", "-t", "2.042",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                "-metadata", 'prompt={"test": 1}', "-movflags", "+use_metadata_tags",
+                vid,
+            ], check=True, timeout=30)
+            v_frames = create._trim_a2v_output(vid, info["file"], 0.25, 1.680, 24, crf=18)
+            self.assertEqual(v_frames, 40)
+            out = subprocess.check_output([
+                C.find_bin("ffprobe"), "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", vid,
+            ], text=True, timeout=15)
+            data = json.loads(out)
+            vs = next(s for s in data["streams"] if s["codec_type"] == "video")
+            aus = next(s for s in data["streams"] if s["codec_type"] == "audio")
+            self.assertEqual(int(vs["nb_frames"]), 40)
+            self.assertEqual(vs["r_frame_rate"], "24/1")
+            self.assertAlmostEqual(float(aus["duration"]), 1.680, delta=0.005)
+            self.assertAlmostEqual(float(data["format"]["duration"]), 1.680, delta=0.005)
+            self.assertEqual(data["format"]["tags"].get("prompt"), '{"test": 1}')
+        finally:
+            for p in (vid, os.path.join(drafts.AUD, info["file"])):
+                if os.path.isfile(p):
+                    os.remove(p)
+            if os.path.isdir(td):
+                os.rmdir(td)
+
+    def test_trim_a2v_output_copies_video_without_b_frames(self):
+        import json, subprocess, tempfile
+        from unittest import mock
+        info = drafts.save_audio_upload("loop_src.wav", _make_wav_data_url(3.0, 48000))
+        td = tempfile.mkdtemp(prefix="a2v_trim_copy_test_")
+        vid = os.path.join(td, "clip.mp4")
+        try:
+            for bf, copied in ((0, True), (3, False)):
+                subprocess.run([
+                    C.find_bin("ffmpeg"), "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x64:r=24",
+                    "-frames:v", "49", "-c:v", "libx264", "-bf", str(bf), "-pix_fmt", "yuv420p", vid,
+                ], check=True, timeout=30)
+                with mock.patch.object(create.subprocess, "run", wraps=subprocess.run) as run:
+                    self.assertEqual(create._trim_a2v_output(vid, info["file"], 0.25, 1.680, 24), 40)
+                ff = next(c.args[0] for c in run.call_args_list if c.args[0][-1].endswith(".trim.mp4"))
+                self.assertEqual("copy" in ff, copied)
+                out = json.loads(subprocess.check_output([
+                    C.find_bin("ffprobe"), "-v", "quiet", "-print_format", "json", "-count_frames", "-show_streams", vid,
+                ], text=True, timeout=15))
+                vs = next(s for s in out["streams"] if s["codec_type"] == "video")
+                self.assertEqual(int(vs["nb_read_frames"]), 40)
+        finally:
+            for p in (vid, os.path.join(drafts.AUD, info["file"])):
+                if os.path.isfile(p):
+                    os.remove(p)
+            if os.path.isdir(td):
+                os.rmdir(td)
+
+    def test_extract_last_frame(self):
+        import subprocess
+        rel = "test_lf_clip.mp4"
+        vid = os.path.join(C.OUT, rel)
+        os.makedirs(C.OUT, exist_ok=True)
+        saved_img = None
+        try:
+            subprocess.run([
+                C.find_bin("ffmpeg"), "-y", "-v", "error",
+                "-f", "lavfi", "-i", "color=c=red:s=64x64:r=24",
+                "-frames:v", "12", "-c:v", "libx264", "-pix_fmt", "yuv420p", vid,
+            ], check=True, timeout=30)
+            res = create.extract_last_frame(rel)
+            self.assertTrue(res["file"].startswith("u_") and res["file"].endswith(".png"))
+            self.assertEqual((res["w"], res["h"]), (64, 64))
+            saved_img = os.path.join(drafts.IMG, res["file"])
+            self.assertTrue(os.path.isfile(saved_img))
+        finally:
+            for p in (vid, saved_img):
+                if p and os.path.isfile(p):
+                    os.remove(p)
+
 
 if __name__ == "__main__":
     unittest.main()

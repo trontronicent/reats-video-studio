@@ -80,6 +80,34 @@ def test_steady_few_anchors():
     assert abs(BG.mean_bpm(g) - 120) < 0.3
 
 
+def test_halftime_intro_no_octave_jump():
+    """a half-time intro followed by a full-time drop must keep one consistent tempo instead of flipping octaves"""
+    truth = list(np.arange(0.5, 40.5, 60.0 / 124.0))
+    y_full = render(truth, 41.0)
+    y_half = render(truth[::2], 41.0)
+    cut = int(20.5 * sr)
+    y = np.concatenate([y_half[:cut], y_full[cut:]])
+    g = BG.analyze(y, sr)
+    err, miss = grid_error(g, truth, 41.0)
+    assert len(g["anchors"]) == 2, g["anchors"]
+    assert abs(BG.mean_bpm(g) - 124.0) < 0.3, BG.mean_bpm(g)
+    assert miss == 0 and np.percentile(err, 95) < HALF_FRAME_24
+
+
+def test_breakdown_keeps_constant_tempo():
+    """a fixed-tempo song with a quiet off-beat breakdown in the middle must stay a 2-anchor constant grid"""
+    truth = list(np.arange(0.5, 40.5, 60.0 / 126.0))
+    y = render(truth, 41.0)
+    # silence the kick/melody in the middle 8 seconds and leave only faint off-beat clicks
+    a, b = int(16.0 * sr), int(24.0 * sr)
+    y[a:b] *= 0.08
+    g = BG.analyze(y, sr)
+    err, miss = grid_error(g, truth, 41.0)
+    assert len(g["anchors"]) == 2, g["anchors"]
+    assert abs(BG.mean_bpm(g) - 126.0) < 0.3, BG.mean_bpm(g)
+    assert miss == 0 and np.percentile(err, 95) < HALF_FRAME_24
+
+
 def test_no_kick():
     truth = list(np.arange(0.5, 30, 60 / 96))
     g = BG.analyze(render(truth, 30.5, kick=False), sr)
@@ -93,6 +121,36 @@ def test_downbeat():
     g = BG.analyze(render(truth, 40.5), sr)
     b = BG.beat_of(g, truth[0])                      # first true beat is a bar start (accented kick)
     assert abs(b - round(b)) < 0.1 and round(b) % 4 == 0, b
+
+
+def test_downbeat_no_kick():
+    """harmonic / chord changes every 4 beats must still identify beat 1 when there is no kick accent"""
+    truth = cases()["steady 120"]
+    g = BG.analyze(render(truth, 40.5, kick=False), sr)
+    b = BG.beat_of(g, truth[0])
+    assert abs(b - round(b)) < 0.15 and round(b) % 4 == 0, b
+
+
+def test_locked_anchors_guide_octave():
+    """re-analysing with locked anchors at half-time respects the user's chosen octave without spurious warnings"""
+    truth = list(np.arange(0.5, 40.5, 60.0 / 136.0))
+    y = render(truth, 41.0)
+    # lock two anchors at 68 BPM (half-time of 136 BPM)
+    old = {"anchors": [{"beat": 0, "t": truth[0], "lock": True}, {"beat": 20, "t": truth[40], "lock": True}],
+           "meter": [{"beat": 0, "num": 4}]}
+    g = BG.analyze(y, sr, old=old)
+    assert "warn" not in g, g
+    assert abs(BG.mean_bpm(g) - 68.0) < 0.5, BG.mean_bpm(g)
+
+
+def test_no_micro_sections():
+    """reduce() must not create 1-2 beat micro-sections between free knots"""
+    idx = np.arange(0, 60, dtype=float)
+    t = idx * 0.5
+    t[20] += 0.12  # single displaced beat
+    pts = BG.reduce(idx, t)
+    for (b0, _), (b1, _) in zip(pts, pts[1:]):
+        assert b1 - b0 >= 3, pts
 
 
 def test_locked_anchors_survive():
@@ -207,6 +265,13 @@ def test_store_and_project():
     p = editor.normalize({**base, "grid": {"mode": "free", "anchors": [{"beat": 0, "t": 0}], "bpm": 90}})
     assert p["grid"]["mode"] == "free" and p["grid"]["bpm"] == 90
     assert "grid" not in editor.normalize({**base, "grid": {"mode": "free", "anchors": []}})
+
+
+def load_tests(loader, tests, pattern):
+    """unittest discover finds no TestCase here: hand it the test_* functions, so the suite runs them too."""
+    import unittest
+    return unittest.TestSuite(unittest.FunctionTestCase(f) for k, f in list(globals().items())
+                              if k.startswith("test_") and callable(f))
 
 
 if __name__ == "__main__":

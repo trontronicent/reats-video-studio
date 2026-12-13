@@ -248,7 +248,7 @@ const EdPlayer = (() => {
   const unload = v => { v.pause(); v.removeAttribute("src"); v.load(); };
   function vidFor(c, url) {
     let v = vids.get(c.id);
-    if (!v || dead(v) || (v.dataset.url !== url && !playing)) {            // a proxy that finishes during playback waits for the next pause
+    if (!v || dead(v) || v.networkState === 3 || (v.dataset.url !== url && !playing)) {            // a proxy that finishes during playback waits for the next pause
       if (v) unload(v);
       v = makeVideo(url);
       vids.set(c.id, v);
@@ -331,15 +331,33 @@ const EdPlayer = (() => {
       const v = vidFor(c, url);
       used.add(c.id);
       const want = wantAt(c, fr, v);
+      const nowMs = performance.now(), lastSeek = +v.dataset.seekAt || 0;
       if (playing) {
-        if (v.paused) { if (Math.abs(v.currentTime - want) > 0.08) v.currentTime = want; v.play().catch(() => { }); }
-        else if (Math.abs(v.currentTime - want) > 0.12) v.currentTime = want;
+        if (!v.seeking) {
+          if (v.paused || v.ended) {
+            if ((Math.abs(v.currentTime - want) > 0.08 || v.ended) && nowMs - lastSeek > 180) {
+              v.dataset.seekAt = nowMs;
+              v.currentTime = want;
+            }
+            if (!v._playP) v._playP = v.play().catch(() => { }).finally(() => { v._playP = null; });
+          } else if (Math.abs(v.currentTime - want) > 0.20 && nowMs - lastSeek > 350) {
+            v.dataset.seekAt = nowMs;
+            v.currentTime = want;
+          }
+        }
       } else {
         if (!v.paused) v.pause();
         if (Math.abs(v.currentTime - want) > 0.5 / F && !v.seeking) v.currentTime = want;
       }
-      if (v.readyState >= 2) put(v, v.videoWidth, v.videoHeight);
-      if ((v.readyState < 2 || v.seeking) && !v.error) stale = true;
+      const ready = v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0;
+      if (ready) {
+        delete v.dataset.stuckAt;
+        put(v, v.videoWidth, v.videoHeight);
+      } else if (!v.error) {
+        if (!v.dataset.stuckAt) v.dataset.stuckAt = nowMs;
+        else if (nowMs - +v.dataset.stuckAt > 2500) v.dataset.dead = nowMs - 1;
+      }
+      if ((!ready || v.seeking) && !v.error) stale = true;
     };
     for (const tr of vts) {
       const w = M.at(p, tr.id, fr);
@@ -365,9 +383,9 @@ const EdPlayer = (() => {
       }
       transition(bg, w, paint, W, H, tr !== vts[0]);
     }
-    // while playing, keep the last picture for a moment instead of flashing the background
+    // while playing, keep the last picture while a video is still seeking instead of flashing the background
     if (!stale) staleSince = 0; else if (!staleSince) staleSince = performance.now();
-    if (!(playing && stale && performance.now() - staleSince < 500)) ctx2d.drawImage(back, 0, 0);
+    if (!(playing && stale && performance.now() - staleSince < 1500)) ctx2d.drawImage(back, 0, 0);
     for (const [id, v] of vids) {
       if (used.has(id)) continue;
       const c = M.clipOf(p, id);
@@ -488,7 +506,12 @@ const EdPlayer = (() => {
     return [meterL, meterR].map(a => { a.getFloatTimeDomainData(buf); let m = 0; for (const x of buf) m = Math.max(m, Math.abs(x)); return m; });
   }
 
-  function resize(w, h) { canvas.width = w; canvas.height = h; draw(); }
+  function resize(w, h) {
+    if (canvas.width === w && canvas.height === h) return;
+    canvas.width = w; canvas.height = h;
+    staleSince = 0;
+    draw(playing ? now() : undefined);
+  }
   function release() {
     pause();
     for (const v of vids.values()) unload(v);

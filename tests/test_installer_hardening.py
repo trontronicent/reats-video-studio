@@ -46,6 +46,9 @@ class Tmp(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.mkdtemp(prefix="rvs_hard_")
         self.addCleanup(shutil.rmtree, self.td, True)
+        log = mock.patch.object(A, "LOG_FILE", os.path.join(self.td, "installer.log"))   # not the real installer.log
+        log.start()
+        self.addCleanup(log.stop)
 
     def p(self, *parts):
         return os.path.join(self.td, *parts)
@@ -475,8 +478,10 @@ class TestInstallerServer(Tmp):                                 # B04, B23, B24,
 
     def test_blank_hf_token_does_not_count(self):
         write(self.p(".env"), 'HF_TOKEN="   "\n')
-        with mock.patch.object(self.S, "STUDIO_DIR", self.td):
-            body = self.req("/api/install/validate", {"mode": "manage_models", "download_models": ["flux2_klein_9b"]})[1]
+        gated = {"id": "test_gated", "name": "Gated", "hf_repo": "org/gated", "hf_file": "g.safetensors", "comfy_subdir": "checkpoints",
+                 "filenames": ["g.safetensors"], "size_gb": 1.0, "gated": True}
+        with mock.patch.object(self.S, "STUDIO_DIR", self.td), mock.patch.dict(self.S.MANIFEST, {"models": self.S.MANIFEST["models"] + [gated]}):
+            body = self.req("/api/install/validate", {"mode": "manage_models", "download_models": ["test_gated"]})[1]
         self.assertIn("val.gated_needs_token", [e["key"] for e in json.loads(body)["errors"]])
 
 
@@ -603,7 +608,10 @@ class TestLauncher(Studio):                                     # B15, B20
 class TestStudioLaunchApi(Studio):                              # B26
     def _launch(self):
         from installer import server as S
-        with mock.patch.object(S, "STUDIO_DIR", self.studio), mock.patch.object(A, "RUNTIME_DIR", self.p("rt")):
+        # a STUDIO_PORT that an earlier import copied from the real .env into os.environ would win over the test's .env
+        with mock.patch.object(S, "STUDIO_DIR", self.studio), mock.patch.object(A, "RUNTIME_DIR", self.p("rt")), \
+                mock.patch.dict(os.environ):
+            os.environ.pop("STUDIO_PORT", None)
             return S._launch_video_studio()
 
     def test_emptied_or_garbage_python_is_a_clean_error(self):
@@ -624,6 +632,90 @@ class TestInstallBat(unittest.TestCase):                        # B02, B15
         self.assertIn('"%%~zU"=="0"', uv)
         self.assertIn("read_env.ps1", bat)
         self.assertNotIn('delims==" %%A in (".env")', bat)
+
+
+class TestDirectDownloads(Tmp):
+    """Face swap, restore and upscale models from the publishers' GitHub releases, checked by size and SHA256."""
+    ZIP_URL = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip"
+    PTH_URL = "https://github.com/TencentARC/GFPGAN/releases/download/v1.3.0/GFPGANv1.4.pth"
+
+    def _runner(self, served):
+        r = A.JobRunner()
+        r.log = lambda text: None
+        r.calls = []
+
+        def fake(url, dest, headers=None, on_progress=None, retries=4, min_bytes=0):
+            r.calls.append((url, headers))
+            write(dest, served[url])
+            return dest
+        r.download_file_resumable = fake
+        return r
+
+    @staticmethod
+    def _sha(data):
+        import hashlib
+        return hashlib.sha256(data).hexdigest()
+
+    def _zip(self):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("buffalo_l/det_10g.onnx", b"D" * 3000)
+            z.writestr("w600k_r50.onnx", b"R" * 4000)
+            z.writestr("../evil.onnx", b"E" * 100)
+        return buf.getvalue()
+
+    def test_only_https_github_release_addresses(self):
+        self.assertTrue(A._direct_url_ok(self.PTH_URL))
+        for bad in ("http://github.com/a/b/releases/download/v1/x.pth", "https://evil.com/a/b/releases/download/v1/x.pth",
+                    "https://github.com/a/b/raw/main/x.pth", "https://github.com.evil.com/a/b/releases/download/v1/x.pth"):
+            self.assertFalse(A._direct_url_ok(bad), bad)
+
+    def test_zip_serves_two_models_once_and_is_removed(self):
+        data = self._zip()
+        item = {"url": self.ZIP_URL, "bytes": len(data), "sha256": self._sha(data)}
+        manifest = {"models": [
+            {"id": "det", "name": "det", "comfy_subdir": "faceswap/buffalo_l", "min_bytes": 1000,
+             "download": [{**item, "extract": ["det_10g.onnx"]}]},
+            {"id": "rec", "name": "rec", "comfy_subdir": "faceswap/buffalo_l", "min_bytes": 1000,
+             "download": [{**item, "extract": ["w600k_r50.onnx"]}]}]}
+        r = self._runner({self.ZIP_URL: data})
+        r._download_models({"download_models": ["det", "rec"], "hf_token": "hf_secret"}, manifest, "", self.td)
+        folder = self.p("models", "faceswap", "buffalo_l")
+        self.assertEqual(sorted(os.listdir(folder)), ["det_10g.onnx", "w600k_r50.onnx"])
+        self.assertEqual(len(r.calls), 1, "the ZIP is downloaded once for both models")
+        self.assertEqual(r.calls[0][1], {}, "GitHub never gets the HuggingFace token")
+        self.assertFalse(os.path.exists(self.p("evil.onnx")) or os.path.exists(self.p("models", "evil.onnx")))
+        self.assertFalse(os.path.exists(self.p("models", A.DIRECT_TMP)), "the archive is cleaned up")
+
+    def test_wrong_checksum_is_refused_and_deleted(self):
+        good = b"P" * 5000
+        manifest = {"models": [{"id": "g", "name": "GFPGAN", "comfy_subdir": "faceswap", "min_bytes": 1000,
+                                "download": [{"url": self.PTH_URL, "file": "GFPGANv1.4.pth", "bytes": len(good),
+                                              "sha256": self._sha(good)}]}]}
+        r = self._runner({self.PTH_URL: b"Q" * 5000})
+        with self.assertRaises(A.InstallerError) as c:
+            r._download_models({"download_models": ["g"]}, manifest, "", self.td)
+        self.assertEqual(c.exception.code, "download_invalid")
+        self.assertFalse(os.path.exists(self.p("models", "faceswap", "GFPGANv1.4.pth")))
+        r = self._runner({self.PTH_URL: good})
+        r._download_models({"download_models": ["g"]}, manifest, "", self.td)
+        self.assertTrue(os.path.isfile(self.p("models", "faceswap", "GFPGANv1.4.pth")))
+
+    def test_manifest_downloads_are_pinned_and_match_the_scan(self):
+        for m in P.load_manifest()["models"]:
+            for item in m.get("download") or []:
+                self.assertTrue(A._direct_url_ok(item["url"]), item["url"])
+                self.assertRegex(item.get("sha256", ""), r"^[0-9a-f]{64}$", m["id"])
+                self.assertGreater(int(item.get("bytes") or 0), int(m.get("min_bytes") or 0), m["id"])
+                names = item.get("extract") or [item["file"]]
+                for n in names:
+                    self.assertIn(n.lower(), [f.lower() for f in m["filenames"]], m["id"])
+        ids = {m["id"] for m in P.load_manifest()["models"] if A.has_download(m)}
+        for mid in ("faceswap_inswapper", "faceswap_det", "faceswap_rec", "faceswap_gfpgan", "faceswap_codeformer",
+                    "image_realesrgan"):
+            self.assertIn(mid, ids)
 
 
 if __name__ == "__main__":

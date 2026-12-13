@@ -86,5 +86,111 @@ class T(unittest.TestCase):
         self.assertNotIn("image:bad", g["nodes"])
 
 
+    def test_upscale_pose_and_inputs_still_on_disk(self):
+        up = vid("u" * 10, "upscale", upscaled_from="a" * 10)
+        pv = vid("p" * 10, "i2v", {"image_start": "studio_in.png", "proc": {"start": "studio_proc.png"},
+                                    "pose": {"on": True, "source": "video", "video": "a" * 10, "strength": 0.7}})
+        pi = vid("q" * 10, "t2v", {"pose": {"on": True, "source": "image", "image": "genera_p.png"}}, inputs={"pose": {"kept": "pk.png"}})
+        disk = {("input", "studio_in.png"), ("input", "studio_proc.png"), ("libimg", "pk.png")}
+        g = lineage.build([vid("a" * 10, "t2v"), up, pv, pi], [img("ip", "genera_p.png")], [], [],
+                          has_file=lambda kind, name: (kind, name) in disk)
+        self.assertEqual(self.parents(g, "video:" + "u" * 10), [("upscaled", "video:" + "a" * 10)])
+        self.assertEqual(self.parents(g, "video:" + "p" * 10), [("pose_video", "video:" + "a" * 10), ("start", "upload:studio_in.png")])
+        start = g["nodes"]["upload:studio_in.png"]
+        self.assertEqual((start["url"], start["missing"]), ("/input/studio_in.png", False))
+        self.assertEqual(next(e for e in g["edges"] if e["role"] == "start")["used"], "/input/studio_proc.png")
+        pose = next(e for e in g["edges"] if e["role"] == "pose_image")
+        self.assertEqual((pose["c"], pose["p"], pose["used"]), ("video:" + "q" * 10, "image:ip", "/libimg/pk.png"))
+
+    def test_images_and_sounds_with_their_sources(self):
+        ref = img("r1", "genera_r.png", meta={"refs": [{"id": "i0", "index": 2}], "pose": {"image": "u_pose.png"}})
+        ext = {"id": "ae", "file": "au_ext.wav", "origin": {"video_id": "a" * 10}}
+        loop = {"id": "al", "file": "au_loop.wav", "origin": {"draft_audio": "a_gone.wav", "start": 4.0}}
+        g = lineage.build([vid("a" * 10, "t2v")], [img("i0", "genera_0.png"), ref], [ext, loop], [],
+                          origins={"a_gone.wav": {"project": "p9", "sec": 12.0}}, has_file=lambda kind, name: False)
+        self.assertEqual(self.parents(g, "image:r1"), [("pose_image", "upload:u_pose.png"), ("ref", "image:i0")])
+        self.assertEqual(next(e for e in g["edges"] if e["role"] == "ref")["index"], 2)
+        self.assertEqual(self.parents(g, "audio:ae"), [("extracted", "video:" + "a" * 10)])
+        self.assertEqual(self.parents(g, "audio:al"), [("loop", "sound:a_gone.wav")])
+        snd = g["nodes"]["sound:a_gone.wav"]
+        self.assertEqual((snd["url"], snd["missing"]), ("", True))
+        self.assertEqual(self.parents(g, "sound:a_gone.wav"), [("timeline", "project:p9")])
+        self.assertTrue(g["nodes"]["project:p9"]["missing"])
+        self.assertEqual(g["nodes"]["upload:u_pose.png"]["url"], "")
+
+    def test_entries_with_broken_fields_are_reported_once(self):
+        from unittest import mock
+        bad_v = vid("x" * 10, "t2v", "not a dict")
+        bad_i = img("bi", "genera_b.png", meta="not a dict")
+        lineage._reported.discard("video:" + "x" * 10)
+        lineage._reported.discard("image:bi")
+        with mock.patch.object(lineage.C, "log") as log:
+            g = lineage.build([bad_v, bad_v], [bad_i], [], [])
+            lineage.build([bad_v], [bad_i], [], [])
+        self.assertNotIn("video:" + "x" * 10, g["nodes"])
+        self.assertNotIn("image:bi", g["nodes"])
+        said = [c.args[0] for c in log.call_args_list]
+        self.assertEqual(len(said), 2, said)
+        self.assertTrue(any("video:" + "x" * 10 in m for m in said) and any("image:bi" in m for m in said))
+        with mock.patch.object(lineage.C, "log", side_effect=RuntimeError("log closed")):
+            lineage._skipped("audio", "junk", ValueError("x"))           # a failing log never breaks the graph
+
+    def test_origin_file_trouble_never_fails_an_upload(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "origins.json")
+            with mock.patch.object(lineage, "ORIGINS", path):
+                with open(path, "w", encoding="utf8") as fh:
+                    fh.write("[1, 2]")                                    # valid JSON, wrong shape
+                self.assertEqual(lineage.read_origins(), {})
+                with open(path, "w", encoding="utf8") as fh:
+                    fh.write("{broken")
+                self.assertEqual(lineage.read_origins(), {})
+                with mock.patch.object(lineage, "_write_origins", side_effect=OSError("disk full")), \
+                        mock.patch.object(lineage.C, "log") as log:
+                    lineage.record_origin("u_a.png", {"video": "a" * 10})
+                    self.assertEqual(lineage.prune_origins(lambda n: False), 0)
+                self.assertEqual(log.call_count, 1)                       # prune found nothing to write
+                os.remove(path)
+                real_stat = os.stat
+
+                def stat_fails_for_origins(p, *a, **k):
+                    if p == path:
+                        raise OSError("gone")
+                    return real_stat(p, *a, **k)
+                with mock.patch.object(lineage.os, "stat", side_effect=stat_fails_for_origins):
+                    lineage._write_origins({"u_b.png": {}})
+                self.assertIsNone(lineage._origins_cache["key"])          # cache dropped, file read again next time
+                self.assertEqual(list(lineage.read_origins()), ["u_b.png"])
+
+    def test_graph_reads_the_live_libraries(self):
+        import tempfile
+        from unittest import mock
+        import audio_library, create, drafts, editor, img_library
+        import common as C
+        with tempfile.TemporaryDirectory() as td:
+            for d in ("img", "inp", "aud", "lib"):
+                os.makedirs(os.path.join(td, d))
+            open(os.path.join(td, "inp", "studio_s.png"), "wb").close()
+
+            def get(pid):
+                if pid == "gone":
+                    raise C.Msg("err.x", "gone")
+                return {"id": pid, "name": "P", "clips": [{"asset": {"type": "image", "id": "i1"}}]}
+            with mock.patch.dict(create.LIB, {"items": [vid("a" * 10, "i2v", {"image_start": "studio_s.png"})]}), \
+                    mock.patch.dict(img_library.STATE, {"items": [img("i1", "genera_1.png")]}), \
+                    mock.patch.dict(audio_library.STATE, {"items": []}), \
+                    mock.patch.object(editor, "list_projects", return_value=[{"id": "p1"}, {"id": "gone"}]), \
+                    mock.patch.object(editor, "get", side_effect=get), \
+                    mock.patch.object(drafts, "IMG", os.path.join(td, "img")), mock.patch.object(drafts, "AUD", os.path.join(td, "aud")), \
+                    mock.patch.object(drafts, "LIBIMG", os.path.join(td, "lib")), mock.patch.object(C, "INP", os.path.join(td, "inp")), \
+                    mock.patch.object(lineage, "ORIGINS", os.path.join(td, "origins.json")):
+                g = lineage.graph()
+        self.assertEqual(self.parents(g, "project:p1"), [("clip", "image:i1")])
+        self.assertNotIn("project:gone", g["nodes"])
+        self.assertFalse(g["nodes"]["upload:studio_s.png"]["missing"])
+
+
 if __name__ == "__main__":
     unittest.main()

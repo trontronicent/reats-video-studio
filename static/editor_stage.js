@@ -293,7 +293,7 @@ const EdStage = (() => {
     layer.innerHTML = `<div class="ed-guide v" hidden></div><div class="ed-guide h" hidden></div>
       <div class="ed-sel" hidden><div class="ed-ghost" hidden></div>${["tl", "tr", "bl", "br"].map(k => `<i class="ed-grip ${k}" data-corner="${k}"></i>`).join("")}
         ${["l", "r", "t", "b"].map(k => `<i class="ed-grip edge ${k}" data-edge="${k}"></i>`).join("")}
-        <i class="ed-grip rot" data-rot="1" title="${esc(t("ed.rot_grip_tip"))}"></i></div>`;
+        <i class="ed-grip rot" data-rot="1" data-i18n-title="ed.rot_grip_tip" title="${esc(t("ed.rot_grip_tip"))}"></i></div>`;
     box.appendChild(layer);
     gx = layer.querySelector(".ed-guide.v"); gy = layer.querySelector(".ed-guide.h"); frame = layer.querySelector(".ed-sel");
     ghost = layer.querySelector(".ed-ghost");

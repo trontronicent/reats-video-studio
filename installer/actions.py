@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import collections
 import errno
+import hashlib
 import json
 import os
 import queue
@@ -17,14 +18,16 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from typing import Any, Callable
 
 import modelpaths
-from installer import envfile, models as M, probes as P
+from installer import cleanup_settings as CS, envfile, models as M, probes as P
 
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 INSTALLER_DIR = P.INSTALLER_DIR
 STUDIO_DIR = P.STUDIO_DIR
+KLEIN_CONVERTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "klein_convert.py")
 RUNTIME_DIR = os.path.join(STUDIO_DIR, ".installer_runtime")
 DOWNLOADS_DIR = os.path.join(RUNTIME_DIR, "downloads")
 LOG_FILE = os.path.join(INSTALLER_DIR, "installer.log")
@@ -213,6 +216,8 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
         err("val.bad_request", field="venv_action")
     if cfg.get("comfy_action", "existing") not in ("existing", "install", "manual"):
         err("val.bad_request", field="comfy_action")
+    if cfg.get("cleanup") is not None and CS.errors(cfg.get("cleanup"), floor_default=True):
+        err("val.bad_request", field="cleanup")
     if errors:
         return result()
 
@@ -335,6 +340,9 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
                 else:
                     if probe.get("missing_native_nodes"):
                         err("val.comfy_missing_nodes", nodes=", ".join(probe["missing_native_nodes"][:5]))
+                    if probe.get("missing_image_nodes"):
+                        warn("val.comfy_image_nodes", nodes=", ".join(probe["missing_image_nodes"][:5]),
+                             ver=probe.get("image_known_good_version") or "?")
                     pt = probe.get("port") or {}
                     if comfy_port and not pt.get("free") and pt.get("service") != "comfyui":
                         err("val.comfy_port_busy", port=comfy_port)
@@ -361,7 +369,7 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
             if not spec:
                 err("val.bad_request", field=f"download_models: {mid}"[:60])
                 continue
-            if not spec.get("hf_repo"):
+            if not has_download(spec):
                 warn("val.model_local_only", name=spec.get("name", mid))
                 continue
             need_gb += float(spec.get("size_gb") or 0.0)
@@ -379,6 +387,50 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
         warn("val.no_gemma")
 
     return result()
+
+
+DIRECT_TMP = ".download_tmp"
+DIRECT_HOSTS = ("github.com",)
+
+
+def _direct_url_ok(url: str) -> bool:
+    """Direct downloads only from the publishers' GitHub releases named in the manifest (https, no other host)."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme == "https" and parts.netloc.lower() in DIRECT_HOSTS and "/releases/download/" in parts.path
+
+
+def _sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _extract_members(archive: str, members: list[str], folder: str, min_bytes: int) -> list[str]:
+    """Copies the named files (matched by file name, wherever they sit in the ZIP) into folder."""
+    os.makedirs(folder, exist_ok=True)
+    out = []
+    with zipfile.ZipFile(archive) as z:
+        by_name = {os.path.basename(i.filename).lower(): i for i in z.infolist() if not i.is_dir()}
+        for member in members:
+            info = by_name.get(member.lower())
+            if info is None:
+                raise make_error("download_invalid", {"name": member}, f"{archive}\n{member} is missing in the archive")
+            dest = os.path.join(folder, member)
+            with z.open(info) as src, open(dest + ".part", "wb") as dst:
+                shutil.copyfileobj(src, dst, 1024 * 1024)
+            problem = M.model_file_problem(dest + ".part", min_bytes, member)
+            if problem:
+                os.remove(dest + ".part")
+                raise make_error("download_invalid", {"name": member}, f"{archive}\n{member}: {problem}")
+            os.replace(dest + ".part", dest)
+            out.append(dest)
+    return out
+
+
+def has_download(spec: dict[str, Any]) -> bool:
+    return bool(spec.get("hf_repo") or spec.get("download"))
 
 
 class _Incomplete(Exception):
@@ -567,6 +619,11 @@ class JobRunner:
         finally:
             if self._cancel.is_set():
                 _kill_tree(proc)
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except OSError:
+                    pass
             with self.lock:
                 if self._active_proc is proc:
                     self._active_proc = None
@@ -919,7 +976,7 @@ class JobRunner:
                 if not (p.get("optional_if_tool") == "ffmpeg" and has_ffmpeg)]
         if cfg.get("install_image_faceswap_pkgs", True):
             pkgs.extend(p["pip"] for p in manifest.get("python_packages", {}).get("image_and_faceswap", []))
-        minimum = {"diffusers": "diffusers>=0.37"} if "diffusers_too_old" in codes else {}
+        minimum = {}
         ort = versions.get("onnxruntime-gpu")
         if "numpy_abi_risk" in codes and ort and P._parse_ver_tuple(ort) < (1, 19):
             minimum["onnxruntime-gpu"] = "onnxruntime-gpu>=1.19"
@@ -1043,12 +1100,93 @@ class JobRunner:
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         models_base = os.path.join(comfy_dir, "models") if comfy_dir else os.path.join(STUDIO_DIR, "models")
         count = 0
+        archives: dict[str, str] = {}       # one ZIP can serve several models (buffalo_l: detector and recognizer)
+        self._dl_search = [p for p in (cfg.get("model_search_paths") or []) if isinstance(p, str) and p.strip()]
+        try:
+            count = self._download_each(dl_ids, m_map, models_base, py_exe, token, hf_home, headers, archives)
+        finally:
+            for path in archives.values():
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            try:
+                os.rmdir(os.path.join(models_base, DIRECT_TMP))
+            except OSError:
+                pass
+        self._set_step("models", status="done", pct=100, detail=f"{count} model(s) downloaded")
+
+    def _download_direct(self, spec: dict[str, Any], models_base: str, idx: int, total_models: int,
+                         archives: dict[str, str]) -> str:
+        """Files from the original publisher (GitHub releases), checked against the size and SHA256 in the manifest.
+        Files inside a ZIP are extracted by name only, nothing else from the archive lands on disk."""
+        folder = os.path.join(models_base, spec.get("comfy_subdir", ""))
+        min_bytes = int(spec.get("min_bytes") or 0)
+        name = spec["name"]
+
+        def _progress(done: int, total: int, speed: float) -> None:
+            gb = 1024 ** 3
+            frac = (done / total) if total else 0.0
+            self._set_step("models", pct=int(((idx - 1) + frac) * 100 / total_models),
+                           detail=f"{name}: {done / gb:.2f} / {total / gb:.2f} GB ({speed / 1024 ** 2:.1f} MB/s)" if total else f"{name}: {done / gb:.2f} GB")
+
+        written: list[str] = []
+        for item in spec["download"]:
+            url = item["url"]
+            members = list(item.get("extract") or [])
+            targets = [os.path.join(folder, m) for m in members] if members else [os.path.join(folder, item["file"])]
+            if all(os.path.isfile(t) and not M.model_file_problem(t, min_bytes) for t in targets):
+                self.log(f"↷ Already present: {', '.join(targets)}")
+                written += targets
+                continue
+            if not members:
+                self._fetch_verified(url, targets[0], item, _progress, min_bytes)
+                written.append(targets[0])
+                continue
+            archive = archives.get(url)
+            if not archive:
+                archive = os.path.join(models_base, DIRECT_TMP, os.path.basename(urllib.parse.urlsplit(url).path))
+                self._fetch_verified(url, archive, item, _progress, 0)
+                archives[url] = archive
+            written += _extract_members(archive, members, folder, min_bytes)
+        return " · ".join(written)
+
+    def _fetch_verified(self, url: str, dest: str, item: dict[str, Any],
+                        on_progress: Callable[[int, int, float], None], min_bytes: int) -> None:
+        if not _direct_url_ok(url):
+            raise make_error("download_invalid", {"name": os.path.basename(dest)}, f"{url}\nnot an allowed download address")
+        want = (item.get("sha256") or "").lower()
+        if os.path.isfile(dest) and want and _sha256(dest) == want:
+            return
+        # no token here: these hosts never get the HuggingFace token
+        self.download_file_resumable(url, dest, headers={}, on_progress=on_progress, min_bytes=min_bytes)
+        size, got = os.path.getsize(dest), (_sha256(dest) if want else "")
+        if (item.get("bytes") and size != int(item["bytes"])) or (want and got != want):
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+            raise make_error("download_invalid", {"name": os.path.basename(dest)},
+                             f"{url}\nchecksum does not match (size {size}, sha256 {got or '-'}), the file was deleted")
+
+    def _download_each(self, dl_ids: list[str], m_map: dict[str, Any], models_base: str, py_exe: str, token: str,
+                       hf_home: str, headers: dict[str, str], archives: dict[str, str]) -> int:
+        count = 0
         for idx, mid in enumerate(dl_ids, start=1):
             spec = m_map.get(mid)
             if not spec:
                 continue
             self.check_cancelled()
             name = spec["name"]
+            if spec.get("download"):
+                self._set_step("models", pct=int((idx - 1) * 100 / len(dl_ids)), detail=name)
+                detail = self._download_direct(spec, models_base, idx, len(dl_ids), archives)
+                count += 1
+                self.milestone("done", "ms.model_done", params={"name": name}, detail=detail, log_text=f"✓ Model done: {name}")
+                continue
+            if spec.get("convert_from") and self._convert_model(spec, models_base, py_exe, hf_home, idx, len(dl_ids)):
+                count += 1
+                continue
             if not spec.get("hf_repo"):
                 self.milestone("skip", "ms.model_local_only", params={"name": name}, log_text=f"↷ {name} has no download source")
                 continue
@@ -1088,7 +1226,36 @@ class JobRunner:
                 self.download_file_resumable(url, dest, headers=headers, on_progress=_progress, min_bytes=min_bytes)
             count += 1
             self.milestone("done", "ms.model_done", params={"name": name}, detail=detail, log_text=f"✓ Model done: {name}")
-        self._set_step("models", status="done", pct=100, detail=f"{count} model(s) downloaded")
+        return count
+
+    def _convert_model(self, spec: dict[str, Any], models_base: str, py_exe: str, hf_home: str, idx: int, total: int) -> bool:
+        """Build a ComfyUI model file from a diffusers snapshot that is already on disk instead of downloading it again
+        (FLUX.2 Klein: transformer, text encoder, VAE). True when the file is there afterwards; False means download it."""
+        name = spec["name"]
+        dest = os.path.join(models_base, spec.get("comfy_subdir", ""), (spec.get("filenames") or [""])[0])
+        min_bytes = int(spec.get("min_bytes") or 0)
+        if os.path.isfile(dest) and not M.model_file_problem(dest, min_bytes):
+            return False                        # present: the normal path reports it as already there
+        comfy_dir = os.path.dirname(models_base)
+        if not os.path.isfile(os.path.join(comfy_dir, "comfy", "utils.py")) or not py_exe or not os.path.isfile(py_exe):
+            return False
+        snap = M.find_convert_snapshot(spec, hf_home, getattr(self, "_dl_search", []))
+        if not snap:
+            return False
+        self._set_step("models", pct=int((idx - 1) * 100 / max(1, total)), detail=f"{name}: converting")
+        self.log(f"Converting {name} from the existing snapshot {snap} (no download)")
+        part = spec["convert_from"]["part"]
+        rc = self.run_cmd([py_exe, "-I", "-X", "utf8", "-u", KLEIN_CONVERTER, "--comfy", comfy_dir, "--snapshot", snap,
+                           "--out", models_base, "--part", part])
+        if rc == 0 and os.path.isfile(dest) and not M.model_file_problem(dest, min_bytes):
+            self.milestone("done", "ms.model_converted", params={"name": name}, detail=dest, log_text=f"✓ Converted: {name}")
+            return True
+        self.log(f"Conversion of {name} failed (exit {rc}), downloading it instead")
+        try:
+            os.remove(dest + ".tmp")
+        except OSError:
+            pass
+        return False
 
     def _health_check(self, cfg: dict[str, Any], manifest: dict[str, Any], py_exe: str, comfy_dir: str, comfy_port: int) -> tuple[dict, dict, list]:
         issues: list[tuple[str, dict[str, Any]]] = []
@@ -1101,7 +1268,7 @@ class JobRunner:
                 issues.append(("verify.broken_pkgs", {"pkgs": ", ".join(py["broken"])}))
             found = {c.get("code") for c in py.get("conflicts") or []}
             for code, key in (("torch_abi_mismatch", "verify.torch_mismatch"), ("torch_too_old", "verify.torch_old"),
-                              ("diffusers_too_old", "verify.diffusers_old"), ("onnxruntime_dual", "verify.onnx_dual"),
+                              ("onnxruntime_dual", "verify.onnx_dual"),
                               ("numpy_abi_risk", "verify.numpy_abi")):
                 if code in found:
                     params = next((c.get("params") or {} for c in py.get("conflicts") or [] if c.get("code") == code), {})
@@ -1117,6 +1284,9 @@ class JobRunner:
             issues.append(("verify.no_comfy", {"path": comfy_dir or "-"}))
         elif comfy.get("missing_native_nodes"):
             issues.append(("verify.nodes", {"nodes": ", ".join(comfy["missing_native_nodes"][:5])}))
+        if comfy.get("exists") and not comfy.get("error") and comfy.get("missing_image_nodes"):
+            issues.append(("verify.image_nodes", {"nodes": ", ".join(comfy["missing_image_nodes"][:5]),
+                                                  "ver": comfy.get("image_known_good_version") or "?"}))
         if py.get("ok") and comfy.get("exists") and not comfy.get("error"):
             reqs = P.check_comfy_requirements(py_exe, comfy["path"])
             for kind, key in (("missing", "verify.comfy_reqs"), ("missing_optional", "verify.comfy_reqs_opt")):
@@ -1232,7 +1402,6 @@ class JobRunner:
             os.makedirs(out_dir, exist_ok=True)
         env_updates = {
             "STUDIO_LANG": cfg.get("lang") or "en",
-            "STUDIO_FLUX_PYTHON": (cfg.get("flux_python") or "").strip(),
             "COMFYUI_DIR": comfy_dir,
             "FFMPEG_PATH": (cfg.get("ffmpeg_path") or "").strip(),
             "FFPROBE_PATH": (cfg.get("ffprobe_path") or "").strip(),
@@ -1254,6 +1423,7 @@ class JobRunner:
             env_updates["HF_TOKEN"] = (cfg.get("hf_token") or "").strip()
         env_res = envfile.write_env_file(os.path.join(STUDIO_DIR, ".env"), env_updates, installer_version=vers["installer_version"],
                                          studio_version=vers["studio_version"], preserve_unknown=True, create_backup=True)
+        settings_res = _write_cleanup_settings(cfg, mode)
         self._set_step("config", pct=65, detail="Syncing extra_model_paths.yaml")
         yaml_res = M.sync_extra_model_paths(comfy_dir, search_paths)
         self._set_step("config", pct=90, detail="Generating start_video_studio.bat")
@@ -1276,8 +1446,26 @@ class JobRunner:
             self._set_step("verify", status="done", pct=100, detail="OK")
             self.milestone("done", "ms.verify_done", detail=url, log_text="✓ Health check passed - ready to launch")
 
-        return {"env": env_res, "extra_model_paths": yaml_res, "launcher": launcher, "python_check": py_check,
+        return {"env": env_res, "settings": settings_res, "extra_model_paths": yaml_res, "launcher": launcher, "python_check": py_check,
                 "comfy_check": comfy_check, "issues": [{"key": k, "params": p} for k, p in issues], "studio_url": url}
+
+
+def _write_cleanup_settings(cfg: dict[str, Any], mode: str) -> str:
+    """The cleanup thresholds the user picked on step 5, written to the studio's settings.json, but only when there is
+    none yet. An existing file is never touched: the studio deletes for good at start-up by these values, and only its
+    settings page shows beforehand what a lowered value would remove."""
+    values = cfg.get("cleanup")
+    if mode not in ("fresh", "config_only") or not isinstance(values, dict) or CS.errors(values, floor_default=True):
+        return ""
+    path = os.path.join(STUDIO_DIR, CS.FILE_NAME)
+    if os.path.exists(path):
+        return ""
+    try:
+        with open(path, "x", encoding="utf8") as fh:      # "x": a file that appeared meanwhile is never overwritten
+            json.dump(CS.clean(values), fh, indent=1)
+    except OSError:            # already there, or not writable: the studio then starts with its defaults
+        return ""
+    return path
 
 
 def _wheel_url(cfg: dict[str, Any], manifest: dict[str, Any]) -> str:

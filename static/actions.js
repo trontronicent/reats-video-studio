@@ -52,6 +52,7 @@ const Actions = (() => {
       "-",
       { label: t("ml.open_studio"), icon: "✦", run: () => { App.select(id, true); App.setTab("create"); } },
       { label: t("act.continue"), icon: "⛓", run: () => { App.select(id, true); App.setTab("create"); Create.continueFrom(id); } },
+      it.inputs && it.inputs.audio && it.inputs.audio.file && { label: t("act.continue_audio"), icon: "♫", run: () => { App.select(id, true); App.setTab("create"); Create.continueWithAudio(id); } },
       "-",
       { label: t("detail.keep"), icon: "★", checked: it.rating === 1, run: () => App.rate(id, it.rating === 1 ? 0 : 1) },
       { label: t("detail.reject"), icon: "✕", checked: it.rating === -1, run: () => App.rate(id, it.rating === -1 ? 0 : -1) },

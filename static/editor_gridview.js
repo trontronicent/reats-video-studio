@@ -25,6 +25,7 @@ const EdGridView = (() => {
         <button class="btn sm ghost" id="gv_h2" data-i18n-title="gv.h2_tip">÷2</button>
         <input type="number" id="gv_bpm" class="cv-val" step="0.01" min="20" max="400" data-i18n-title="gv.bpm_tip">
         <button class="btn sm ghost" id="gv_tap" data-i18n-title="gv.tap_tip"><span data-i18n="gv.tap"></span></button>
+        <button class="btn sm ghost" id="gv_const" data-i18n-title="gv.const_tip">≡ <span data-i18n="gv.const"></span></button>
         <button class="btn sm ghost" id="gv_down" data-i18n-title="gv.down_tip">1↓</button>
         <select id="gv_meter" class="cv-sel" data-i18n-title="gv.meter_tip"></select>
         <button class="btn sm ghost" id="gv_ins" data-i18n-title="gv.ins_tip">+♩</button>
@@ -33,6 +34,11 @@ const EdGridView = (() => {
         <button class="btn sm ghost" id="gv_sec" data-i18n-title="gv.sec_tip">⟳ <span data-i18n="gv.sec"></span></button>
         <button class="btn sm ghost" id="gv_all" data-i18n-title="gv.all_tip">⟳ <span data-i18n="gv.all"></span></button>
         <button class="btn sm ghost" id="gv_metro" data-i18n-title="gv.metro_tip">♪ <span data-i18n="gv.metro"></span></button>
+        <span class="ed-sep"></span>
+        <button class="icon" id="gv_zout" data-i18n-title="ed.zoom_out">－</button>
+        <button class="icon" id="gv_zfit" data-i18n-title="ed.zoom_fit">⤢</button>
+        <button class="icon" id="gv_zin" data-i18n-title="ed.zoom_in">＋</button>
+        <button class="icon" id="gv_keys" data-i18n-title="keys.title">⌨</button>
         <button class="btn sm" id="gv_close" data-i18n-title="gv.close_tip">✕ <span data-i18n="gv.close"></span></button>
       </div><div class="cv-wrap"><canvas id="gv_canvas" tabindex="0"></canvas></div>`;
     I18N.apply(box);
@@ -44,11 +50,13 @@ const EdGridView = (() => {
     cv.addEventListener("dblclick", dbl);
     cv.addEventListener("wheel", wheel, { passive: false });
     cv.addEventListener("keydown", key);
+    Menu.bind(cv, contextMenu);
     $("gv_src").onchange = () => pickSource($("gv_src").value);
     $("gv_x2").onclick = () => sectionEdit(i => G.scaleSection(grid, i, 2));
     $("gv_h2").onclick = () => sectionEdit(i => G.scaleSection(grid, i, 0.5));
     $("gv_bpm").onchange = () => { const v = +$("gv_bpm").value; if (v) sectionEdit(i => G.setSectionBpm(grid, i, v)); };
     $("gv_tap").onclick = tap;
+    $("gv_const").onclick = () => { const b = curBeat(); if (b != null) apply(G.makeConstant(grid, b)); };
     $("gv_down").onclick = () => { const b = curBeat(); if (b != null) apply(G.setDownbeat(grid, b)); };
     $("gv_meter").innerHTML = [2, 3, 4, 5, 6, 7, 9, 12].map(n => `<option value="${n}">${n}/4</option>`).join("");
     $("gv_meter").onchange = () => { const b = curBeat(); if (b != null) apply(G.setMeter(grid, b, +$("gv_meter").value)); };
@@ -57,6 +65,10 @@ const EdGridView = (() => {
     $("gv_sec").onclick = () => analyze(true);
     $("gv_all").onclick = () => analyze(false);
     $("gv_metro").onclick = () => { metro = !metro; $("gv_metro").classList.toggle("on", metro); };
+    $("gv_zout").onclick = () => zoomBy(1 / 1.35);
+    $("gv_zin").onclick = () => zoomBy(1.35);
+    $("gv_zfit").onclick = fitSong;
+    $("gv_keys").onclick = () => App.showKeys("grid");
     $("gv_close").onclick = close;
     $("ed_grid_btn").onclick = toggle;
     box.addEventListener("mousedown", e => { if (e.target.closest("button")) e.preventDefault(); });
@@ -217,6 +229,59 @@ const EdGridView = (() => {
     view.pps = Math.max(10, Math.min(2000, W / (s * 4 * 8)));          // about eight bars
     view.t0 = Math.max(-1, t0 - W / view.pps / 3);
   }
+  function zoomBy(k) {
+    const W = wrap.clientWidth || 800, cx = W / 2, at = x2t(cx);
+    view.pps = Math.max(5, Math.min(4000, view.pps * k));
+    view.t0 = at - cx / view.pps;
+    draw();
+  }
+  function fitSong() {
+    const W = wrap.clientWidth || 800, dur = Math.max(4, songDur());
+    view.pps = Math.max(5, Math.min(4000, (W - 24) / dur));
+    view.t0 = -12 / view.pps;
+    draw();
+  }
+  function jumpAnchor(dir) {
+    if (!grid) return;
+    const A = G.anchors(grid);
+    if (!A.length) return;
+    const cur = sel != null ? A.find(a => a.beat === sel)?.t ?? cursorT() : cursorT();
+    const tgt = dir > 0 ? A.find(a => a.t > cur + 1e-4) : A.slice().reverse().find(a => a.t < cur - 1e-4);
+    if (!tgt) return;
+    sel = tgt.beat; cursor = tgt.t;
+    const W = wrap.clientWidth || 800;
+    if (t2x(tgt.t) < 40 || t2x(tgt.t) > W - 40) view.t0 = tgt.t - W / view.pps / 3;
+    const f = toFrame(tgt.t);
+    if (f >= 0) api().seek(f);
+    renderBar(); draw();
+  }
+  function contextMenu(e) {
+    if (!src) return null;
+    const p = pt(e), a = anchorAt(p.x, p.y), t0 = x2t(p.x), song = src.kind === "song";
+    if (a) {
+      sel = a.beat; cursor = a.t; renderBar(); draw();
+      const bb = G.barBeat(grid, a.beat);
+      return { title: `${t("ed.bar")} ${bb.bar}.${bb.beat}`, items: [
+        { label: t(a.lock ? "gv.unlock_anchor" : "gv.lock_anchor"), icon: "svg:lock", kbd: "L", run: () => apply(G.toggleLock(grid, a.beat), true) },
+        { label: t("gv.set_downbeat"), icon: "1↓", run: () => apply(G.setDownbeat(grid, a.beat)) },
+        { label: t("gv.del_anchor"), icon: "svg:trash", kbd: t("edm.k_del"), danger: true, disabled: G.anchors(grid).length < 2, run: () => apply(G.removeAnchor(grid, a.beat)) },
+      ] };
+    }
+    cursor = t0; renderBar(); draw();
+    const b = grid ? Math.round(G.beatOf(grid, t0)) : null;
+    const many = grid && G.anchors(grid).length > 2;
+    return { title: grid ? `${t("ed.bar")} ${G.label(grid, t0)}` : t("ed.grid_edit"), items: [
+      grid && { label: t("gv.add_anchor"), icon: "＋", run: () => { const ts = e.altKey ? t0 : settle(t0); if (apply(G.addAnchor(grid, ts))) { sel = Math.round(G.beatOf(grid, ts)); draw(); } } },
+      grid && { label: t("gv.set_downbeat"), icon: "1↓", run: () => b != null && apply(G.setDownbeat(grid, b)) },
+      grid && "-",
+      grid && { label: t("gv.x2_tip"), icon: "×2", run: () => sectionEdit(i => G.scaleSection(grid, i, 2)) },
+      grid && { label: t("gv.h2_tip"), icon: "÷2", run: () => sectionEdit(i => G.scaleSection(grid, i, 0.5)) },
+      many && { label: t("gv.const"), icon: "≡", run: () => b != null && apply(G.makeConstant(grid, b)) },
+      song && "-",
+      song && { label: t("gv.sec_tip"), icon: "⟳", disabled: busy, run: () => analyze(true) },
+      song && { label: t("gv.all_tip"), icon: "⟳", disabled: busy, run: () => analyze(false) },
+    ] };
+  }
   function wheel(e) {
     e.preventDefault();
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { view.t0 += (e.deltaX || e.deltaY) / view.pps; draw(); return; }
@@ -285,14 +350,22 @@ const EdGridView = (() => {
   }
   function key(e) {
     if (!src) return;
-    const k = e.key, c = e.ctrlKey || e.metaKey;
+    // AltGr (German "[" and "]") arrives as Ctrl+Alt: a printed character, not a shortcut with modifiers
+    const ag = (e.getModifierState && e.getModifierState("AltGraph")) || (e.ctrlKey && e.altKey && !e.metaKey && e.key.length === 1 && !/^[a-z0-9]$/i.test(e.key));
+    const k = e.key, c = !ag && (e.ctrlKey || e.metaKey);
     let done = true;
     if (c && k.toLowerCase() === "z") (e.shiftKey ? redo() : undo());
     else if (c && k.toLowerCase() === "y") redo();
-    else if (c || e.altKey) done = false;
+    else if (c || (e.altKey && !ag)) done = false;
     else if (k === "Escape") { if (sel != null) { sel = null; draw(); } else close(); }
     else if (k.toLowerCase() === "t") tap();
+    else if (k.toLowerCase() === "m") { metro = !metro; $("gv_metro").classList.toggle("on", metro); }
     else if (k.toLowerCase() === "g") close();
+    else if (k === "[") jumpAnchor(-1);
+    else if (k === "]") jumpAnchor(1);
+    else if (k === "+" || k === "=") zoomBy(1.35);
+    else if (k === "-" || k === "_") zoomBy(1 / 1.35);
+    else if (k === "0") fitSong();
     else if (sel != null && (k === "Delete" || k === "Backspace")) apply(G.removeAnchor(grid, sel));
     else if (sel != null && k.toLowerCase() === "l") apply(G.toggleLock(grid, sel), true);
     else if (sel != null && (k === "ArrowLeft" || k === "ArrowRight")) {
@@ -329,6 +402,7 @@ const EdGridView = (() => {
     const song = src && src.kind === "song";
     for (const id of ["gv_sec", "gv_all"]) $(id).disabled = !song || busy;
     for (const id of ["gv_x2", "gv_h2", "gv_bpm", "gv_tap", "gv_down", "gv_meter", "gv_ins", "gv_rem"]) $(id).disabled = !grid;
+    $("gv_const").disabled = !grid || G.anchors(grid).length <= 2;
     if (!grid) { $("gv_info").textContent = song ? t("gv.none") : ""; return; }
     const b = G.beatOf(grid, cursorT()), i = G.sectionAt(grid, b), bb = G.barBeat(grid, Math.round(b));
     if (document.activeElement !== $("gv_bpm")) $("gv_bpm").value = (60 / G.spb(grid, i)).toFixed(2);

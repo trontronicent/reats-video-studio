@@ -1,5 +1,5 @@
 """Limit tester: sweeps resolution / duration upwards until a stop rule hits (error, OOM, RAM guard, soft limits)."""
-import csv, datetime, glob, io, json, os, threading, time
+import csv, datetime, glob, io, json, os, re, threading, time
 
 import common as C
 import config as CFG
@@ -99,7 +99,7 @@ def graph(cfg, c, tag):
         "13": {"class_type": "ManualSigmas", "inputs": {"sigmas": SIGMAS}},
         "14": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["11", 0], "guider": ["10", 0], "sampler": ["12", 0], "sigmas": ["13", 0], "latent_image": ["9", 0]}},
         "15": {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["14", 0]}},
-        "16": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["15", 0], "vae": ["1", 2], "tile_size": 768, "overlap": 64, "temporal_size": 4096, "temporal_overlap": 4}},
+        "16": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["15", 0], "vae": ["1", 2], "tile_size": int(cfg.get("tile_size") or 768), "overlap": 64, "temporal_size": 4096, "temporal_overlap": 4}},
         "17": {"class_type": "LTXVAudioVAEDecode", "inputs": {"samples": ["15", 1], "audio_vae": ["3", 0]}},
         "18": {"class_type": "CreateVideo", "inputs": {"images": ["16", 0], "fps": fps, "audio": ["17", 0]}},
         "19": {"class_type": "SaveVideo", "inputs": {"video": ["18", 0], "filename_prefix": "limittest/" + tag, "format": "auto", "format.codec": "auto"}},
@@ -318,22 +318,145 @@ def save_results():
         pass
 
 
+_run_cache = {}
+_steps_cache = {}
+_HARD_FAIL = ("oom", "guard", "error", "timeout")
+
+
 def _run_path(run_id):
-    return os.path.join(C.RESULTS, "run_%s.json" % run_id)
+    rid = str(run_id or "")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", rid):
+        raise C.Msg("err.bad_request", "Invalid run id")
+    base = os.path.realpath(C.RESULTS)
+    f = os.path.realpath(os.path.join(base, "run_%s.json" % rid))
+    if not f.startswith(base + os.sep):
+        raise C.Msg("err.bad_request", "Invalid run id")
+    return f
+
+
+def _read_run_cached(f):
+    st = os.stat(f)
+    key = (st.st_mtime_ns, st.st_size)
+    with LK:
+        cached = _run_cache.get(f)
+        if cached and cached[0] == key:
+            return cached[1], cached[2]
+    with open(f, encoding="utf8") as fh:
+        d = json.load(fh)
+    cfg = d.get("cfg") or {}
+    summary = {"id": d["run_id"], "status": d.get("status"), "steps": len(d.get("steps", [])), "res": cfg.get("resolutions", "")}
+    steps = [s for s in (d.get("steps") or []) if isinstance(s, dict) and s.get("w") and s.get("h") and s.get("frames")]
+    with LK:
+        _run_cache[f] = (key, summary, steps)
+    return summary, steps
 
 
 def list_runs():
     """Saved sweeps, newest first. Results live on disk (run_<id>.json), the UI state in memory is only a view of one run."""
     out = []
+    seen = set()
     for f in sorted(glob.glob(os.path.join(C.RESULTS, "run_*.json")), reverse=True)[:40]:
+        seen.add(f)
         try:
-            with open(f, encoding="utf8") as fh:
-                d = json.load(fh)
-            cfg = d.get("cfg") or {}
-            out.append({"id": d["run_id"], "status": d.get("status"), "steps": len(d.get("steps", [])), "res": cfg.get("resolutions", "")})
+            summary, _ = _read_run_cached(f)
+            out.append(dict(summary))
         except (OSError, ValueError, KeyError):
             continue
+    with LK:
+        for k in list(_run_cache):
+            if k not in seen:
+                del _run_cache[k]
     return out
+
+
+def measured_limits():
+    """Aggregate conservative hardware boundaries from saved Limit Tester runs and active steps."""
+    fails, limits, oks = [], [], []
+    seen_runs = set()
+    all_steps = []
+    for f in sorted(glob.glob(os.path.join(C.RESULTS, "run_*.json")), reverse=True)[:20]:
+        try:
+            summary, steps = _read_run_cached(f)
+            seen_runs.add(summary["id"])
+            all_steps.extend(steps)
+        except (OSError, ValueError, KeyError):
+            continue
+    with LK:
+        if T["run_id"] not in seen_runs or T["status"] == "running":
+            all_steps.extend(s for s in T["steps"] if isinstance(s, dict))
+    for s in all_steps:
+        if s.get("warmup"):
+            continue
+        st = s.get("status")
+        w, h, frames = int(s.get("w") or 0), int(s.get("h") or 0), int(s.get("frames") or 0)
+        if w <= 0 or h <= 0 or frames <= 0:
+            continue
+        rec = {
+            "w": w, "h": h, "px": w * h, "frames": frames,
+            "ram_peak": float(s.get("ram_peak") or 0.0),
+            "vram_peak": float(s.get("vram_peak") or 0.0),
+            "status": st,
+        }
+        if st in _HARD_FAIL:
+            fails.append(rec)
+        elif st == "limit":
+            limits.append(rec)
+        elif st == "ok":
+            oks.append(rec)
+    return {"fails": fails, "limits": limits, "oks": oks}
+
+
+def safe_max_frames(w, h):
+    """Conservative upper frame bound below any measured hard failure at >= this pixel count, or None."""
+    px = int(w) * int(h)
+    lim = measured_limits()
+    caps = [max(9, f["frames"] - 8) for f in lim["fails"] if f["px"] <= px * 1.02]
+    return min(caps) if caps else None
+
+
+def assess_target(w, h, frames, ram_ceiling_gb, eff_vram_gb=24.0):
+    """Conservatively check (w, h, frames) against Limit Tester measurements. Returns {risk, reasons, note}."""
+    px = int(w) * int(h)
+    fr = int(frames)
+    lim = measured_limits()
+    risk = "ok"
+    reasons = []
+    note = None
+
+    def _bump(to_risk, reason):
+        nonlocal risk
+        order = {"ok": 0, "tight": 1, "risky": 2}
+        if order[to_risk] > order[risk]:
+            risk = to_risk
+        if reason and reason not in reasons:
+            reasons.append(reason)
+
+    for f in lim["fails"]:
+        if px >= f["px"] * 0.98 and fr >= f["frames"] * 0.98:
+            _bump("risky", "adv.reason_tester_fail")
+            note = "%dx%d/%df" % (f["w"], f["h"], f["frames"])
+            break
+        if px >= f["px"] * 0.85 and fr >= f["frames"] * 0.85:
+            _bump("tight", "adv.reason_tester_tight")
+            note = note or ("%dx%d/%df" % (f["w"], f["h"], f["frames"]))
+
+    if risk == "ok":
+        for l in lim["limits"]:
+            if px >= l["px"] * 0.98 and fr >= l["frames"] * 0.98:
+                _bump("tight", "adv.reason_tester_tight")
+                note = note or ("%dx%d/%df" % (l["w"], l["h"], l["frames"]))
+                break
+
+    for ok in lim["oks"]:
+        if ok["ram_peak"] <= 0:
+            continue
+        if ok["px"] <= px * 1.05 and ok["frames"] <= fr * 1.05:
+            if ok["ram_peak"] > ram_ceiling_gb:
+                _bump("risky", "adv.reason_ram_high")
+            elif ok["ram_peak"] >= ram_ceiling_gb - 3.0:
+                _bump("tight", "adv.reason_ram_tight")
+
+    return {"risk": risk, "reasons": reasons, "note": note}
 
 
 def load_run(run_id):

@@ -13,6 +13,7 @@ NAMED = os.path.join(DIR, "named")
 LIBIMG = os.path.join(C.HERE, "lib_images")
 CUR = os.path.join(DIR, "current.json")
 PREFS = os.path.join(DIR, "prefs.json")
+UI_STATE = os.path.join(DIR, "ui_state.json")
 
 SNAP_EVERY = 300          # seconds between automatic history snapshots while editing
 D = {"rev": 0, "data": {}, "saved": 0.0, "snap_t": 0.0, "snap_sig": ""}
@@ -79,7 +80,8 @@ def snapshot(data, label="auto"):
         sid = "%s_%s" % (time.strftime("%Y%m%d_%H%M%S"), uuid.uuid4().hex[:4])
         _write(os.path.join(HIST, sid + ".json"), {"id": sid, "saved": time.time(), "label": label, "data": data})
         D["snap_t"], D["snap_sig"] = time.time(), _sig(data)
-        for old in sorted(glob.glob(os.path.join(HIST, "*.json")))[:-settings_keep()]:
+        keep = settings_keep()
+        for old in (sorted(glob.glob(os.path.join(HIST, "*.json")))[:-keep] if keep else []):     # 0: keep every entry
             try:
                 os.remove(old)
             except OSError:
@@ -183,6 +185,35 @@ def prefs_set(upd):
     return p
 
 
+# ---------------------------------------------------------------- GUI state (panels, open sections, last tab, ...)
+# A copy of the page's vs_* localStorage values, so the layout survives another browser, another port or cleared
+# browser data. Only short layout values: the page leaves out form contents, which have their own drafts.
+UI_KEY = re.compile(r"vs_[a-z0-9_]{1,60}")
+UI_MAX_VALUE, UI_MAX_KEYS = 20000, 200
+
+
+def ui_state_get():
+    d = _read(UI_STATE) or {}
+    vals = d.get("values") if isinstance(d.get("values"), dict) else {}
+    ts = d.get("ts") if isinstance(d.get("ts"), (int, float)) and not isinstance(d.get("ts"), bool) else 0
+    return {"ts": ts, "values": {k: v for k, v in vals.items() if UI_KEY.fullmatch(str(k)) and isinstance(v, str)}}
+
+
+def ui_state_set(body):
+    vals, ts = body.get("values"), body.get("ts")
+    if not isinstance(vals, dict) or not isinstance(ts, (int, float)) or isinstance(ts, bool):
+        raise Msg("err.bad_request", "Missing required field: {k}", k="values")
+    clean = {k: v for k, v in vals.items()
+             if isinstance(k, str) and UI_KEY.fullmatch(k) and isinstance(v, str) and len(v) <= UI_MAX_VALUE}
+    if len(clean) > UI_MAX_KEYS:
+        raise Msg("err.ui_state_too_many", "Too many layout values: {n} (at most {max})", n=len(clean), max=UI_MAX_KEYS)
+    with LK:
+        if ts < ui_state_get()["ts"]:          # an older tab must not overwrite what a newer one saved
+            return ui_state_get()
+        _write(UI_STATE, {"ts": ts, "values": clean})
+    return {"ts": ts, "values": clean}
+
+
 # ---------------------------------------------------------------- images
 def img_path(name):
     """Uploaded originals live in drafts/images; library images in img_library/; legacy files (studio_*) in ComfyUI input."""
@@ -202,13 +233,18 @@ def save_upload(name, data_url):
     raw = base64.b64decode(m.group(2))
     if len(raw) > 30 * 2 ** 20:
         raise Msg("err.upload_size", "Image is larger than 30 MB")
+    return save_image_bytes(name, raw, ".jpg" if m.group(1) in ("jpeg", "jpg") else "." + m.group(1))
+
+
+def save_image_bytes(name, raw, ext):
+    """An image the studio made itself (a grabbed frame) or an upload, stored in drafts/images under its hash.
+    The upload size limit is the caller's: the studio's own frames may be larger (a 4K PNG)."""
     from PIL import Image, ImageOps
     try:
         im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
         w, h = im.size
     except Exception:
         raise Msg("err.upload_type", "Only PNG / JPEG / WEBP images are accepted")
-    ext = ".jpg" if m.group(1) in ("jpeg", "jpg") else "." + m.group(1)
     fn = "u_%s%s" % (hashlib.sha1(raw).hexdigest()[:16], ext)
     os.makedirs(IMG, exist_ok=True)
     f = os.path.join(IMG, fn)
@@ -404,14 +440,14 @@ def prepare_audio(name, start_s, duration_s):
     src = audio_path(name)
     start_s = max(0.0, float(start_s))
     duration_s = max(0.1, float(duration_s))
-    key = hashlib.sha1(("%s|%s|%.3f|%.3f" % (name, os.path.getmtime(src), start_s, duration_s)).encode()).hexdigest()[:12]
+    key = hashlib.sha1(("%s|%s|%.4f|%.4f" % (name, os.path.getmtime(src), start_s, duration_s)).encode()).hexdigest()[:12]
     out_name = "a2v_%s.wav" % key
     os.makedirs(C.INP, exist_ok=True)
     out = os.path.join(C.INP, out_name)
     C.touch(out)
     if not os.path.exists(out):
-        cmd = [C.find_bin("ffmpeg"), "-y", "-v", "error", "-ss", "%.3f" % start_s, "-i", src,
-               "-t", "%.3f" % duration_s, "-vn", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", out]
+        cmd = [C.find_bin("ffmpeg"), "-y", "-v", "error", "-ss", "%.4f" % start_s, "-i", src,
+               "-t", "%.4f" % duration_s, "-vn", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "2", out]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if r.returncode != 0 or not os.path.isfile(out):
             raise Msg("err.audio_trim", "Audio trimming failed: {m}", m=(r.stderr or "ffmpeg error")[:200])

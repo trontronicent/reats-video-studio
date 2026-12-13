@@ -223,9 +223,9 @@ def evaluate_requirements(
 
     # Tailored studio preset suggestion
     if tier == "optimal":
-        preset = {"ltx_res": "960×544 / 1280×704", "ltx_dur": "8-16 s (warm)", "flux": "FLUX.2 Klein 9B / 4B"}
+        preset = {"ltx_res": "960×544 / 1280×704", "ltx_dur": "8-16 s (warm)", "flux": "FLUX.2 Klein 4B"}
     elif tier == "good":
-        preset = {"ltx_res": "960×544", "ltx_dur": "8-12 s", "flux": "FLUX.2 Klein 4B / 9B"}
+        preset = {"ltx_res": "960×544", "ltx_dur": "8-12 s", "flux": "FLUX.2 Klein 4B"}
     elif tier == "limited":
         preset = {"ltx_res": "768×448", "ltx_dur": "4-8 s", "flux": "FLUX.2 Klein 4B"}
     else:
@@ -896,12 +896,6 @@ def analyze_venv_conflicts(
         if ort_tup and ort_tup < (1, 19):
             conflicts.append({"level": "warn", "code": "numpy_abi_risk", "key": "venv.conflict_numpy_abi", "params": {"numpy": np_ver, "other": f"onnxruntime {ort_ver}"}})
 
-    # Diffusers version check for FLUX.2 Klein
-    diff_ver = vers.get("diffusers", "")
-    diff_tup = _parse_ver_tuple(diff_ver)
-    if diff_tup and diff_tup < (0, 37):          # Flux2KleinPipeline first shipped in 0.37
-        conflicts.append({"level": "warn", "code": "diffusers_too_old", "key": "venv.conflict_diffusers_old", "params": {"ver": diff_ver}})
-
     # Existing pip check dependency conflicts
     for line in (pip_check_lines or [])[:5]:
         conflicts.append({"level": "warn", "code": "pip_check", "key": "venv.conflict_pip_check", "params": {"msg": line[:180]}})
@@ -1114,6 +1108,16 @@ def _check_native_nodes_static(comfy_dir: str, required_nodes: list[str]) -> dic
     return results
 
 
+def _clip_type_known(comfy_dir: str, clip_type: str) -> bool:
+    """CLIPLoader lists its text encoder types in nodes.py; an older ComfyUI lacks "flux2"."""
+    try:
+        with open(os.path.join(comfy_dir, "nodes.py"), "r", encoding="utf-8", errors="ignore") as f:
+            txt = f.read()
+    except OSError:
+        return False
+    return f'"{clip_type}"' in txt or f"'{clip_type}'" in txt
+
+
 def probe_comfyui(path: str, port: int = 8189, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
     manifest = manifest or load_manifest()
     raw = (path or "").strip().strip('"').strip("'")
@@ -1148,6 +1152,15 @@ def probe_comfyui(path: str, port: int = 8189, manifest: dict[str, Any] | None =
     native_map = _check_native_nodes_static(norm, req_nodes)
     missing_native = [n for n, ok in native_map.items() if not ok]
 
+    # Image Studio (FLUX.2 Klein) runs in this ComfyUI too, but only needs a newer core: missing pieces are a warning,
+    # never a blocker for a video only setup. All of it is ComfyUI core, no custom node to fetch.
+    img_cfg = manifest.get("comfyui", {})
+    image_map = _check_native_nodes_static(norm, img_cfg.get("image_native_nodes", []))
+    missing_image = [n for n, ok in image_map.items() if not ok]
+    clip_type = img_cfg.get("image_clip_type", "")
+    if clip_type and not _clip_type_known(norm, clip_type):
+        missing_image.append(f"CLIPLoader type {clip_type}")
+
     # Custom nodes check
     cn_dir = os.path.join(norm, "custom_nodes")
     custom_nodes = []
@@ -1175,6 +1188,9 @@ def probe_comfyui(path: str, port: int = 8189, manifest: dict[str, Any] | None =
         "version": version,
         "native_nodes": native_map,
         "missing_native_nodes": missing_native,
+        "image_nodes_ok": not missing_image,
+        "missing_image_nodes": missing_image,
+        "image_known_good_version": img_cfg.get("image_known_good_version", ""),
         "custom_nodes": custom_nodes,
         "models_dir": os.path.join(norm, "models"),
         "extra_model_paths_exists": os.path.isfile(os.path.join(norm, "extra_model_paths.yaml")),

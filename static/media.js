@@ -7,7 +7,9 @@ const MediaLib = (() => {
   let srcFilter = "all";
   let tagFilter = "";
   let query = "";
+  let sortMode = "newest";  // newest | oldest | name | dur | bpm
   let bulkMode = false;
+  let busyReanalyze = false;
   const bulkKeys = new Set(); // "v:<id>", "i:<id>" or "a:<id>"
 
   const cats = () => (typeof Images !== "undefined" && Images.getCats ? Images.getCats() : []);
@@ -126,7 +128,14 @@ const MediaLib = (() => {
       }
     }
 
-    out.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    const nameOf = x => (x.kind === "video" ? x.item.title || "" : x.item.name || x.item.file || "");
+    const durOf = x => (x.kind === "video" ? +x.item.sec || 0 : x.kind === "audio" ? +x.item.duration || 0 : 0);
+    const bpmOf = x => (x.kind === "audio" ? +x.item.bpm || 0 : 0);
+    if (sortMode === "oldest") out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+    else if (sortMode === "name") out.sort((a, b) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true, sensitivity: "base" }));
+    else if (sortMode === "dur") out.sort((a, b) => durOf(b) - durOf(a) || (b.ts || 0) - (a.ts || 0));
+    else if (sortMode === "bpm") out.sort((a, b) => bpmOf(b) - bpmOf(a) || (b.ts || 0) - (a.ts || 0));
+    else out.sort((a, b) => (b.ts || 0) - (a.ts || 0));
     return out;
   }
 
@@ -136,6 +145,29 @@ const MediaLib = (() => {
     bar.hidden = !bulkMode;
     $("ml_bulk_count").textContent = t("img.bulk_selected", { n: bulkKeys.size });
     $("ml_bulk_toggle").classList.toggle("on", bulkMode);
+    const allBtn = $("ml_bulk_all");
+    if (allBtn) {
+      const list = filteredItems();
+      const allSel = list.length > 0 && list.every(({ kind, item }) => bulkKeys.has(`${KEY[kind]}:${item.id}`));
+      allBtn.textContent = t(allSel ? "ml.bulk_select_none" : "ml.bulk_select_all");
+    }
+    const bpmBtn = $("ml_bulk_bpm");
+    if (bpmBtn) {
+      let audN = 0;
+      for (const k of bulkKeys) if (k.startsWith("a:")) audN++;
+      bpmBtn.hidden = audN === 0;
+      bpmBtn.disabled = busyReanalyze;
+      if (!busyReanalyze) bpmBtn.textContent = t("ml.bulk_reanalyze");
+    }
+  }
+
+  function resetFilters() {
+    typeFilter = "all"; catFilter = "all"; srcFilter = "all"; tagFilter = ""; query = "";
+    if ($("ml_q")) $("ml_q").value = "";
+    if ($("ml_type_chips")) $("ml_type_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.t === "all"));
+    if ($("ml_src_chips")) $("ml_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x.dataset.s === "all"));
+    renderCategories(); renderTagChips(); renderGallery();
+    if (bulkMode) renderBulkBar();
   }
 
   function renderGallery() {
@@ -145,7 +177,10 @@ const MediaLib = (() => {
     const total = vidLib().length + imgLib().length + audLib().length;
     $("ml_count").textContent = list.length + (list.length !== total ? " / " + total : "");
     if (!list.length) {
-      gal.innerHTML = `<div class="empty">${esc(total ? t("lib.nothing_found") : t("ml.empty"))}</div>`;
+      gal.innerHTML = total
+        ? `<div class="empty">${esc(t("lib.nothing_found"))}<div style="margin-top:8px"><button class="btn sm ghost" id="ml_reset_f">${esc(t("lib.reset_filters"))}</button></div></div>`
+        : `<div class="empty">${esc(t("ml.empty"))}</div>`;
+      if ($("ml_reset_f")) $("ml_reset_f").onclick = resetFilters;
       App.dropPreview();
       return;
     }
@@ -392,14 +427,39 @@ const MediaLib = (() => {
 
   function init() {
     if (!$("tab-media")) return;
-    $("ml_q").oninput = e => { query = e.target.value; renderGallery(); };
+    $("ml_q").oninput = e => { query = e.target.value; renderGallery(); if (bulkMode) renderBulkBar(); };
+    if ($("ml_sort")) $("ml_sort").onchange = e => { sortMode = e.target.value; renderGallery(); };
     $("ml_upload_btn").onclick = () => $("ml_upload_file").click();
     $("ml_upload_file").onchange = e => { uploadMixed(e.target.files); e.target.value = ""; };
+    const runReanalyze = async (ids, btn) => {
+      if (!ids.length || busyReanalyze) return;
+      busyReanalyze = true;
+      if (btn) btn.disabled = true;
+      const prevTxt = btn ? btn.textContent : "";
+      toast(t("ml.reanalyze_start", { n: ids.length }));
+      try {
+        const r = await AudioLib.reanalyzeMany(ids, (i, total) => {
+          if (btn && btn.isConnected) btn.textContent = `${i}/${total}`;
+        });
+        toast(t("ml.reanalyze_done", { ok: r.ok, failed: r.failed }), !!r.failed);
+      } catch (e) { toast(e.message, true); }
+      finally {
+        busyReanalyze = false;
+        if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = prevTxt; }
+        renderBulkBar();
+      }
+    };
     $("ml_import").onclick = () => {
       const b = $("ml_import"), plain = s => s.replace(/^[^\p{L}\p{N}]+/u, "");      // the menu has its own icons
+      const allAud = audLib().map(a => a.id);
       Menu.at(b, [
         { label: plain(t("mu.btn")), title: t("mu.btn_tip"), icon: "♫", run: () => MusicImport.open() },
         { label: plain(t("aud.import_btn")), title: t("aud.import_tip"), icon: "⤓", run: async () => { b.disabled = true; await AudioLib.importDrafts(); b.disabled = false; } },
+        "-",
+        { label: t("ml.reanalyze_all"), title: t("ml.reanalyze_all_tip"), icon: "♩", disabled: !allAud.length || busyReanalyze, run: async () => {
+          if (!(await App.confirm(t("ml.reanalyze_all_confirm", { n: allAud.length }), t("ml.reanalyze_all"), t("ml.bulk_reanalyze")))) return;
+          await runReanalyze(allAud, b);
+        } },
       ]);
     };
     const center = $("ml_center");
@@ -409,15 +469,33 @@ const MediaLib = (() => {
     $("ml_type_chips").querySelectorAll(".chip").forEach(c => c.onclick = () => {
       typeFilter = c.dataset.t;
       $("ml_type_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c));
-      renderGallery();
+      renderGallery(); if (bulkMode) renderBulkBar();
     });
     $("ml_src_chips").querySelectorAll(".chip").forEach(c => c.onclick = () => {
       srcFilter = c.dataset.s;
       $("ml_src_chips").querySelectorAll(".chip").forEach(x => x.classList.toggle("on", x === c));
-      renderGallery();
+      renderGallery(); if (bulkMode) renderBulkBar();
     });
     $("ml_bulk_toggle").onclick = () => { bulkMode = !bulkMode; bulkKeys.clear(); renderBulkBar(); renderGallery(); };
     $("ml_bulk_cancel").onclick = () => { bulkMode = false; bulkKeys.clear(); renderBulkBar(); renderGallery(); };
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape" || !bulkMode || e.defaultPrevented) return;
+      if ($("tab-media").hidden || document.querySelector(".modal:not([hidden])")) return;
+      e.preventDefault();
+      bulkMode = false; bulkKeys.clear(); renderBulkBar(); renderGallery();
+    });
+    if ($("ml_bulk_all")) $("ml_bulk_all").onclick = () => {
+      const list = filteredItems();
+      const allSel = list.length > 0 && list.every(({ kind, item }) => bulkKeys.has(`${KEY[kind]}:${item.id}`));
+      if (allSel) bulkKeys.clear();
+      else list.forEach(({ kind, item }) => bulkKeys.add(`${KEY[kind]}:${item.id}`));
+      renderBulkBar(); renderGallery();
+    };
+    if ($("ml_bulk_bpm")) $("ml_bulk_bpm").onclick = async () => {
+      const { auds } = splitKeys();
+      if (!auds.length) return;
+      await runReanalyze(auds, $("ml_bulk_bpm"));
+    };
 
     const splitKeys = () => {
       const vids = [], imgs = [], auds = [];
@@ -433,42 +511,48 @@ const MediaLib = (() => {
       if (!bulkKeys.size) return;
       const { vids, imgs, auds } = splitKeys();
       const cat = $("ml_bulk_cat").value;
-      if (vids.length) await post("/api/library/bulk", { action: "category", ids: vids, category: cat });
-      if (imgs.length && cat) await post("/api/images/bulk", { ids: imgs, category: cat });
-      if (auds.length) await post("/api/audio_lib/bulk", { ids: auds, category: cat });
-      bulkMode = false; bulkKeys.clear();
-      if (vids.length) await App.reloadLib();
-      if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
-      if (auds.length) await AudioLib.reloadLib();
-      render();
+      try {
+        if (vids.length) await post("/api/library/bulk", { action: "category", ids: vids, category: cat });
+        if (imgs.length && cat) await post("/api/images/bulk", { ids: imgs, category: cat });
+        if (auds.length) await post("/api/audio_lib/bulk", { ids: auds, category: cat });
+        bulkMode = false; bulkKeys.clear();
+        if (vids.length) await App.reloadLib();
+        if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
+        if (auds.length) await AudioLib.reloadLib();
+        render();
+      } catch (e) { toast(e.message, true); }
     };
 
     $("ml_bulk_tag_btn").onclick = async () => {
       const tags = ($("ml_bulk_tag_inp").value || "").trim();
       if (!bulkKeys.size || !tags) return;
       const { vids, imgs, auds } = splitKeys();
-      if (vids.length) await post("/api/library/bulk", { action: "tag", ids: vids, tags });
-      if (imgs.length) await post("/api/images/bulk", { ids: imgs, add_tags: tags });
-      if (auds.length) await post("/api/audio_lib/bulk", { ids: auds, add_tags: tags });
-      $("ml_bulk_tag_inp").value = "";
-      bulkMode = false; bulkKeys.clear();
-      if (vids.length) await App.reloadLib();
-      if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
-      if (auds.length) await AudioLib.reloadLib();
-      render();
+      try {
+        if (vids.length) await post("/api/library/bulk", { action: "tag", ids: vids, tags });
+        if (imgs.length) await post("/api/images/bulk", { ids: imgs, add_tags: tags });
+        if (auds.length) await post("/api/audio_lib/bulk", { ids: auds, add_tags: tags });
+        $("ml_bulk_tag_inp").value = "";
+        bulkMode = false; bulkKeys.clear();
+        if (vids.length) await App.reloadLib();
+        if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
+        if (auds.length) await AudioLib.reloadLib();
+        render();
+      } catch (e) { toast(e.message, true); }
     };
 
     $("ml_bulk_del").onclick = async () => {
       if (!bulkKeys.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkKeys.size }), t("detail.remove"), t("detail.remove")))) return;
       const { vids, imgs, auds } = splitKeys();
-      if (vids.length) await post("/api/library/bulk", { action: "delete", ids: vids });
-      if (imgs.length) await post("/api/images/bulk", { action: "delete", ids: imgs });
-      if (auds.length) await AudioLib.removeMany(auds);
-      bulkMode = false; bulkKeys.clear();
-      if (vids.length) await App.reloadLib();
-      if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
-      if (auds.length) await AudioLib.reloadLib();
-      render();
+      try {
+        if (vids.length) await post("/api/library/bulk", { action: "delete", ids: vids });
+        if (imgs.length) await post("/api/images/bulk", { action: "delete", ids: imgs });
+        if (auds.length) await AudioLib.removeMany(auds);
+        bulkMode = false; bulkKeys.clear();
+        if (vids.length) await App.reloadLib();
+        if (imgs.length && typeof Images !== "undefined") await Images.reloadLib();
+        if (auds.length) await AudioLib.reloadLib();
+        render();
+      } catch (e) { toast(e.message, true); }
     };
 
     // Pause video inside modal when closed
@@ -497,7 +581,7 @@ const MediaLib = (() => {
 
   return {
     init,
-    activate: () => { if (typeof Images !== "undefined") Images.reloadLib(); if (typeof AudioLib !== "undefined") AudioLib.reloadLib(); render(); },
+    activate: () => { App.reloadLib(); if (typeof Images !== "undefined") Images.reloadLib(); if (typeof AudioLib !== "undefined") AudioLib.reloadLib(); render(); },
     render,
     openVideoDetail,
     reveal,

@@ -105,7 +105,7 @@ class TestDeepNormalize(unittest.TestCase):
         self.assertEqual(p["height"] % 32, 0)
         self.assertEqual(p["steps"], 12)
         self.assertEqual(p["guidance"], 0.0)
-        self.assertEqual(p["max_sequence_length"], 1024)
+        self.assertNotIn("max_sequence_length", p)            # the ComfyUI graph has a fixed text encoder setup
         self.assertEqual(p["lora1_strength"], 2.0)
 
 

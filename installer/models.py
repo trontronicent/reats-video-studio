@@ -139,6 +139,40 @@ def _find_hf_repo_in_roots(repo_id: str, roots: list[str]) -> list[str]:
     return matches
 
 
+# files a diffusers snapshot must hold for each part installer/klein_convert.py can turn into a ComfyUI file
+CONVERT_PART_FILES = {
+    "transformer": os.path.join("transformer", "diffusion_pytorch_model.safetensors"),
+    "text_encoder": os.path.join("text_encoder", "model.safetensors.index.json"),
+    "vae": os.path.join("vae", "diffusion_pytorch_model.safetensors"),
+}
+
+
+def hf_cache_roots(hf_home: str = "", search_paths: list[str] | None = None) -> list[str]:
+    roots = [hf_home] if hf_home else []
+    roots += [p for p in (search_paths or []) if isinstance(p, str) and p.strip()]
+    roots.append(os.path.join(os.path.expanduser("~"), ".cache", "huggingface", "hub"))
+    return roots
+
+
+def find_convert_snapshot(spec: dict[str, Any], hf_home: str = "", search_paths: list[str] | None = None) -> str:
+    """Snapshot folder of an already downloaded diffusers repo that can be converted into this model's file, or ''."""
+    conv = spec.get("convert_from") or {}
+    rel = CONVERT_PART_FILES.get(conv.get("part", ""))
+    if not rel:
+        return ""
+    for repo_dir in _find_hf_repo_in_roots(conv.get("hf_repo", ""), hf_cache_roots(hf_home, search_paths)):
+        snaps = os.path.join(repo_dir, "snapshots")
+        try:
+            names = sorted(os.listdir(snaps), key=lambda n: os.path.getmtime(os.path.join(snaps, n)), reverse=True)
+        except OSError:
+            continue
+        for n in names:
+            snap = os.path.join(snaps, n)
+            if _snapshot_usable(snap, False) and _filled(os.path.join(snap, rel)):
+                return snap
+    return ""
+
+
 def scan_models(
     search_paths: list[str],
     comfy_dir: str,
@@ -226,6 +260,8 @@ def scan_models(
                 fp = os.path.join(comfy_dir or "", "models", "text_encoders", other[0])
                 matches = [{"path": os.path.normpath(fp) if os.path.isfile(fp) else os.path.join("text_encoders", other[0]),
                             "root": "", "size_gb": 0.0}]
+        convert_source = "" if found or not m.get("convert_from") else find_convert_snapshot(
+            m, hf_home, search_paths if isinstance(search_paths, list) else [])
         saved = float(m.get("size_gb") or 0.0) if found else 0.0
         total_saved_gb += saved
         results.append({
@@ -235,6 +271,7 @@ def scan_models(
             "size_gb_actual": matches[0]["size_gb"] if found else 0.0,
             "duplicates": len(matches) - 1 if len(matches) > 1 else 0,
             "all_matches": matches,
+            "convert_source": convert_source,
         })
 
     return {

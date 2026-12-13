@@ -400,19 +400,39 @@ def end_frame(project):
 
 
 # ---------------------------------------------------------------- storage
+_list_cache = {}
+
+
 def list_projects():
     out = []
     if os.path.isdir(DIR):
+        seen = set()
         for f in os.listdir(DIR):
             if not f.endswith(".json"):
                 continue
+            full = os.path.join(DIR, f)
+            seen.add(full)
             try:
-                with open(os.path.join(DIR, f), encoding="utf8") as fh:
+                st = os.stat(full)
+                key = (st.st_mtime_ns, st.st_size)
+                with LK:
+                    cached = _list_cache.get(full)
+                    if cached and cached[0] == key:
+                        out.append(dict(cached[1]))
+                        continue
+                with open(full, encoding="utf8") as fh:
                     p = json.load(fh)
-                out.append({"id": p["id"], "name": p.get("name", ""), "updated": p.get("updated", 0), "created": p.get("created", 0),
-                            "clips": len(p.get("clips") or []), "frames": end_frame(p), "fps": (p.get("settings") or {}).get("fps", 24)})
+                summary = {"id": p["id"], "name": p.get("name", ""), "updated": p.get("updated", 0), "created": p.get("created", 0),
+                           "clips": len(p.get("clips") or []), "frames": end_frame(p), "fps": (p.get("settings") or {}).get("fps", 24)}
+                with LK:
+                    _list_cache[full] = (key, summary)
+                out.append(dict(summary))
             except Exception:
                 continue
+        with LK:
+            for k in list(_list_cache):
+                if k not in seen:
+                    del _list_cache[k]
     return sorted(out, key=lambda x: -x["updated"])
 
 

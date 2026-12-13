@@ -32,6 +32,7 @@ const PoseEditor = (() => {
         <button class="btn sm ghost" data-a="redo" data-i18n-title="pose.redo">↷</button>
         <button class="btn sm ghost" data-a="fit" data-i18n="pose.fit_view"></button>
         <button class="btn sm ghost" data-a="fitfig" data-i18n="pose.fit_figure"></button>
+        <button class="btn sm ghost keys-btn" data-a="keys" data-i18n-title="meta.keys_tip">⌨ <span data-i18n="keys.btn"></span></button>
         <button class="btn sm" data-a="cancel" data-i18n="pose.cancel"></button>
         <button class="btn sm pri" data-a="apply" data-i18n="pose.apply"></button>
       </div>
@@ -100,7 +101,6 @@ const PoseEditor = (() => {
         <button class="btn sm" data-a="addkey" data-i18n="pose.add_key"></button>
         <button class="btn sm ghost" data-a="delkey" data-i18n="pose.del_key"></button>
       </div>
-      <div class="pe-foot hint" data-i18n="pose.help"></div>
       <input type="file" class="pe-file" hidden>
     </div>`;
     document.body.appendChild(root);
@@ -149,10 +149,12 @@ const PoseEditor = (() => {
     root.classList.toggle("pe-still", !opts.video);
     I18N.apply(root);
     fitView(); ui(); loadSaved(); cv.focus();
+    App.refreshKeys();
   }
   async function close(apply) {
     if (!apply && dirty && !(await App.confirm(t("pose.discard"), t("pose.discard_ok")))) return;
     stopPlay(); cancelDetect(); root.hidden = true;
+    App.refreshKeys();
     if (apply) o.onApply(M.clone(doc), { hands: showHands, face: showFace, head: showHead, legs: showLegs });
     if (opener && opener.focus) opener.focus();
   }
@@ -624,6 +626,7 @@ const PoseEditor = (() => {
     else if (a === "redo") step(redo, undo);
     else if (a === "fit") showAll();
     else if (a === "fitfig") fitFigure();
+    else if (a === "keys") App.showKeys("pose");
     else if (a === "swap") setSize(doc.h, doc.w);
     else if (a === "umove") { uview.move = !uview.move; underUi(); render(); }
     else if (a === "ureset") { uview = { ...UNDER_DEF(), mode: uview.mode, move: uview.move }; render(); }

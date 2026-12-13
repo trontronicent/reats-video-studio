@@ -11,6 +11,7 @@ Calibrated to real RTX 4090 (24 GB VRAM) / 64 GB RAM measurements for ltx-2.3-22
 import math
 
 import common as C
+import tester
 
 ASPECTS = {
     "16:9": (16, 9),
@@ -124,6 +125,11 @@ def recommend(aspect="16:9", fps=24, current=None):
     for tr in TIERS:
         w, h = dims_for_aspect(aspect, tr["mp"], upscale=tr["upscale"])
         max_s, max_f = _max_safe_seconds(w, h, fps, tr["upscale"], eff_ram_ceiling, eff_vram, warm, tr["max_s_cap"])
+        if not tr["upscale"]:
+            cap_f = tester.safe_max_frames(w, h)
+            if cap_f is not None and cap_f < max_f:
+                max_f = max(9, ((cap_f - 1) // 8) * 8 + 1)
+                max_s = round(max_f / float(fps), 1)
         ideal_s = min(tr["ideal_s"], max_s)
         ideal_f = snap_frames(ideal_s, fps)
         ideal_s = round(ideal_f / float(fps), 1)
@@ -137,6 +143,12 @@ def recommend(aspect="16:9", fps=24, current=None):
             status = "tight"
         else:
             status = "ok"
+        if not tr["upscale"]:
+            ta = tester.assess_target(w, h, ideal_f, eff_ram_ceiling, eff_vram)
+            if ta["risk"] == "risky":
+                status = "risky"
+            elif ta["risk"] == "tight" and status == "ok":
+                status = "tight"
 
         presets.append({
             "id": tr["id"],
@@ -190,6 +202,15 @@ def recommend(aspect="16:9", fps=24, current=None):
                 reasons.append("adv.reason_ram_tight")
         else:
             risk = "ok"
+        if not cup:
+            ta = tester.assess_target(cw, ch, cframes, eff_ram_ceiling, eff_vram)
+            if ta["risk"] == "risky":
+                risk = "risky"
+            elif ta["risk"] == "tight" and risk == "ok":
+                risk = "tight"
+            for rsn in ta["reasons"]:
+                if rsn not in reasons:
+                    reasons.append(rsn)
         assess = {
             "risk": risk,
             "est_ram_gb": cest,

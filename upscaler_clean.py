@@ -1,3 +1,5 @@
+# Ported from Real-ESRGAN (Copyright (c) 2021, Xintao Wang, BSD 3-Clause License) and BasicSR (Apache License 2.0).
+# Changes: rewritten without basicsr, with tiled inference. License texts: THIRD_PARTY_NOTICES.md.
 """Standalone zero-dependency RealESRGAN / RRDBNet / SRVGGNetCompact upscaler.
 
 Loads `RealESRGAN_x4plus.pth`, `RealESRGAN_x2plus.pth`, `realesr-general-x4v3.pth`, etc.

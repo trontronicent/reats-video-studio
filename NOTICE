@@ -1,0 +1,28 @@
+Reat's Video Studio
+Copyright 2026 Reat Kay (rkayswiss / TronTronicEnt)
+https://github.com/trontronicent/reats-video-studio
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+If you pass this software on, changed or unchanged, keep this NOTICE file with
+it: the credit above, including the link to the original project, has to stay.
+Changed files have to say that they were changed.
+
+Exception: codeformer_clean.py is a port of CodeFormer and stays under the
+S-Lab License 1.0, which allows non-commercial use only. Remove that file (and
+use GFPGAN for face restoration) if you need the whole product for commercial
+purposes. See THIRD_PARTY_NOTICES.md.
+
+This product contains code ported from the following projects. Their copyright
+notices and full license texts are in THIRD_PARTY_NOTICES.md.
+
+- GFPGAN, Copyright (C) 2021 THL A29 Limited, a Tencent company (Apache 2.0)
+- BasicSR, Copyright 2018-2022 BasicSR Authors (Apache 2.0)
+- stylegan2-pytorch, Copyright (c) 2019 Kim Seonghyeon (MIT)
+- Real-ESRGAN, Copyright (c) 2021, Xintao Wang (BSD 3-Clause)
+- InsightFace python package, InsightFace authors (MIT)
+- CodeFormer, Copyright 2022 S-Lab (S-Lab License 1.0, non-commercial)
+
+AI models are not part of this product. The installer downloads them or finds
+them on the user's computer, and each one stays under its own license; the
+installer shows origin and license for every model.

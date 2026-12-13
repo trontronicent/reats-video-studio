@@ -29,11 +29,20 @@ def _skipped(kind, item, e):
             pass
 
 
+_origins_cache = {"key": None, "data": {}}
+
+
 def read_origins():
     try:
+        st = os.stat(ORIGINS)
+        key = (ORIGINS, st.st_mtime_ns, st.st_size)
+        if _origins_cache["key"] == key:
+            return dict(_origins_cache["data"])
         with open(ORIGINS, encoding="utf8") as fh:
             d = json.load(fh)
-        return d if isinstance(d, dict) else {}
+        data = d if isinstance(d, dict) else {}
+        _origins_cache["key"], _origins_cache["data"] = key, data
+        return dict(data)
     except (OSError, ValueError):
         return {}
 
@@ -44,6 +53,11 @@ def _write_origins(d):
     with open(tmp, "w", encoding="utf8") as fh:
         json.dump(d, fh)
     os.replace(tmp, ORIGINS)
+    try:
+        st = os.stat(ORIGINS)
+        _origins_cache["key"], _origins_cache["data"] = (ORIGINS, st.st_mtime_ns, st.st_size), dict(d)
+    except OSError:
+        _origins_cache["key"] = None
 
 
 def record_origin(name, info):

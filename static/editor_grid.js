@@ -237,6 +237,32 @@ const EdGrid = (() => {
     (o.meter || []).forEach((m, k) => { if (k && m.beat > after) m.beat += d; });
     return done(o);
   }
+  /** collapse a multi-anchor grid to a single constant tempo taken from the section at `beat`, keeping phase there */
+  function makeConstant(g, beat) {
+    const A = anchors(g);
+    if (A.length <= 2) return null;
+    const bRef = Math.round(beat == null ? A[0].beat : beat);
+    const s = spb(g, sectionAt(g, bRef)), tRef = timeOf(g, bRef);
+    let b0 = A[0].beat, b1 = A[A.length - 1].beat;
+    if (tRef + (b0 - bRef) * s < 0) b0 = Math.ceil(bRef - tRef / s);
+    if (b1 <= b0) b1 = b0 + 4;
+    const o = clone(g);
+    delete o.warn;
+    delete o.bpm;
+    o.anchors = [
+      { beat: b0, t: +(tRef + (b0 - bRef) * s).toFixed(4), lock: false },
+      { beat: b1, t: +(tRef + (b1 - bRef) * s).toFixed(4), lock: false },
+    ];
+    return done(o);
+  }
+  /** next (dir > 0) or previous (dir < 0) grid point in frames from frame f */
+  function stepPoint(g, F, f, dir, div) {
+    if (!g || !anchors(g).length) return null;
+    const t = f / F, s = spb(g, sectionAt(g, beatOf(g, t))) * (div === "bar" ? 16 : 6);
+    const ps = points(g, Math.max(0, t - s), t + s, div || "1/4").map(p => Math.round(p.t * F));
+    const uniq = [...new Set(ps)].sort((a, b) => a - b);
+    return dir > 0 ? (uniq.find(x => x > f) ?? null) : (uniq.slice().reverse().find(x => x < f) ?? null);
+  }
   /** tempo from taps (seconds): median interval of the last taps, null below 4 taps */
   function tapBpm(taps) {
     if (taps.length < 4) return null;
@@ -265,6 +291,6 @@ const EdGrid = (() => {
 
   return { DIVS, STEP, legacy, anchors, meter, spb, sectionAt, timeOf, beatOf, bpmAt, meanBpm, shift, barBeat, isBarStart,
     label, bars, points, lines, flags, valid, addAnchor, moveAnchor, removeAnchor, toggleLock, insertBeat, removeBeat,
-    setDownbeat, setMeter, setSectionBpm, scaleSection, tapBpm, snapFrames, nearest };
+    setDownbeat, setMeter, setSectionBpm, scaleSection, makeConstant, stepPoint, tapBpm, snapFrames, nearest };
 })();
 if (typeof module !== "undefined") module.exports = EdGrid;

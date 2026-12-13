@@ -35,7 +35,7 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(settings.get("input_days"), 7)
 
     def test_validate(self):
-        e = settings.validate({"uploads_days": 0, "input_days": "x", "history_keep": 4.5, "nope": 1, "proxy_days": True})
+        e = settings.validate({"uploads_days": -1, "input_days": "x", "history_keep": 4.5, "nope": 1, "proxy_days": True})
         self.assertEqual(e["uploads_days"]["key"], "set.err_range")
         self.assertEqual(e["uploads_days"]["params"], {"min": 1, "max": 365})
         self.assertEqual(e["input_days"]["key"], "set.err_int")
@@ -44,7 +44,8 @@ class TestSettings(unittest.TestCase):
         self.assertEqual(e["nope"]["key"], "set.err_unknown")
         self.assertEqual(settings.validate({"trash_days": 365}), {})
         with self.assertRaises(C.Msg):
-            settings.save({"uploads_days": 0})
+            settings.save({"uploads_days": -1})
+        self.assertEqual(settings.validate({"uploads_days": 0, "history_keep": 0, "trash_days": 0}), {})   # 0: never
 
     def test_broken_file_falls_back_to_defaults(self):
         with open(settings.FILE, "w") as f:
@@ -228,6 +229,28 @@ class TestCleanupPlan(StudioSandbox):
         self.assertEqual(self.names(cleanup.preview({"uploads_days": 3}, now=now)), [("uploads", "u_%s.png" % ("2" * 16))])
         self.assertEqual(cleanup.preview({"uploads_days": 30}, now=now), [])
 
+    def test_never_deletes_nothing(self):
+        now = time.time()
+        self.file(drafts.IMG, "u_%s.png" % ("1" * 16), age=now - 400 * 86400)
+        self.file(C.INP, "a2v_%s.wav" % ("a" * 12), age=now - 400 * 86400)
+        self.file(editor_proxy.folder(), "p1.mp4", age=now - 400 * 86400)
+        for i in range(8):
+            self.file(drafts.HIST, "2026120%d_000000_abcd.json" % i, text="{}")
+        p = self.file(self.src, "old.png")
+        trash.move([self.entry(p)])
+        e = trash.entries()[0]
+        e["trashed"] = now - 400 * 86400
+        trash._save([e])
+        never = {"uploads_days": 0, "input_days": 0, "history_keep": 0, "proxy_days": 0, "trash_days": 0}
+        self.assertEqual(len(cleanup.plan(now=now)), 4)
+        self.assertEqual(cleanup.plan(values={**never, "history_keep": 5}, now=now)[0]["rule"], "history")
+        self.assertEqual(cleanup.plan(values=never, now=now), [])
+        settings.save(never)
+        self.assertEqual(cleanup.plan(now=now), [])
+        for i in range(3):
+            drafts.snapshot({"n": i})
+        self.assertEqual(len(os.listdir(drafts.HIST)), 11)                        # history_keep 0: keep every entry
+
     def test_trash_rule(self):
         now = time.time()
         p = self.file(self.src, "old.png")
@@ -295,7 +318,7 @@ class TestCleanupPlan(StudioSandbox):
 
     def test_save_without_new_deletions_needs_no_dialog(self):
         self.assertEqual(cleanup.save_settings({"values": {"uploads_days": 30}})[0], 200)
-        self.assertEqual(cleanup.save_settings({"values": {"uploads_days": 0}})[0], 400)
+        self.assertEqual(cleanup.save_settings({"values": {"uploads_days": -1}})[0], 400)
 
     def test_save_is_blocked_while_a_job_runs(self):
         import create
@@ -396,6 +419,41 @@ class TestEndpoints(StudioSandbox):
         self.assertEqual(self.call("POST", "/api/trash/empty", {"ids": tid[2:6]})[1]["deleted"], 0)   # string: nothing
         self.assertEqual(trash.entries()[0]["id"], tid)
         self.assertEqual(self.call("POST", "/api/settings/save", {"values": {"uploads_days": 3}}, origin="https://evil.example")[0], 403)
+
+
+class TestUiState(unittest.TestCase):
+    """GUI layout values mirrored from the page's localStorage, so they survive another browser or cleared data."""
+
+    def setUp(self):
+        import drafts
+        self.d = drafts
+        self.tmp = tempfile.mkdtemp(prefix="vs_test_ui_")
+        self.saved = drafts.UI_STATE
+        drafts.UI_STATE = os.path.join(self.tmp, "ui_state.json")
+
+    def tearDown(self):
+        self.d.UI_STATE = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_round_trip_keeps_only_layout_keys(self):
+        self.assertEqual(self.d.ui_state_get(), {"ts": 0, "values": {}})
+        r = self.d.ui_state_set({"ts": 5, "values": {"vs_panel_r": '{"w":500}', "other": "x", "vs_BAD": "y",
+                                                      "vs_num": 3, "vs_big": "x" * 30000}})
+        self.assertEqual(r["values"], {"vs_panel_r": '{"w":500}'})
+        self.assertEqual(self.d.ui_state_get(), {"ts": 5, "values": {"vs_panel_r": '{"w":500}'}})
+
+    def test_older_tab_does_not_overwrite(self):
+        self.d.ui_state_set({"ts": 10, "values": {"vs_tab": "editor"}})
+        self.assertEqual(self.d.ui_state_set({"ts": 9, "values": {"vs_tab": "create"}})["values"], {"vs_tab": "editor"})
+        self.assertEqual(self.d.ui_state_get()["values"], {"vs_tab": "editor"})
+
+    def test_bad_shapes_are_refused(self):
+        for bad in ({}, {"ts": 1}, {"ts": True, "values": {}}, {"ts": "1", "values": {}}, {"ts": 1, "values": []}):
+            with self.assertRaises(C.Msg):
+                self.d.ui_state_set(bad)
+        with self.assertRaises(C.Msg) as cm:
+            self.d.ui_state_set({"ts": 1, "values": {"vs_k%d" % i: "1" for i in range(201)}})
+        self.assertEqual(cm.exception.key, "err.ui_state_too_many")
 
 
 if __name__ == "__main__":

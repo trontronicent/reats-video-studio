@@ -71,8 +71,8 @@ class TestImageLibraryAndNormalize(unittest.TestCase):
         })
         self.assertEqual(p["ref_ids"], ["a", "b"])
         self.assertEqual(p["sigmas_list"], [1.0, 0.7, 0.4])
-        self.assertEqual(p["max_sequence_length"], 768)
-        self.assertEqual(p["text_encoder_out_layers_list"], [9, 18, 27])
+        self.assertNotIn("max_sequence_length", p)            # old drafts still send these; ComfyUI does not use them
+        self.assertNotIn("text_encoder_out_layers_list", p)
         self.assertEqual(p["lora1"], "style.safetensors")
         self.assertEqual(p["lora1_strength"], 0.85)
         self.assertEqual(p["faceswap"]["faces_index"], [0, 2])

@@ -495,6 +495,9 @@ def split_args(s):
 
 
 def start_server(port, args=""):
+    # a wrong or empty COMFYUI_DIR would only show up as "can't open file main.py" deep in the server log
+    if not os.path.isfile(os.path.join(COMFY, "main.py")):
+        raise Msg("err.comfy_not_found", "No ComfyUI found in {dir}", hint_key="err.hint_comfy_not_found", dir=COMFY)
     stop_server()
     SRV.update(port=int(port), args=args or "")
     free_port(int(port))

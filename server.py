@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import advisor
 import audio_library
 import cleanup
+import diag
 import common as C
 import create
 import drafts
@@ -29,6 +30,8 @@ import tester
 import trash
 
 UI_PORT = C.CFG.get_int("STUDIO_PORT", 8190)
+# JSON bodies: the largest is an audio data URL (drafts.save_audio_upload allows 100 MB, base64 makes that ~134 MB)
+MAX_BODY = 160 * 2 ** 20
 STARTING = {"on": False, "error": "", "error_key": "", "error_params": {}}
 
 
@@ -44,6 +47,9 @@ def status():
             "sample": ({k: round(v, 2) for k, v in s.items()} if s else None),
             "tester": tester.T["status"], "lib_rev": create.LIB["rev"], "img_lib_rev": img_library.STATE["rev"], "aud_lib_rev": audio_library.STATE["rev"],
             "errors_count": len(C.ERRORS), "version": C.VERSION,
+            # the page checks file sizes before it uploads: past these limits the server answers and closes without
+            # reading the body, which the browser only sees as a broken connection
+            "upload_max": {"audio": audio_library.MAX_UPLOAD, "video": video_import.MAX_UPLOAD},
         }
 
 
@@ -164,7 +170,7 @@ class H(BaseHTTPRequestHandler):
         try:
             self.wfile.write(body)
         except Exception:
-            pass
+            self.close_connection = True
 
     def send_file(self, f, immutable=False, head_only=False):
         """Static/media file with Range support (needed for seeking in <video>)."""
@@ -214,7 +220,7 @@ class H(BaseHTTPRequestHandler):
                     self.wfile.write(chunk)
                     left -= len(chunk)
         except Exception:
-            pass
+            self.close_connection = True
 
     def do_HEAD(self):
         p = urllib.parse.urlparse(self.path).path
@@ -244,7 +250,14 @@ class H(BaseHTTPRequestHandler):
             self.send(404, b"")
 
     def body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self.close_connection = True
+            raise C.Msg("err.bad_json", "Invalid Content-Length header")
+        if n < 0 or n > MAX_BODY:
+            self.close_connection = True
+            raise C.Msg("err.body_too_big", "Request body is larger than {mb} MB", mb=MAX_BODY // 2 ** 20)
         raw = self.rfile.read(n) if n > 0 else b"{}"
         try:
             obj = json.loads(raw or b"{}")
@@ -361,7 +374,9 @@ class H(BaseHTTPRequestHandler):
                 with C.LK:
                     self.send(200, {"errors": list(reversed(C.ERRORS))})
             elif p == "/api/create/state":
-                self.send(200, {**create.state(), "samples": samples(300), "log": list(C.LOG)[-60:]})
+                with C.LK:
+                    logs = list(C.LOG)[-60:]
+                self.send(200, {**create.state(), "samples": samples(300), "log": logs})
             elif p == "/api/create/source":
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 self.send(200, create.source_info((q.get("id") or [""])[0]))
@@ -373,7 +388,9 @@ class H(BaseHTTPRequestHandler):
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 self.send(200, {"ffprobe": create.probe_item((q.get("id") or [""])[0])})
             elif p == "/api/tester/state":
-                self.send(200, {**tester.state(), "samples": samples(600), "log": list(C.LOG)[-120:], "vram_total": C.MON["vram_total"],
+                with C.LK:
+                    logs = list(C.LOG)[-120:]
+                self.send(200, {**tester.state(), "samples": samples(600), "log": logs, "vram_total": C.MON["vram_total"],
                                 "ram_total": C.MON["ram_total"], "now": time.time()})
             elif p == "/api/tester/runs":
                 self.send(200, {"runs": tester.list_runs()})
@@ -393,6 +410,11 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, envedit.load())
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_get())
+            elif p == "/api/ui_state":
+                self.send(200, drafts.ui_state_get())
+            elif p == "/api/diagnostics":                  # a download the user passes on, or not
+                data, name = diag.build(status())
+                self.send(200, data, "application/zip", {"Content-Disposition": 'attachment; filename="%s"' % name})
             elif p == "/api/draft":
                 self.send(200, drafts.get())
             elif p == "/api/pose/library":
@@ -468,6 +490,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, {"ok": True})
             elif p == "/api/editor/a2v_source":
                 self.send(200, editor_export.a2v_source(b.get("project"), b.get("range"), b.get("fps"), b.get("frames")))
+            elif p == "/api/editor/playhead_source":
+                self.send(200, editor_export.playhead_source(b.get("project"), b.get("frame"), b.get("fps"), b.get("frames"), bool(b.get("with_audio", True))))
             elif p == "/api/editor/export":
                 self.send(200, editor_export.submit(b["id"], b.get("opts")))
             elif p == "/api/video/import/cancel":
@@ -631,6 +655,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, {"deleted": trash.empty(None if "ids" not in b else trash_ids(b["ids"]))})
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_set(b))
+            elif p == "/api/ui_state":
+                self.send(200, drafts.ui_state_set(b))
             elif p == "/api/draft":
                 self.send(200, drafts.put(b.get("data"), b.get("base_rev"), bool(b.get("force"))))
             elif p == "/api/draft/history/load":
@@ -656,6 +682,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, drafts.save_upload(b.get("name"), b.get("data")))
             elif p == "/api/audio/info":
                 self.send(200, drafts.audio_info(b["file"]))
+            elif p == "/api/video/last_frame":
+                self.send(200, create.extract_last_frame(b["id"]))
             elif p == "/api/audio/extract-loops":
                 f = drafts.audio_path(b["file"])
                 res = loop_detector.detect_file(f, float(b.get("max_seconds") or 8.0), int(b.get("fps") or 24), int(b.get("top_n") or 12))
@@ -707,6 +735,7 @@ if __name__ == "__main__":
     srv = Server(("127.0.0.1", UI_PORT), H)            # bind first: a second instance stops here, before its workers run
     atexit.register(C.stop_server)
     tester.restore_latest()
+    img_library.load()
     threading.Thread(target=drafts.gc, daemon=True).start()
     threading.Thread(target=C.sampler, daemon=True).start()
     threading.Thread(target=create.worker, daemon=True).start()

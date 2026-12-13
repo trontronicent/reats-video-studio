@@ -25,7 +25,7 @@ const EdInspector = (() => {
   function head(title, extra) { return `<div class="ed-ih"><span class="lbl">${esc(title)}</span>${extra || ""}</div>`; }
 
   function project(box, p) {
-    const s = p.settings, r = p.range;
+    const s = p.settings, r = p.range, xr = p.export_range;
     box.innerHTML = `${head(t("ed.project"))}
       <label class="f">${esc(t("ed.format"))}</label>
       <div class="r2"><input type="number" id="ed_s_w" title="${esc(t("ed.s_w_tip"))}" min="64" max="3840" step="2" value="${s.w}"><input type="number" id="ed_s_h" title="${esc(t("ed.s_h_tip"))}" min="64" max="3840" step="2" value="${s.h}"></div>
@@ -37,9 +37,10 @@ const EdInspector = (() => {
       <dl class="props"><dt>${esc(t("ed.duration"))}</dt><dd>${sec(M.projectEnd(p))} s · ${M.projectEnd(p)} ${esc(t("c.frames_word"))}</dd>
         <dt>${esc(t("ed.clips"))}</dt><dd>${p.clips.length}</dd>
         <dt>${esc(t("ed.range"))}</dt><dd>${r ? `${sec(r[0])} - ${sec(r[1])} s` : "-"}</dd>
+        ${xr ? `<dt>${esc(t("ed.export"))}</dt><dd>${sec(xr[0])} - ${sec(xr[1])} s</dd>` : ""}
         <dt>${esc(t("ed.markers"))}</dt><dd>${(p.markers || []).length}</dd></dl>
-      ${r ? `<div class="ed-ibtns"><button class="btn sm" id="ed_s_rplay">▶ ${esc(t("ed.preview_range"))}</button><button class="btn sm ghost" id="ed_s_rclr">${esc(t("ed.range_clear"))}</button></div>` : ""}
-      <p class="hint">${esc(t("ed.hint_menu"))}</p>`;
+      ${(p.markers || []).length ? `<div class="ed-markers">${[...(p.markers || [])].sort((a, b) => a.t - b.t).map(m => `<div class="ed-mrow"><button type="button" class="ed-mgo" data-t="${m.t}" title="${esc(t("ed.marker_jump_tip"))}">◆ <b>${esc(EdTimeline.tc(m.t, api().F(), true))}</b>${m.label ? ` <span>${esc(m.label)}</span>` : ""}</button><button type="button" class="icon sm ed-mdel" data-t="${m.t}" title="${esc(t("edm.marker_remove"))}">✕</button></div>`).join("")}</div>` : ""}
+      ${r || xr ? `<div class="ed-ibtns">${r ? `<button class="btn sm" id="ed_s_rplay">▶ ${esc(t("ed.preview_range"))}</button><button class="btn sm ghost" id="ed_s_rclr">${esc(t("ed.range_clear"))}</button>` : ""}${xr ? `<button class="btn sm ghost" id="ed_s_xclr">${esc(t("edm.export_clear"))}</button>` : ""}</div>` : ""}`;
     const setWH = (w, h) => { api().commit(x => { x.settings.w = Math.max(64, Math.round(w / 2) * 2); x.settings.h = Math.max(64, Math.round(h / 2) * 2); return true; }); api().resizeScreen(); };
     $("ed_s_w").onchange = () => setWH(+$("ed_s_w").value, s.h);
     $("ed_s_h").onchange = () => setWH(s.w, +$("ed_s_h").value);
@@ -47,20 +48,26 @@ const EdInspector = (() => {
     $("ed_s_fps").onchange = () => api().setFps(+$("ed_s_fps").value);
     $("ed_s_bg").onchange = () => api().commit(x => { x.settings.bg = $("ed_s_bg").value; return true; });
     $("ed_s_gap").onchange = () => api().commit(x => { x.settings.gap = Math.max(0, Math.min(200, Math.round(+$("ed_s_gap").value) || 0)); return true; });
+    box.querySelectorAll(".ed-mgo").forEach(b => b.onclick = () => { const f = +b.dataset.t; api().seek(f); api().reveal(f); });
+    box.querySelectorAll(".ed-mdel").forEach(b => b.onclick = () => api().marker(+b.dataset.t));
     if (r) { $("ed_s_rplay").onclick = () => api().previewRange(); $("ed_s_rclr").onclick = () => api().setRange(null); }
+    if (xr) { $("ed_s_xclr").onclick = () => api().setExport(null); }
   }
 
   function many(box, cs) {
     const p = api().proj();
     const canLink = cs.length === 2 && !cs[0].link && !cs[1].link && new Set(cs.map(c => M.trackOf(p, c.track).kind)).size === 2;
+    const canQ = api().beatsOn() && !!api().grid();
     box.innerHTML = `${head(t("ed.n_selected", { n: cs.length }))}
       <div class="ed-ibtns">${canLink ? `<button class="btn sm" id="ed_i_link">${Icon("link")} ${esc(t("ed.link"))}</button>` : ""}
       ${cs.some(c => c.link) ? `<button class="btn sm" id="ed_i_unlink">${esc(t("ed.unlink"))}</button>` : ""}
+      ${canQ ? `<button class="btn sm" id="ed_i_quant" title="${esc(t("keys.ed_quantize"))}">♩ ${esc(t("ed.quantize"))}</button>` : ""}
       ${cs.filter(c => M.trackOf(p, c.track).kind === "video").length > 1 ? `<button class="btn sm" id="ed_i_align">${esc(t("ed.align"))} ▾</button>` : ""}
       <button class="btn sm" id="ed_i_dup">${esc(t("ed.duplicate_clips"))}</button>
       <button class="btn sm danger" id="ed_i_del">${esc(t("ed.delete"))}</button></div>`;
     if ($("ed_i_link")) $("ed_i_link").onclick = () => api().toggleLink();
     if ($("ed_i_unlink")) $("ed_i_unlink").onclick = () => api().toggleLink();
+    if ($("ed_i_quant")) $("ed_i_quant").onclick = () => api().quantize();
     if ($("ed_i_align")) $("ed_i_align").onclick = () => Menu.at($("ed_i_align"), EdStage.alignMenu());
     $("ed_i_dup").onclick = () => api().duplicate();
     $("ed_i_del").onclick = () => api().del(false);
@@ -77,7 +84,7 @@ const EdInspector = (() => {
         : one ? "" : `<p class="hint">${esc(t("ed.xf_audio_hint"))}</p>`}
       ${note ? `<p class="hint">${esc(note)}</p>` : ""}
       <label class="f">${esc(t("ed.xf_dur"))}</label>
-      <input type="number" id="ed_x_dur" title="${esc(t("meta.xf_dur_tip"))}" min="0.1" step="0.05" value="${fmt(x.dur / api().F(), 2)}">
+      <input type="number" id="ed_x_dur" title="${esc(t("meta.xf_dur_tip"))}" min="0.1" step="0.05" value="${+(x.dur / api().F()).toFixed(2)}">
       ${frz ? `<p class="hint ed-warn">⚠ ${esc(t("ed.xf_frozen", { n: frz }))}</p>` : ""}
       ${isV && x.link ? `<label class="tg slim ed-tg" title="${esc(t("meta.xf_audio_tip"))}"><input type="checkbox" id="ed_x_aud" checked><span class="sw"></span><span class="t">${esc(t("ed.xf_with_audio"))}</span></label>` : ""}
       <div class="ed-ibtns"><button class="btn sm danger" id="ed_x_del" title="${esc(t("meta.xf_del_tip"))}">${esc(t(one ? "ed.fx_remove" : "ed.xf_remove"))}</button></div>`;
@@ -93,20 +100,26 @@ const EdInspector = (() => {
   /** clip-relative playhead, clamped into the clip */
   const localTime = (c, f) => Math.max(0, Math.min(M.dur(c) - 1, (f == null ? api().time() : f) - c.start));
 
+  function animRow(c, kind, name) {
+    const P = M.PARAMS[kind][name], on = M.keysOf(c, name).length > 0;
+    return `<div class="ed-curve${on ? " on" : ""}" data-p="${name}">
+      <span class="ed-cl" title="${esc(t("ed.p_" + name) + " · " + t("ed.scrub_tip"))}">${esc(t("ed.p_" + name))}</span>
+      <input type="number" min="${P.min}" max="${P.max}" step="${P.step}" aria-label="${esc(t("ed.p_" + name))}" title="${esc(t("meta.anim_tip", { name: t("ed.p_" + name) }))}">
+      <button class="ed-kb" data-a="prev" title="${esc(t("ed.key_prev"))}" ${on ? "" : "disabled"}>‹</button>
+      <button class="ed-kb key" data-a="key" title="${esc(t("ed.key_toggle"))}">◆</button>
+      <button class="ed-kb" data-a="next" title="${esc(t("ed.key_next"))}" ${on ? "" : "disabled"}>›</button>
+      <div class="ed-ease" hidden><select title="${esc(t("meta.ease_tip"))}">${M.EASES.map(e => `<option value="${e}">${esc(t("ed.ease_" + e))}</option>`).join("")}</select>
+        <button class="ed-kb" data-a="curve" title="${esc(t("ed.cv_handles"))}">∿</button>
+        <button class="ed-kb" data-a="clear" title="${esc(t("ed.key_clear"))}">✕</button></div></div>`;
+  }
   function animRows(c, kind) {
+    const names = Object.keys(M.PARAMS[kind]);
+    const main = names.filter(n => !n.startsWith("crop_"));
+    const crops = names.filter(n => n.startsWith("crop_"));
+    const cropActive = crops.some(n => M.keysOf(c, n).length > 0 || (c[n] || 0) > 0);
     return `<div class="ed-anim">${head(t("ed.animation"), `<button class="btn sm ghost" id="ed_open_curves" title="${esc(t("ed.curves_tip"))}">∿ ${esc(t("ed.curves"))}</button>`)}
-      ${Object.keys(M.PARAMS[kind]).map(name => {
-        const P = M.PARAMS[kind][name], on = M.keysOf(c, name).length > 0;
-        return `<div class="ed-curve${on ? " on" : ""}" data-p="${name}">
-          <span class="ed-cl" title="${esc(t("ed.p_" + name) + " · " + t("ed.scrub_tip"))}">${esc(t("ed.p_" + name))}</span>
-          <input type="number" min="${P.min}" max="${P.max}" step="${P.step}" aria-label="${esc(t("ed.p_" + name))}" title="${esc(t("meta.anim_tip", { name: t("ed.p_" + name) }))}">
-          <button class="ed-kb" data-a="prev" title="${esc(t("ed.key_prev"))}" ${on ? "" : "disabled"}>‹</button>
-          <button class="ed-kb key" data-a="key" title="${esc(t("ed.key_toggle"))}">◆</button>
-          <button class="ed-kb" data-a="next" title="${esc(t("ed.key_next"))}" ${on ? "" : "disabled"}>›</button>
-          <div class="ed-ease" hidden><select title="${esc(t("meta.ease_tip"))}">${M.EASES.map(e => `<option value="${e}">${esc(t("ed.ease_" + e))}</option>`).join("")}</select>
-            <button class="ed-kb" data-a="curve" title="${esc(t("ed.cv_handles"))}">∿</button>
-            <button class="ed-kb" data-a="clear" title="${esc(t("ed.key_clear"))}">✕</button></div></div>`;
-      }).join("")}</div>`;
+      ${main.map(n => animRow(c, kind, n)).join("")}
+      ${crops.length ? `<details class="ed-crop-grp"${cropActive ? " open" : ""}><summary>${esc(t("ed.crop"))}${cropActive ? " <i>●</i>" : ""}</summary>${crops.map(n => animRow(c, kind, n)).join("")}</details>` : ""}</div>`;
   }
 
   function wireAnim(box, c, kind) {
@@ -177,8 +190,14 @@ const EdInspector = (() => {
 
   function clip(box, p, c) {
     const tr = M.trackOf(p, c.track), m = api().media(c.asset), isA = tr.kind === "audio", isTitle = c.asset.type === "title";
-    const typ = { video: t("ml.type_videos"), image: t("ml.type_images"), audio: t("ml.type_audio"), video_audio: t("ed.video_sound"), title: t("ed.title") }[c.asset.type];
-    const F = api().F(), x = c.title || {};
+    const typ = { video: t("ed.clip_video"), image: t("ed.clip_image"), audio: t("ml.type_audio"), video_audio: t("ed.video_sound"), title: t("ed.title") }[c.asset.type];
+    const F = api().F(), x = c.title || {}, maxFade = +(M.dur(c) / F).toFixed(2);
+    const cg = isA ? api().gridOf(c.asset) : null;
+    const cgBpm = cg ? EdGrid.meanBpm(cg) : m.bpm;
+    const cgAnc = cg ? EdGrid.anchors(cg).length : 0;
+    const pg = api().beatsOn() && api().grid();
+    const startBar = pg ? ` · ${t("ed.bar")} ${EdGrid.label(pg.g, c.start / F)}` : "";
+    const durBeats = pg ? ` · ${fmt(EdGrid.beatOf(pg.g, M.end(c) / F) - EdGrid.beatOf(pg.g, c.start / F), 1)} ${t("aud.beats")}` : "";
     box.innerHTML = `${head(t("ed.clip") + " · " + typ, (m.offline ? `<span class="ed-off">${esc(t("ed.offline"))}</span>` : "") + `<button class="icon sm" id="ed_c_more" title="${esc(t("ed.clip_menu"))}">⋯</button>`)}
       <input type="text" id="ed_c_name" title="${esc(t("meta.clip_name_tip"))}" value="${esc(c.name || "")}" placeholder="${esc(m.name || "")}">
       ${isTitle ? `<label class="f">${esc(t("ed.title_text"))}</label><textarea id="ed_t_text" title="${esc(t("meta.title_text_tip"))}" rows="3" data-clip="${esc(c.id)}">${esc(x.text || "")}</textarea>
@@ -188,23 +207,24 @@ const EdInspector = (() => {
         <label class="f">${esc(t("ed.title_pos"))}</label><select id="ed_t_pos" title="${esc(t("meta.title_pos_tip"))}">${["top", "center", "bottom"].map(v => `<option value="${v}" ${x.pos === v ? "selected" : ""}>${esc(t("ed.pos_" + v))}</option>`).join("")}</select>
         <label class="tg slim ed-tg" title="${esc(t("meta.title_box_tip"))}"><input type="checkbox" id="ed_t_box" ${x.box ? "checked" : ""}><span class="sw"></span><span class="t">${esc(t("ed.title_box"))}</span></label>
         ${p.clips.filter(o => o.title).length > 1 ? `<div class="ed-ibtns"><button type="button" class="btn sm" id="ed_t_all" title="${esc(t("ed.title_all_tip"))}">${esc(t("ed.title_all"))} ▾</button></div>` : ""}` : ""}
-      <dl class="props"><dt>${esc(t("ed.start"))}</dt><dd>${sec(c.start)} s</dd><dt>${esc(t("ed.length"))}</dt><dd>${sec(M.dur(c))} s · ${M.dur(c)} ${esc(t("c.frames_word"))}</dd>
+      <dl class="props"><dt>${esc(t("ed.start"))}</dt><dd>${sec(c.start)} s${esc(startBar)}</dd><dt>${esc(t("ed.length"))}</dt><dd>${sec(M.dur(c))} s · ${M.dur(c)} ${esc(t("c.frames_word"))}${esc(durBeats)}</dd>
         ${!M.isStill(c) ? `<dt>${esc(t("ed.source"))}</dt><dd>${sec(c.src_in)} - ${sec(c.src_out)} s</dd>` : ""}
         <dt>${esc(t("ed.track"))}</dt><dd>${esc(tr.name)}${c.link ? " · " + Icon("link") : ""}</dd>
-        ${m.bpm ? `<dt>BPM</dt><dd>${fmt(m.bpm, 1)}</dd>` : ""}</dl>
-      ${M.isStill(c) ? `<label class="f">${esc(t("ed.still_len"))}</label><input type="number" id="ed_c_len" title="${esc(t("meta.still_len_tip"))}" min="0.1" step="0.1" value="${fmt(M.dur(c) / F, 2)}">` : ""}
+        ${cgBpm ? `<dt>BPM</dt><dd>${fmt(cgBpm, 1)}${cgAnc ? ` · ${cgAnc <= 2 ? esc(t("gv.const")) : esc(t("gv.var_anchors", { n: cgAnc }))}` : ""}</dd>` : ""}</dl>
+      ${isA ? `<div class="ed-ibtns"><button type="button" class="btn sm" id="ed_c_grid" title="${esc(t("ed.grid_edit_tip"))}">⫼ ${esc(t("ed.grid_edit"))}</button></div>` : ""}
+      ${M.isStill(c) ? `<label class="f">${esc(t("ed.still_len"))}</label><input type="number" id="ed_c_len" title="${esc(t("meta.still_len_tip"))}" min="0.1" step="0.1" value="${+(M.dur(c) / F).toFixed(2)}">` : ""}
       ${!isA && !isTitle ? `<label class="f">${esc(t("ed.fit"))}</label><select id="ed_c_fit" title="${esc(t("meta.clip_fit_tip"))}">${["fit", "fill", "stretch"].map(f => `<option value="${f}" ${c.fit === f ? "selected" : ""}>${esc(t("fit.m_" + f))}</option>`).join("")}</select>` : ""}
       ${isA ? `<label class="f">${esc(t("ed.gain"))} <small id="ed_c_gv">${signed(c.gain_db, 1)} dB</small></label>
         <input type="range" id="ed_c_gain" title="${esc(t("meta.gain_tip"))}" min="-36" max="12" step="0.5" value="${c.gain_db || 0}">
-        <div class="r2"><div><label class="f">${esc(t("ed.fade_in"))}</label><input type="number" id="ed_c_fi" title="${esc(t("meta.fade_in_tip"))}" min="0" step="0.1" value="${fmt(c.fade_in / F, 2)}"></div>
-        <div><label class="f">${esc(t("ed.fade_out"))}</label><input type="number" id="ed_c_fo" title="${esc(t("meta.fade_out_tip"))}" min="0" step="0.1" value="${fmt(c.fade_out / F, 2)}"></div></div>` : ""}
+        <div class="r2"><div><label class="f">${esc(t("ed.fade_in"))}</label><input type="number" id="ed_c_fi" title="${esc(t("meta.fade_in_tip"))}" min="0" max="${maxFade}" step="0.1" value="${+(c.fade_in / F).toFixed(2)}"></div>
+        <div><label class="f">${esc(t("ed.fade_out"))}</label><input type="number" id="ed_c_fo" title="${esc(t("meta.fade_out_tip"))}" min="0" max="${maxFade}" step="0.1" value="${+(c.fade_out / F).toFixed(2)}"></div></div>` : ""}
       ${animRows(c, tr.kind)}
       ${isA ? "" : `<div class="ed-ibtns ed-place"><button class="btn sm" id="ed_c_place" title="${esc(t("meta.place_tip"))}">${esc(t("ed.place"))} ▾</button>
         <button class="btn sm" id="ed_c_cell" title="${esc(t("ed.cell_tip"))}">${esc(t("ed.cell"))} ▾</button>
         <button class="btn sm" id="ed_c_motion" title="${esc(t("ed.motion_tip"))}">${esc(t("ed.motion"))} ▾</button>
-        <button class="btn sm ghost" id="ed_c_preset" title="${esc(t("meta.place_reset_tip"))}">↺ ${esc(t("ed.place_reset"))}</button></div><p class="hint">${esc(t("ed.stage_hint"))}</p>`}
+        <button class="btn sm ghost" id="ed_c_preset" title="${esc(t("meta.place_reset_tip"))}">↺ ${esc(t("ed.place_reset"))}</button></div>`}
       ${isA ? "" : lookRows(c)}
-      <div class="ed-ibtns">${c.link ? `<button class="btn sm" id="ed_c_unlink" title="${esc(t("meta.unlink_tip"))}">${esc(t("ed.unlink"))}</button>` : ""}
+      <div class="ed-ibtns ed-danger-row">${c.link ? `<button class="btn sm" id="ed_c_unlink" title="${esc(t("meta.unlink_tip"))}">${esc(t("ed.unlink"))}</button>` : ""}
         <button class="btn sm danger" id="ed_c_del" title="${esc(t("meta.clip_del_tip"))}">${esc(t("ed.delete"))}</button></div>`;
     const upd = fn => api().commit(q => { const y = M.clipOf(q, c.id); if (!y) return false; fn(y, q); return true; });
     $("ed_c_name").onchange = () => upd(y => { y.name = $("ed_c_name").value.trim().slice(0, 80); });
@@ -231,8 +251,24 @@ const EdInspector = (() => {
       $("ed_t_box").onchange = () => set("box", $("ed_t_box").checked);
     }
     if (isA) {
-      $("ed_c_gain").oninput = () => { $("ed_c_gv").textContent = signed(+$("ed_c_gain").value, 1) + " dB"; };
-      $("ed_c_gain").onchange = () => upd(y => { y.gain_db = +$("ed_c_gain").value; });
+      if ($("ed_c_grid")) $("ed_c_grid").onclick = () => EdGridView.open(c.id);
+      const gainEl = $("ed_c_gain");
+      let baseGain = null;
+      gainEl.oninput = () => {
+        const v = +gainEl.value, cur = M.clipOf(api().proj(), c.id);
+        if (baseGain === null && cur) baseGain = cur.gain_db || 0;
+        $("ed_c_gv").textContent = signed(v, 1) + " dB";
+        if (cur) { cur.gain_db = v; EdPlayer.draw(); }
+      };
+      gainEl.onchange = () => {
+        const v = +gainEl.value, prev = baseGain; baseGain = null;
+        if (prev !== null) { const cur = M.clipOf(api().proj(), c.id); if (cur) cur.gain_db = prev; }
+        upd(y => { y.gain_db = v; });
+      };
+      gainEl.ondblclick = () => {
+        baseGain = null; gainEl.value = 0; $("ed_c_gv").textContent = signed(0, 1) + " dB";
+        api().commit(q => { const y = M.clipOf(q, c.id); if (!y || (y.gain_db || 0) === 0) return false; y.gain_db = 0; return true; });
+      };
       const fade = (id, k) => $(id).onchange = () => upd(y => { y[k] = Math.max(0, Math.min(M.dur(y), Math.round(+$(id).value * F))); });
       fade("ed_c_fi", "fade_in"); fade("ed_c_fo", "fade_out");
     }

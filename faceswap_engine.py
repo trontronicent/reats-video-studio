@@ -1,3 +1,6 @@
+# Follows the InsightFace python package (SCRFD decoding, face alignment, INSwapper use), MIT License.
+# Rewritten without the insightface package. See THIRD_PARTY_NOTICES.md. The InsightFace models themselves are for
+# non-commercial research only and are not part of this project.
 """Standalone Roop-equivalent Face Swap Engine (zero external repo or insightface/basicsr dependencies).
 
 Uses ONNX Runtime + NumPy + SciPy + Pillow with local models:
@@ -6,8 +9,8 @@ Uses ONNX Runtime + NumPy + SciPy + Pillow with local models:
   - INSwapper 128 (`inswapper_128.onnx`) for face swapping (extracts & caches `buff2fs` emap)
   - GFPGAN v1.4 (`GFPGANv1.4.pth` via `gfpgan_clean.py`) for 512x512 face restoration
 
-Can be imported directly inside the ACE venv (`img_worker.py`) or invoked via CLI stdin/stdout JSON
-from the Video Studio server (`faceswap_worker`).
+Runs as its own small process from the Video Studio server (stdin/stdout JSON, ops status, detect, swap and
+swap_batch), started with the studio venv's Python. Image generation itself runs in ComfyUI.
 """
 from __future__ import annotations
 
@@ -605,6 +608,13 @@ def _match_color(src: np.ndarray, ref: np.ndarray) -> np.ndarray:
     return np.clip(0.55 * matched + 0.45 * src, 0, 255)
 
 
+def _open_rgb(path: str) -> Image.Image:
+    """Load a picture fully and close the file again, so Windows does not keep it locked."""
+    with Image.open(path) as im:
+        im.load()
+        return im.copy()
+
+
 def _cli_main() -> None:
     req = json.loads(sys.stdin.read())
     op = req.get("op", "swap")
@@ -625,6 +635,47 @@ def _cli_main() -> None:
                 for f in faces
             ]
             print(json.dumps({"ok": True, "faces": out, "w": img.size[0], "h": img.size[1]}), flush=True)
+            return
+        if op == "swap_batch":
+            # several targets with one set of loaded models (inline swap after a generation batch)
+            device = str(req.get("device", "cpu"))
+            if device == "auto":
+                try:
+                    import torch
+                    device = "cuda" if torch.cuda.is_available() else "cpu"
+                except Exception:
+                    device = "cpu"
+            src_imgs = [_open_rgb(p) for p in (req.get("source_paths") or []) if os.path.isfile(p)]
+            if not src_imgs:
+                raise ValueError("No usable source face image")
+            results = []
+            for t in req.get("targets") or []:
+                try:
+                    out_pil, info = eng.swap_faces(
+                        src_imgs,
+                        _open_rgb(t["target_path"]),
+                        faces_index=req.get("faces_index"),
+                        face_order=str(req.get("face_order", "largest")),
+                        model_name=req.get("model_name"),
+                        face_restorer=str(req.get("face_restorer", "GFPGAN")),
+                        restore_visibility=float(req.get("restore_visibility", 0.7)),
+                        codeformer_weight=float(req.get("codeformer_weight", 0.5)),
+                        upscaler=str(req.get("upscaler", "None")),
+                        upscale_scale=float(req.get("upscale_scale", 1.0)),
+                        upscale_visibility=float(req.get("upscale_visibility", 0.5)),
+                        blend_visibility=float(req.get("blend_visibility", 1.0)),
+                        color_match=bool(req.get("color_match", True)),
+                        device=device,
+                    )
+                    out_path = t["out_path"]
+                    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+                    tmp = out_path + ".tmp"
+                    out_pil.save(tmp, "PNG")
+                    os.replace(tmp, out_path)
+                    results.append({"ok": True, "out_path": out_path, **info})
+                except Exception as exc:
+                    results.append({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            print(json.dumps({"ok": True, "results": results}), flush=True)
             return
         if op == "swap":
             src_imgs = [Image.open(p) for p in (req.get("source_paths") or []) if os.path.isfile(p)]

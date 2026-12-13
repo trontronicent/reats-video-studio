@@ -370,6 +370,148 @@ const EdModel = (() => {
     clipOf(p, ids[0]).fit = "fill";
     return { ids, track: tid, start };
   }
+  function _audioHash(fname) {
+    const m = /^au?_([0-9a-f]{16})\./i.exec(String(fname || ""));
+    return m ? m[1].toLowerCase() : "";
+  }
+  /** If an a2v video's source audio (or a slice/loop of it) is already on an audio track of project `p`,
+      return `{ frame, clip, song, audioStart }` for the best matching timeline position, else null. */
+  function findAudioMatch(p, vidItem, audLib, playhead, ignoreClipId) {
+    const au = vidItem && vidItem.inputs && vidItem.inputs.audio;
+    if (!p || !au || !au.file || !Array.isArray(audLib) || !audLib.length) return null;
+    const fps = (p.settings && p.settings.fps) || 24;
+    const rawHash = _audioHash(au.file);
+    if (!rawHash) return null;
+    const vidOrigin = audLib.find(x => _audioHash(x.file) === rawHash && x.origin && x.origin.draft_audio);
+    const vidHash = vidOrigin ? (_audioHash(vidOrigin.origin.draft_audio) || rawHash) : rawHash;
+    const vidStartSec = (vidOrigin ? (Number(vidOrigin.origin.start) || 0) : 0) + (Number(au.start) || 0);
+    const vidDurSec = Number(au.duration) || Number(vidItem.sec) || ((vidItem.frames && vidItem.fps) ? vidItem.frames / vidItem.fps : 1);
+    const vidLenF = Math.max(1, Math.floor(vidDurSec * fps + 1e-6));
+
+    const byId = Object.create(null);
+    for (const it of audLib) if (it && it.id) byId[it.id] = it;
+
+    // a video clip (other than the one being aligned) already shows something where the video would go
+    const coveredAt = frame => (p.clips || []).some(v => {
+      if (ignoreClipId && v.id === ignoreClipId) return false;
+      const vt = trackOf(p, v.track);
+      return vt && vt.kind === "video" && v.start < frame + vidLenF && end(v) > frame;
+    });
+    const hits = [];
+    for (const c of p.clips || []) {
+      if (!c.asset || c.asset.type !== "audio") continue;
+      const tr = trackOf(p, c.track);
+      if (!tr || tr.kind !== "audio") continue;
+      const it = byId[c.asset.id];
+      if (!it) continue;
+      const itHash = _audioHash(it.file);
+      const itOrigHash = it.origin && it.origin.draft_audio ? _audioHash(it.origin.draft_audio) : "";
+      let clipOriginSec = null;
+      if (itHash && itHash === rawHash) {
+        clipOriginSec = vidOrigin ? (Number(vidOrigin.origin.start) || 0) : 0;
+      } else if (itOrigHash && itOrigHash === vidHash) {
+        clipOriginSec = Number(it.origin.start) || 0;
+      } else if (itHash && itHash === vidHash) {
+        clipOriginSec = 0;
+      } else {
+        continue;
+      }
+      const clipSrcStart = clipOriginSec + (c.src_in || 0) / fps;
+      const clipSrcEnd = clipOriginSec + (c.src_out || 0) / fps;
+      const tol = 0.05;
+      if (clipSrcEnd <= vidStartSec + tol || clipSrcStart >= vidStartSec + vidDurSec - tol) continue;
+      const frame = c.start + Math.round((vidStartSec - clipSrcStart) * fps);
+      if (frame < 0) continue;
+      hits.push({ frame, clip: c, song: it.name || it.file || "", audioStart: vidStartSec, covered: coveredAt(frame) });
+    }
+    // Also match videos generated from a timeline mix of this project (recorded in drafts/origins.json)
+    if (!hits.length && au.origin && au.origin.project && p.id && au.origin.project === p.id && au.origin.sec != null) {
+      const originSec = (Number(au.origin.sec) || 0) + (Number(au.start) || 0);
+      const frame = Math.round(originSec * fps);
+      if (frame >= 0) {
+        const covered = coveredAt(frame);
+        for (const c of p.clips || []) {
+          if (!c.asset || c.asset.type !== "audio") continue;
+          const tr = trackOf(p, c.track);
+          if (!tr || tr.kind !== "audio") continue;
+          if (c.start >= frame + vidLenF || end(c) <= frame) continue;
+          const it = byId[c.asset.id];
+          hits.push({ frame, clip: c, song: (it && (it.name || it.file)) || c.name || "", audioStart: originSec, covered });
+        }
+      }
+    }
+    if (!hits.length) return null;
+    const ph = Number(playhead) || 0;
+    hits.sort((a, b) => (a.covered - b.covered) || (Math.abs(a.frame - ph) - Math.abs(b.frame - ph)) || (a.frame - b.frame));
+    return hits[0];
+  }
+  /** Align an existing video clip `clipId` to its matching audio clip on the timeline.
+      `mode`: "start" | "end" | "both". Always keeps/restores exact audio sync (`start - src_in === match.frame`). */
+  function alignToAudio(p, clipId, mode, match, srcLen) {
+    const c = clipOf(p, clipId);
+    if (!c || !match || !match.clip) return false;
+    const tr = trackOf(p, c.track);
+    if (!tr || tr.lock) return false;
+    const maxLen = Math.max(1, Math.round(srcLen || dur(c)));
+    const syncStart = Math.round(match.frame);
+    const syncEnd = syncStart + maxLen;
+    const audClip = match.clip;
+    const targetStart = Math.max(audClip.start, syncStart);
+    const targetEnd = Math.min(end(audClip), syncEnd);
+    if (targetEnd <= targetStart) return false;
+
+    const curDur = dur(c);
+    const inSync = (c.start - (c.src_in || 0)) === syncStart;
+    let newStart, newIn, newOut;
+    if (mode === "both") {
+      newStart = targetStart;
+      newIn = Math.max(0, Math.min(maxLen - 1, targetStart - syncStart));
+      newOut = Math.max(newIn + 1, Math.min(maxLen, targetEnd - syncStart));
+    } else if (mode === "start") {
+      newIn = Math.max(0, Math.min(maxLen - 1, targetStart - syncStart));
+      newStart = syncStart + newIn;
+      if (inSync && c.src_out > newIn) newOut = Math.min(maxLen, c.src_out);
+      else newOut = Math.max(newIn + 1, Math.min(maxLen, newIn + curDur));
+    } else if (mode === "end") {
+      newOut = Math.max(1, Math.min(maxLen, targetEnd - syncStart));
+      if (inSync && (c.src_in || 0) < newOut) {
+        newIn = c.src_in || 0;
+        newStart = c.start;
+      } else {
+        newIn = Math.max(0, newOut - curDur);
+        newStart = syncStart + newIn;
+      }
+    } else {
+      return false;
+    }
+    if (newStart < 0 || newOut <= newIn) return false;
+    const newLen = newOut - newIn;
+    if (c.start === newStart && c.src_in === newIn && c.src_out === newOut) return false;
+
+    const grp = group(p, c);
+    const ignore = new Set(grp.map(x => x.id));
+    let vTid = c.track;
+    if (!free(p, vTid, newStart, newLen, ignore)) {
+      const top = p.tracks.find(t => t.kind === "video" && !t.lock && !t.mute && free(p, t.id, newStart, newLen, ignore));
+      vTid = top ? top.id : addTrack(p, "video");
+    }
+    const dLeft = newIn - (c.src_in || 0);
+    for (const x of grp) {
+      let tid = x.id === c.id ? vTid : x.track;
+      if (x.id !== c.id && !free(p, tid, newStart, newLen, ignore)) {
+        const k = trackOf(p, x.track).kind;
+        const alt = p.tracks.find(t => t.kind === k && !t.lock && free(p, t.id, newStart, newLen, ignore));
+        tid = alt ? alt.id : addTrack(p, k);
+      }
+      x.track = tid;
+      x.start = newStart;
+      x.src_in = newIn;
+      x.src_out = newOut;
+      if (dLeft) shiftCurves(x, -dLeft);
+    }
+    prune(p);
+    return true;
+  }
 
   // ---------------------------------------------------------------- clipboard
   /** snapshot of clips (with linked partners) and the transitions among them */
@@ -1022,6 +1164,6 @@ const EdModel = (() => {
     XF, halves, win, anchor, prune, spans, cuts, nearestCut, edgeAt, transOf, addTransition, addAtEdge, removeTransition, setTransition, at, frozen,
     isStill, TITLE_SIZE, TITLE_SIZES, bakeTitle, styleTitles, PARAMS, EASES, BEZ_DEF, BEZ_Y, cpOf, clampCp, curveAt, keysOf, baseOf, valueAt, setKey, moveKey, insertKey, removeKey, clearCurve, shiftCurves,
     CELLS, cellRect, fillCell, align, distribute, MOTIONS, motion, fitRect, innerRect, cutRect, boxOf, inBox, CROP_MAX, cropAt, visibleRect, tiled, sameTile, DECOR, BORDER_COLOR, decorOf, setDecor, settled, lookOf, lookGeometry, cornersOf, boundsOf, placeAt, transformAt, scaleAbout, dragFactor, snapBox, setParam, setTransform, arrange, PLACES,
-    trackEnd, kindOf, mainTrack, placeAsset, ltxSlot, ltxSize, placeResult, copy, paste, duplicate, gapAt, closeGap, slip, moveTrack, toggleMarker, editPoint, beats };
+    trackEnd, kindOf, mainTrack, placeAsset, ltxSlot, ltxSize, placeResult, findAudioMatch, alignToAudio, copy, paste, duplicate, gapAt, closeGap, slip, moveTrack, toggleMarker, editPoint, beats };
 })();
 if (typeof module !== "undefined") module.exports = EdModel;

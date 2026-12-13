@@ -5,6 +5,7 @@ Pipeline: decode mono 22.05 kHz -> sub-bass (<150 Hz) onset envelope -> tempo (a
 -> BPM snap & mathematical grid -> downbeat phase (<120 Hz energy in 80ms window) -> candidates on bar starts
 for exact bar lengths <= max_seconds (no stretch, drift_ms=0) -> score + strict ±200ms vocal cut penalty -> zero-cross snap -> dedup.
 """
+import math
 import os
 import threading
 
@@ -141,7 +142,9 @@ def _corr(a, b):
 
 
 def ltx_frames(sec, fps):
-    return max(9, int(round(sec * fps)) + 1)
+    """Smallest valid LTX 8n+1 frame count covering `sec` at `fps`."""
+    need = max(9, int(math.ceil(float(sec) * float(fps) - 1e-6)))
+    return 8 * max(1, int(math.ceil((need - 1) / 8.0))) + 1
 
 
 def _downbeat_phase(y, sr, beat_times):

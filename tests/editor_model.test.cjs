@@ -558,3 +558,120 @@ test("tile look: defaults, settled size, shadow turned back", () => {
   const v = { asset: { type: "video" }, crop_r: 50 };
   assert.ok(!M.sameTile(v, { ...v, radius: 8 }, { sw: 320, sh: 240 }, { sw: 320, sh: 240 }));
 });
+
+test("findAudioMatch: matches full song, trimmed clip, saved loop, and ignores unrelated audio", () => {
+  const songHash = "367034dc507abefb";
+  const loopHash = "1122334455667788";
+  const otherHash = "abcdef0123456789";
+  const audLib = [
+    { id: "au_song", file: `au_${songHash}.mp3`, name: "Orbital Chaos", duration: 130.56 },
+    { id: "au_loop", file: `au_${loopHash}.flac`, name: "Orbital Chaos Loop", duration: 7.68, origin: { draft_audio: `a_${songHash}.mp3`, start: 64.338, length: 7.68 } },
+    { id: "au_other", file: `au_${otherHash}.mp3`, name: "Other Song", duration: 120 },
+  ];
+  const vid = { id: "v1", sec: 7.68, frames: 184, fps: 24, inputs: { audio: { file: `a_${songHash}.mp3`, start: 64.338, duration: 7.68 } } };
+
+  // 1) Full song on timeline starting at frame 0
+  const p1 = proj();
+  M.addAsset(p1, { type: "audio", id: "au_song", len: 3133, name: "Orbital Chaos" }, 0);
+  const m1 = M.findAudioMatch(p1, vid, audLib, 0);
+  assert.ok(m1);
+  assert.strictEqual(m1.frame, Math.round(64.338 * 24));
+  assert.strictEqual(m1.song, "Orbital Chaos");
+
+  // 2) Trimmed song slice on timeline (60s..100s placed at frame 240)
+  const p2 = proj();
+  p2.clips.push({ id: "c1", track: "a1", asset: { type: "audio", id: "au_song" }, start: 240, src_in: 60 * 24, src_out: 100 * 24 });
+  const m2 = M.findAudioMatch(p2, vid, audLib, 0);
+  assert.ok(m2);
+  assert.strictEqual(m2.frame, 240 + Math.round((64.338 - 60) * 24));
+
+  // 3) Trimmed song slice that does NOT include 64.338s (only 0..30s) -> null
+  const p3 = proj();
+  p3.clips.push({ id: "c1", track: "a1", asset: { type: "audio", id: "au_song" }, start: 0, src_in: 0, src_out: 30 * 24 });
+  assert.strictEqual(M.findAudioMatch(p3, vid, audLib, 0), null);
+
+  // 4) Saved loop on timeline matches video generated from the full song at that loop's timestamp
+  const p4 = proj();
+  M.addAsset(p4, { type: "audio", id: "au_loop", len: 184, name: "Orbital Chaos Loop" }, 48);
+  const m4 = M.findAudioMatch(p4, vid, audLib, 0);
+  assert.ok(m4);
+  assert.strictEqual(m4.frame, 48);
+
+  // 5) Full song on timeline matches video generated from the saved loop
+  const vidFromLoop = { id: "v2", sec: 7.68, frames: 184, fps: 24, inputs: { audio: { file: `a_${loopHash}.flac`, start: 0, duration: 7.68 } } };
+  const m5 = M.findAudioMatch(p1, vidFromLoop, audLib, 0);
+  assert.ok(m5);
+  assert.strictEqual(m5.frame, Math.round(64.338 * 24));
+
+  // 6) Unrelated song on timeline -> null
+  const p6 = proj();
+  M.addAsset(p6, { type: "audio", id: "au_other", len: 2880, name: "Other Song" }, 0);
+  assert.strictEqual(M.findAudioMatch(p6, vid, audLib, 0), null);
+
+  // 7) Repeated loop on timeline prefers an uncovered copy over one already covered by a video
+  const p7 = proj();
+  M.addAsset(p7, { type: "audio", id: "au_loop", len: 184, name: "Loop 1" }, 0);
+  M.addAsset(p7, { type: "audio", id: "au_loop", len: 184, name: "Loop 2" }, 184);
+  M.addAsset(p7, { type: "video", id: "vx", len: 184, audio: false }, 0);
+  const m7 = M.findAudioMatch(p7, vid, audLib, 0);
+  assert.ok(m7);
+  assert.strictEqual(m7.frame, 184);
+
+  // 8) Video generated from timeline mixdown (playhead/range) matches via inputs.audio.origin
+  const p8 = { ...proj(), id: "p_proj1" };
+  M.addAsset(p8, { type: "audio", id: "au_other", len: 6816, name: "Heat (1)" }, 0);
+  const vidMix = { id: "vm", sec: 12.042, frames: 289, fps: 24, inputs: { audio: { file: "a_23d92045debaa710.wav", start: 0, duration: 12.042, origin: { project: "p_proj1", sec: 81.333 } } } };
+  const m8 = M.findAudioMatch(p8, vidMix, audLib, 2000);
+  assert.ok(m8);
+  assert.strictEqual(m8.frame, Math.round(81.333 * 24));
+  // Different project -> no match
+  const p8Other = { ...proj(), id: "p_other" };
+  M.addAsset(p8Other, { type: "audio", id: "au_other", len: 6816, name: "Heat (1)" }, 0);
+  assert.strictEqual(M.findAudioMatch(p8Other, vidMix, audLib, 2000), null);
+});
+
+test("alignToAudio: match start, match end, and match start & end keep exact audio sync", () => {
+  const songHash = "367034dc507abefb";
+  const audLib = [{ id: "au_song", file: `au_${songHash}.mp3`, name: "Orbital Chaos", duration: 130.56 }];
+  const vid = { id: "v1", sec: 7.68, frames: 184, fps: 24, inputs: { audio: { file: `a_${songHash}.mp3`, start: 64.338, duration: 7.68 } } };
+  const syncStart = Math.round(64.338 * 24); // 1544
+  const srcLen = 184;
+
+  // 1) Out-of-sync trimmed clip (len 100 at frame 0): match start moves to syncStart keeping len 100
+  const p1 = proj();
+  M.addAsset(p1, { type: "audio", id: "au_song", len: 3133, name: "Orbital Chaos" }, 0);
+  const [v1] = M.addAsset(p1, { type: "video", id: "v1", len: 100, audio: false }, 0);
+  const m1 = M.findAudioMatch(p1, vid, audLib, 0, v1);
+  assert.ok(M.alignToAudio(p1, v1, "start", m1, srcLen));
+  const c1 = M.clipOf(p1, v1);
+  assert.deepStrictEqual([c1.start, c1.src_in, c1.src_out], [syncStart, 0, 100]);
+
+  // 2) Already in sync (start=syncStart, src_in=0, src_out=100): match end extends right edge to syncStart+184
+  assert.ok(M.alignToAudio(p1, v1, "end", m1, srcLen));
+  assert.deepStrictEqual([c1.start, c1.src_in, c1.src_out], [syncStart, 0, 184]);
+
+  // 3) Out-of-sync trimmed clip (len 100 at frame 0): match end moves so end lands at syncStart+184 and stays in sync
+  const p2 = proj();
+  M.addAsset(p2, { type: "audio", id: "au_song", len: 3133, name: "Orbital Chaos" }, 0);
+  const [v2] = M.addAsset(p2, { type: "video", id: "v1", len: 100, audio: false }, 0);
+  const m2 = M.findAudioMatch(p2, vid, audLib, 0, v2);
+  assert.ok(M.alignToAudio(p2, v2, "end", m2, srcLen));
+  const c2 = M.clipOf(p2, v2);
+  assert.deepStrictEqual([c2.start, c2.src_in, c2.src_out], [syncStart + 84, 84, 184]);
+  assert.strictEqual(M.end(c2), syncStart + 184);
+
+  // 4) Already in sync at end (src_in=84, src_out=184): match start restores left edge to syncStart keeping right edge
+  assert.ok(M.alignToAudio(p2, v2, "start", m2, srcLen));
+  assert.deepStrictEqual([c2.start, c2.src_in, c2.src_out], [syncStart, 0, 184]);
+
+  // 5) Match start & end on a trimmed audio slice (audio covers only 65.0s..70.0s placed at frame 200)
+  const p3 = proj();
+  p3.clips.push({ id: "a_sl", track: "a1", asset: { type: "audio", id: "au_song" }, start: 200, src_in: 65 * 24, src_out: 70 * 24 });
+  const [v3] = M.addAsset(p3, { type: "video", id: "v1", len: 184, audio: false }, 0);
+  const m3 = M.findAudioMatch(p3, vid, audLib, 0, v3);
+  assert.ok(M.alignToAudio(p3, v3, "both", m3, srcLen));
+  const c3 = M.clipOf(p3, v3);
+  assert.strictEqual(c3.start, 200);
+  assert.strictEqual(M.end(c3), 320);
+  assert.strictEqual(c3.start - c3.src_in, m3.frame); // still 100% in audio sync!
+});

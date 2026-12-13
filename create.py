@@ -2,7 +2,7 @@
 (one job at a time, server started on demand), reports progress and keeps the video library.
 
 User-facing texts are translation keys (Msg / label keys); the browser translates them, the log stays English."""
-import importlib.util, json, os, random, re, subprocess, threading, time, uuid
+import importlib.util, json, math, os, random, re, subprocess, threading, time, uuid
 
 import common as C
 import config as CFG
@@ -88,7 +88,7 @@ def normalize(raw, need_prompt=True):
         raise Msg("err.end_missing", "End image is missing")
     if p["mode"] == "a2v":
         if not p["audio_file"]:
-            raise Msg("err.audio_missing", "Audio file is missing")
+            raise Msg("err.audio_none", "No audio file selected")
         p["audio"] = True
         p["audio_start"] = max(0.0, p["audio_start"])
         p["audio_strength"] = clamp(p["audio_strength"], 0.0, 2.0)
@@ -151,7 +151,10 @@ def normalize(raw, need_prompt=True):
     else:
         p["length_mode"] = "seconds"
         p["seconds"] = clamp(p["seconds"], 0.3, 20.0)
-        p["frames"] = 8 * max(1, round(p["seconds"] * p["fps"] / 8.0)) + 1
+        if p["mode"] == "a2v":
+            p["frames"] = _a2v_gen_frames(p["seconds"], p["fps"])
+        else:
+            p["frames"] = 8 * max(1, round(p["seconds"] * p["fps"] / 8.0)) + 1
     min_idx = p["cont_overlap"] if p["mode"] == "cont" else (8 if (p["mode"] in ("i2v", "flf") or (p["mode"] == "a2v" and p["image_start"])) else 0)
     max_idx = max(min_idx, p["frames"] - (9 if (p["mode"] == "flf" or (p["mode"] == "a2v" and p["image_end"])) else 1))
     for k in p["keyframes"]:
@@ -177,6 +180,70 @@ def normalize(raw, need_prompt=True):
         except ValueError:
             raise Msg("err.sigmas", "Invalid sigmas ({field}): comma-separated numbers, at least 2", field=k)
     return p, notes
+
+
+def _a2v_gen_frames(seconds, fps):
+    """Smallest valid LTX 8n+1 frame count covering `seconds` at `fps`, so post-trim always has enough video."""
+    need = max(9, math.ceil(float(seconds) * float(fps) - 1e-6))
+    return 8 * max(1, math.ceil((need - 1) / 8.0)) + 1
+
+
+def _copyable_video(path):
+    """True when the first video stream has no B-frames, so cutting its end by packet count keeps exactly the first
+    frames in display order. Any doubt (probe failed, odd answer) counts as False: then the video is re-encoded."""
+    try:
+        r = subprocess.run([C.find_bin("ffprobe"), "-v", "error", "-select_streams", "v:0",
+                            "-show_entries", "stream=has_b_frames", "-of", "json", path],
+                           capture_output=True, text=True, timeout=30)
+        st = (json.loads(r.stdout or "{}").get("streams") or [{}])[0]
+        return r.returncode == 0 and st.get("has_b_frames") == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _trim_a2v_output(video_path, audio_file, audio_start, target_sec, fps, crf=18):
+    """Trim an a2v output video and re-mux the exact original audio slice to `target_sec` for seamless looping.
+    Keeps clean integer `fps` by capping video to floor(target_sec * fps) frames (<= target_sec) while audio
+    runs the exact `target_sec`, so container duration equals `target_sec` with no trailing silence or double-beat.
+    Only the end is cut, so a video without B-frames is copied as it is (no second encode); one with B-frames is
+    re-encoded, because there the packet order differs from the display order."""
+    target_sec = float(target_sec)
+    fps = float(fps)
+    v_frames = max(1, int(math.floor(target_sec * fps + 1e-6)))
+    aud_src = drafts.audio_path(audio_file)
+    ext = os.path.splitext(video_path)[1].lower()
+    tmp = video_path + ".trim" + (ext or ".mp4")
+    if ext == ".webm":
+        vcodec = ["-c:v", "libsvtav1", "-crf", str(clamp(int(crf), 0, 63)), "-pix_fmt", "yuv420p"]
+        acodec = ["-c:a", "libopus", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+        extra = []
+    else:
+        vcodec = ["-c:v", "libx264", "-preset", "fast", "-crf", str(clamp(int(crf), 0, 51)), "-pix_fmt", "yuv420p"]
+        acodec = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+        extra = ["-movflags", "+faststart+use_metadata_tags"] if ext in (".mp4", ".mov") else []
+    if _copyable_video(video_path):
+        vcut = ["-c:v", "copy", "-frames:v", str(v_frames)]
+    else:
+        vcut = ["-vf", "trim=end_frame=%d" % v_frames, *vcodec]
+    cmd = [
+        C.find_bin("ffmpeg"), "-y", "-v", "error",
+        "-i", video_path,
+        "-ss", "%.4f" % max(0.0, float(audio_start)), "-t", "%.4f" % target_sec, "-i", aud_src,
+        "-map", "0:v:0", "-map", "1:a:0",
+        *vcut, *acodec,
+        "-map_metadata", "0", *extra,
+        tmp,
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=max(180, int(v_frames * 0.6)))
+    if r.returncode != 0 or not os.path.isfile(tmp):
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise RuntimeError((r.stderr or "ffmpeg trim error")[:240])
+    os.replace(tmp, video_path)
+    return v_frames
 
 
 def prepare_images(p):
@@ -495,6 +562,37 @@ def source_info(src):
     return {**info, "rel": rel.replace("\\", "/")}
 
 
+def extract_last_frame(video_id):
+    """Extract the exact last decodable frame of a library video into drafts/images/ (recording lineage)."""
+    src = source_info(video_id)
+    vid_path = os.path.realpath(os.path.join(C.OUT, src["rel"]))
+    # the origin names the time the frame is shown at: frame n-1 starts at (n-1)/fps, not at the clip's end
+    last_ms = int(round((max(0, (src["frames"] or 1) - 1) / max(float(src["fps"] or 24), 1.0)) * 1000))
+    os.makedirs(drafts.IMG, exist_ok=True)
+    tmp = os.path.join(drafts.IMG, ".lf_%s.png" % uuid.uuid4().hex[:10])
+    try:
+        r = subprocess.run(
+            [C.find_bin("ffmpeg"), "-y", "-v", "error", "-sseof", "-0.5", "-i", vid_path, "-update", "1", tmp],
+            capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+            r = subprocess.run(
+                [C.find_bin("ffmpeg"), "-y", "-v", "error", "-i", vid_path, "-update", "1", tmp],
+                capture_output=True, text=True, timeout=30,
+            )
+        if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+            raise Msg("err.source_unreadable", "Source video cannot be read: {name}", name=str(video_id)[:60])
+        with open(tmp, "rb") as fh:
+            raw = fh.read()
+    finally:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+    return drafts.save_image_bytes("frame_%s_%dms.png" % (video_id, last_ms), raw, ".png")
+
+
 def ffprobe_info(path):
     """Extract container, video, and audio stream metadata via ffprobe."""
     try:
@@ -636,21 +734,31 @@ def make_thumb(rel, tid):
         import av
         os.makedirs(THUMBS, exist_ok=True)
         c = av.open(os.path.join(C.OUT, rel))
-        for fr in c.decode(video=0):
-            im = fr.to_image()
-            im.thumbnail((360, 360))
-            im.save(os.path.join(THUMBS, tid + ".jpg"), quality=82)
+        try:
+            for fr in c.decode(video=0):
+                im = fr.to_image()
+                im.thumbnail((360, 360))
+                im.save(os.path.join(THUMBS, tid + ".jpg"), quality=82)
+                return True
+        finally:
             c.close()
-            return True
-        c.close()
     except Exception as e:
         log("thumbnail failed: %s" % e)
     return False
 
 
 def library():
+    import lineage
+    origins = lineage.read_origins()
     with LK:
-        return {"items": list(reversed(LIB["items"])), "rev": LIB["rev"]}
+        out = []
+        for it in reversed(LIB["items"]):
+            au = (it.get("inputs") or {}).get("audio")
+            ori = origins.get(au.get("file")) if isinstance(au, dict) else None
+            if isinstance(ori, dict) and ori.get("project") and ori.get("sec") is not None:
+                it = {**it, "inputs": {**it["inputs"], "audio": {**au, "origin": {"project": ori["project"], "sec": ori["sec"]}}}}
+            out.append(it)
+        return {"items": out, "rev": LIB["rev"]}
 
 
 def lib_remove(item_id):
@@ -1147,6 +1255,16 @@ def run_job(j):
                     j["file_mb"] = round(os.path.getsize(os.path.join(C.OUT, rel)) / 2 ** 20, 1)
                     if "text" in ids:
                         j["final_prompt"] = hist["outputs"].get(ids["text"], {}).get("text", [""])[0]
+                    if p["mode"] == "a2v" and p.get("length_mode") == "seconds" and p.get("audio_file") and p["frames"] / float(p["fps"]) > p["seconds"] + 0.001:
+                        try:
+                            j["trimmed_frames"] = _trim_a2v_output(
+                                os.path.join(C.OUT, rel), p["audio_file"], p["audio_start"], p["seconds"], p["fps"], p.get("crf", 18)
+                            )
+                            j["trimmed_sec"] = round(float(p["seconds"]), 4)
+                            j["file_mb"] = round(os.path.getsize(os.path.join(C.OUT, rel)) / 2 ** 20, 1)
+                        except Exception as e:
+                            j["trim_failed"] = True             # the library says why this loop is a few frames long
+                            log("a2v exact loop trim failed, keeping untrimmed output: %s" % e)
                     if p["mode"] == "cont":
                         j["label"] = "job.joining"
                         j["part_file"] = rel
@@ -1200,11 +1318,12 @@ def run_job(j):
             still = pr.get("pose_still")
             inputs["pose"] = {"source": p["pose"]["source"], "strength": p["pose"]["strength"],
                               "kept": drafts.keep_for_library(still, tid + "_pose") if still else ""}
-        w, h, frames, fps = p["width"], p["height"], p["frames"], p["fps"]
+        w, h, frames, fps = p["width"], p["height"], j.get("trimmed_frames") or p["frames"], p["fps"]
+        out_sec = round(j["trimmed_sec"], 3) if j.get("trimmed_sec") else round(frames / max(fps, 1), 2)
         if p["mode"] == "a2v" and p.get("audio_file"):
             a_start = round(float(p.get("audio_start") or 0), 4)
-            a_dur = round(frames / max(fps, 1), 2)
-            au_in = {"file": p["audio_file"], "start": a_start, "end": round(a_start + a_dur, 2), "duration": a_dur, "strength": p["audio_strength"]}
+            a_dur = round(j["trimmed_sec"], 3) if j.get("trimmed_sec") else round(frames / max(fps, 1), 2)
+            au_in = {"file": p["audio_file"], "start": a_start, "end": round(a_start + a_dur, 3), "duration": a_dur, "strength": p["audio_strength"]}
             if (p.get("audio_bpm") or 0) > 0:
                 au_in["bpm"] = round(float(p["audio_bpm"]), 2)
             inputs["audio"] = au_in
@@ -1225,8 +1344,10 @@ def run_job(j):
                  "file_mb": j["file_mb"], "params": p, "final_prompt": j.get("final_prompt", ""), "wall_s": j["wall_s"], "inputs": inputs,
                  "enh_seed": _enh_seed(p) if p["enhance"] else None,
                  "vram_peak": j["vram_peak"], "ram_peak": j["ram_peak"], "rss_peak": j["rss_peak"], "util_avg": j["util_avg"],
-                 "w": w, "h": h, "sec": round(frames / max(fps, 1), 2), "frames": frames, "fps": fps,
+                 "w": w, "h": h, "sec": round(out_sec, 2), "frames": frames, "fps": fps,
                  "mode": p["mode"], "seed": p["seed"], "audio": p["audio"], "upscale": p["upscale"]}
+        if j.get("trim_failed"):
+            entry["trim_failed"] = True
         if ff:
             entry["ffprobe"] = ff
         if inputs.get("audio", {}).get("bpm"):

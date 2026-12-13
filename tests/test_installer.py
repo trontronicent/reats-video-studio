@@ -168,6 +168,11 @@ class TestProbesAndI18n(unittest.TestCase):
         import urllib.request
         from installer import server as S
 
+        from unittest import mock
+        gated = mock.patch.dict(S.MANIFEST, {"models": S.MANIFEST["models"] + [{"id": "test_gated", "name": "Gated Test Model", "category": "image_gen", "hf_repo": "org/gated", "hf_file": "g.safetensors",
+                    "comfy_subdir": "checkpoints", "filenames": ["g.safetensors"], "size_gb": 1.0, "gated": True}]})
+        gated.start()                                    # no gated model ships any more (Klein 9B is open), so bring one
+        self.addCleanup(gated.stop)
         port = P.find_free_port(8230, 8260)
         srv = S.InstallerHTTPServer(("127.0.0.1", port), S.InstallerHandler)
         th = threading.Thread(target=srv.serve_forever, daemon=True)
@@ -183,7 +188,7 @@ class TestProbesAndI18n(unittest.TestCase):
             # 2. Bootstrap endpoint returns versions + hardware + cpu + requirements + manifest
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/bootstrap", timeout=15) as r:
                 boot = json.loads(r.read().decode("utf-8"))
-                self.assertEqual(boot["versions"]["studio_version"], "0.8.0")
+                self.assertEqual(boot["versions"]["studio_version"], open(os.path.join(STUDIO_DIR, "VERSION"), encoding="utf-8").read().strip())
                 self.assertEqual(boot["versions"]["installer_version"], "1.0.0")
                 self.assertIn("gpu", boot)
                 self.assertIn("cpu", boot)
@@ -221,7 +226,7 @@ class TestProbesAndI18n(unittest.TestCase):
                     "comfy_dir": r"C:\does_not_exist_comfy_xyz",
                     "studio_port": 8189,
                     "comfy_port": 8189,
-                    "download_models": ["flux2_klein_9b"],
+                    "download_models": ["test_gated"],
                     "hf_token": "",
                 }).encode("utf-8"),
                 headers={"Content-Type": "application/json", "X-Installer-Token": S.SESSION_TOKEN},
@@ -294,7 +299,6 @@ class TestRequirementsAndErrors(unittest.TestCase):
                 "numpy": "2.1.0",
                 "onnxruntime": "1.18.0",
                 "onnxruntime-gpu": "1.18.0",
-                "diffusers": "0.29.0",
             },
         }
         conflicts = P.analyze_venv_conflicts(fake_info, pip_check_lines=["foo 1.0 requires bar>=2.0, but you have bar 1.0."])
@@ -305,7 +309,7 @@ class TestRequirementsAndErrors(unittest.TestCase):
         self.assertIn("torch_abi_mismatch", codes)
         self.assertIn("onnxruntime_dual", codes)
         self.assertIn("numpy_abi_risk", codes)
-        self.assertIn("diffusers_too_old", codes)
+        self.assertNotIn("diffusers_too_old", codes)              # diffusers is no longer used by the studio
         self.assertIn("pip_check", codes)
 
 
@@ -445,10 +449,25 @@ class TestRequirementsAudit(unittest.TestCase):
         wheels = {w["id"]: w["min_driver"] for w in man["cuda_wheels"]}
         self.assertEqual(wheels["cu130"], 580.0)              # CUDA 13.x applications need driver 580
         self.assertEqual(P._select_cuda_wheel(575.0, man)["id"], "cu128")
-        self.assertIn("peft", [p["pip"] for p in man["python_packages"]["image_and_faceswap"]])
+        extra = [p["pip"] for p in man["python_packages"]["image_and_faceswap"]]
+        self.assertIn("onnxruntime-gpu", extra)
+        self.assertFalse({"diffusers", "peft", "transformers", "accelerate"} & set(extra))   # FLUX.2 Klein runs in ComfyUI
         models = {m["id"]: m for m in man["models"]}
-        self.assertFalse(models["flux2_klein_4b"]["gated"])
-        self.assertTrue(models["flux2_klein_9b"]["gated"])
+        self.assertNotIn("flux2_klein_9b", models)                       # open: no verified ComfyUI files yet
+        for mid, part, fn in (("flux2_klein_4b", "transformer", "flux-2-klein-4b.safetensors"),
+                              ("flux2_klein_qwen3_4b", "text_encoder", "qwen_3_4b.safetensors"), ("flux2_vae", "vae", "flux2-vae.safetensors")):
+            m = models[mid]
+            self.assertFalse(m["gated"])
+            self.assertEqual((m["hf_repo"], m["filenames"], m["convert_from"]["part"]), ("Comfy-Org/Flux-2-Klein-4B", [fn], part))
+            self.assertEqual(m["hf_file"], "split_files/%s/%s" % (m["comfy_subdir"], fn))
+            self.assertNotIn("storage", m)
+        import image_gen
+        self.assertEqual({m["comfy_subdir"]: m["filenames"][0] for mid, m in models.items() if mid.startswith("flux2_")},
+                         image_gen.KLEIN_MODELS["klein-4b"]["files"])     # the studio looks for exactly what the installer places
+        with open(os.path.join(STUDIO_DIR, "image_gen.py"), encoding="utf-8") as f:
+            img_src = f.read()
+        for node in man["comfyui"]["image_native_nodes"]:
+            self.assertIn(f'"{node}"', img_src, node)
         with open(os.path.join(STUDIO_DIR, "create.py"), encoding="utf-8") as f:
             src = f.read()
         for node in man["comfyui"]["required_native_nodes"]:
@@ -481,6 +500,104 @@ class TestGemma(unittest.TestCase):
                     create._require_gemma({"text_encoder": name})
         finally:
             create._models = saved
+
+
+class TestCleanupSuggestion(unittest.TestCase):
+    """Step 5 suggests the settings page's cleanup thresholds; the installer may only create settings.json, never change it."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = A.STUDIO_DIR
+        A.STUDIO_DIR = self.tmp.name
+        self.path = os.path.join(self.tmp.name, "settings.json")
+
+    def tearDown(self):
+        A.STUDIO_DIR = self.saved
+        self.tmp.cleanup()
+
+    def test_studio_and_installer_share_one_schema(self):
+        from installer import cleanup_settings as CS
+        with open(os.path.join(STUDIO_DIR, "settings.py"), encoding="utf-8") as f:
+            self.assertIn("SCHEMA = CS.SCHEMA", f.read())
+        self.assertEqual(CS.defaults()["history_keep"], 60)
+
+    def test_bad_values_are_refused(self):
+        manifest = P.load_manifest()
+        for bad in ({"history_keep": 1}, {"history_keep": 59}, {"uploads_days": 3}, {"trash_days": True}, {"nope": 3}, {"proxy_days": "7"}, [1]):
+            res = A.validate_install_request({"mode": "fresh", "cleanup": bad}, manifest)
+            self.assertIn({"key": "val.bad_request", "params": {"field": "cleanup"}}, res["errors"], bad)
+
+    def test_written_only_when_missing(self):
+        self.assertEqual(A._write_cleanup_settings({"cleanup": {"trash_days": 30}}, "fresh"), self.path)
+        with open(self.path, encoding="utf-8") as f:
+            d = json.load(f)
+        self.assertEqual(d["trash_days"], 30)
+        self.assertEqual(d["history_keep"], 60)
+        # a second run, even with lower values, leaves the file alone
+        self.assertEqual(A._write_cleanup_settings({"cleanup": {"trash_days": 1}}, "config_only"), "")
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["trash_days"], 30)
+
+    def test_not_written_for_other_modes_or_bad_values(self):
+        self.assertEqual(A._write_cleanup_settings({"cleanup": {"trash_days": 30}}, "repair_venv"), "")
+        self.assertEqual(A._write_cleanup_settings({"cleanup": {"trash_days": -1}}, "fresh"), "")
+        self.assertEqual(A._write_cleanup_settings({"cleanup": {"input_days": 2}}, "fresh"), "")   # below the default
+        self.assertEqual(A._write_cleanup_settings({"cleanup": None}, "fresh"), "")
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_never_is_accepted(self):
+        """0 means "do not delete automatically": it deletes nothing, so the installer may suggest it too."""
+        never = {"uploads_days": 0, "history_keep": 0, "trash_days": 0}
+        res = A.validate_install_request({"mode": "fresh", "cleanup": never}, P.load_manifest())
+        self.assertNotIn({"key": "val.bad_request", "params": {"field": "cleanup"}}, res["errors"])
+        self.assertEqual(A._write_cleanup_settings({"cleanup": never}, "fresh"), self.path)
+        with open(self.path, encoding="utf-8") as f:
+            d = json.load(f)
+        self.assertEqual((d["uploads_days"], d["history_keep"], d["trash_days"], d["input_days"]), (0, 0, 0, 7))
+
+    def test_read_file_marks_broken_files_as_existing(self):
+        from installer import cleanup_settings as CS
+        self.assertEqual(CS.read_file(self.tmp.name), (CS.defaults(), False))
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("{oops")
+        self.assertEqual(CS.read_file(self.tmp.name), (CS.defaults(), True))
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"history_keep": 9999, "trash_days": 3}, f)
+        self.assertEqual(CS.read_file(self.tmp.name)[0], {**CS.defaults(), "trash_days": 3})
+
+
+class TestDiagnostics(unittest.TestCase):
+    """Bug report ZIPs of studio and installer: no secrets, no Windows user name."""
+
+    def test_home_folder_and_user_name_are_hidden(self):
+        from installer import diagnostics as DG
+        home = os.path.expanduser("~")
+        text = "a " + home + "\\x b " + home.replace("\\", "/") + "/y c " + home.upper() + "\\z"
+        out = DG.anonymize(text)
+        self.assertNotIn(os.path.basename(home), out.replace("%USERPROFILE%", ""))
+        self.assertEqual(out.count("%USERPROFILE%"), 3)
+
+    def test_env_secrets_are_hidden(self):
+        from installer import diagnostics as DG
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, ".env")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("HF_TOKEN=hf_abcdefghijklmnop\nSTUDIO_PORT=8190\nMY_API_KEY=xyz123\nEMPTY_TOKEN=\n")
+            out = DG.masked_env(p)
+        self.assertNotIn("hf_abcdefghijklmnop", out)
+        self.assertNotIn("xyz123", out)
+        self.assertIn("HF_TOKEN=<set, hidden>", out)
+        self.assertIn("EMPTY_TOKEN=<empty>", out)
+        self.assertIn("STUDIO_PORT=8190", out)
+
+    def test_zip_has_readme_and_skips_empty_parts(self):
+        import io
+        import zipfile
+        from installer import diagnostics as DG
+        data = DG.build({"a.json": {"x": 1}, "b.txt": "", "c.txt": "log line"}, "test")
+        names = zipfile.ZipFile(io.BytesIO(data)).namelist()
+        self.assertEqual(sorted(names), ["README.txt", "a.json", "c.txt"])
+        self.assertTrue(DG.filename("p", "0.8.5").startswith("p-0.8.5-"))
 
 
 if __name__ == "__main__":

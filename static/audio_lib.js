@@ -91,7 +91,7 @@ const AudioLib = (() => {
     holder = document.createElement("div"); holder.hidden = true; document.body.appendChild(holder);
     player = document.createElement("audio"); player.preload = "metadata"; holder.appendChild(player);
     const sync = () => {
-      document.querySelectorAll(".ml_play[data-id]").forEach(b => {
+      document.querySelectorAll(".ml_play[data-id], .li-play[data-id]").forEach(b => {
         const on = b.dataset.id === playingId && !player.paused;
         b.textContent = on ? "⏸" : "▶"; b.classList.toggle("on", on);
         b.title = t(on ? "aud.pause" : "aud.play");
@@ -164,7 +164,7 @@ const AudioLib = (() => {
         </div>
         <dl class="props">
           <dt>${esc(t("aud.lbl_length"))}</dt><dd>${durTxt(it.duration)} · ${fmt(it.duration, 2)} s</dd>
-          <dt>BPM</dt><dd id="amd_bpm_v">${it.bpm ? fmt(it.bpm, 1) + (it.beats ? ` · ${it.beats} ${esc(t("aud.beats"))}` : "") : "-"}</dd>
+          <dt>BPM</dt><dd id="amd_bpm_v">${esc(bpmSummary(it))}</dd>
           <dt>${esc(t("aud.lbl_format"))}</dt><dd>${esc((it.codec || "").toUpperCase())} · ${fmt((it.sample_rate || 0) / 1000, 1)}&nbsp;kHz · ${it.channels === 1 ? "Mono" : it.channels === 2 ? "Stereo" : (it.channels || "?") + " ch"}${it.size ? ` · ${fmt(it.size / 1048576, 1)}&nbsp;MB` : ""}</dd>
           <dt>${esc(t("ml.lbl_src"))}</dt><dd>${esc(srcLabel(it.source))}${vid ? ` · <a href="#" id="amd_vid">${esc(t("aud.from_video", { title: vid.title || vid.id }))}</a>` : ""}</dd>
         </dl>
@@ -194,7 +194,7 @@ const AudioLib = (() => {
       try {
         const r = await post("/api/audio_lib/analyze", { id, force: true });
         await loadLib();
-        if (detailId === id && !m.hidden) $("amd_bpm_v").textContent = r.item.bpm ? `${fmt(r.item.bpm, 1)} · ${r.item.beats} ${t("aud.beats")}` : "-";
+        if (detailId === id && !m.hidden) $("amd_bpm_v").textContent = bpmSummary(r.item);
       } catch (e) { toast(e.message, true); }
       finally { if (b.isConnected) { b.disabled = false; b.textContent = t("aud.analyze"); } }
     };
@@ -204,6 +204,15 @@ const AudioLib = (() => {
     };
     const vl = $("amd_vid");
     if (vl) vl.onclick = e => { e.preventDefault(); m.hidden = true; if (typeof MediaLib !== "undefined") MediaLib.openVideoDetail(vid.id); };
+  }
+  function bpmSummary(it) {
+    if (!it || !it.bpm) return "-";
+    const parts = [fmt(it.bpm, 1)];
+    if (it.grid && it.grid.anchors && it.grid.anchors.length) {
+      const n = it.grid.anchors.length;
+      parts.push(n <= 2 ? t("gv.const") : t("gv.var_anchors", { n }));
+    } else if (it.beats) parts.push(`${it.beats} ${t("aud.beats")}`);
+    return parts.join(" · ");
   }
   function closeDetail() {
     detailId = null;
@@ -222,11 +231,26 @@ const AudioLib = (() => {
     await post("/api/audio_lib/bulk", { action: "delete", ids });
     await loadLib();
   }
+  async function reanalyzeMany(ids, onProgress) {
+    const list = (ids || []).filter(id => byId(id));
+    if (!list.length) return { ok: 0, failed: 0 };
+    let ok = 0, failed = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (onProgress) onProgress(i + 1, list.length);
+      try {
+        await post("/api/audio_lib/analyze", { id: list[i], force: true });
+        ok++;
+      } catch (e) { failed++; }
+    }
+    await loadLib();
+    return { ok, failed };
+  }
   async function uploadFiles(files, category) {
     const arr = Array.from(files || []).filter(isAudioFile);
     let ok = 0;
     for (const f of arr) {
       try {
+        const big = App.uploadTooBig(f, "audio"); if (big) throw new Error(big);
         const r = await fetch(`/api/audio_lib/upload?name=${encodeURIComponent(f.name)}${category ? "&category=" + encodeURIComponent(category) : ""}`,
           { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
         const j = await r.json().catch(() => ({}));
@@ -267,7 +291,7 @@ const AudioLib = (() => {
 
   return {
     init, reloadLib: loadLib, checkRev: r => { if (r != null && r !== libRev) loadLib(); }, getLib: () => lib, byId,
-    fileUrl, isAudioFile, srcLabel, durTxt, paint, toggle, stop, openDetail, setFav, removeMany, uploadFiles,
+    fileUrl, isAudioFile, srcLabel, durTxt, paint, toggle, stop, openDetail, setFav, removeMany, reanalyzeMany, uploadFiles,
     importDrafts, extractFromVideo, saveLoop, playingId: () => (player && !player.paused ? playingId : null),
   };
 })();

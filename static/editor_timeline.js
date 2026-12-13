@@ -3,11 +3,63 @@
    Mutations go through host.preview(fn) during a drag and host.commit(fn) at the end, so one gesture = one undo step. */
 const EdTimeline = (() => {
   const M = EdModel;
-  const RULER = 26, TH = { video: 58, audio: 50 }, EDGE = 7, SNAP_PX = 8;
+  const RULER = 26, TH = { video: 58, audio: 50 }, TH_MIN = 36, TH_MAX = 240, EDGE = 7, SNAP_PX = 8;
+  const LS_TH = "vs_ed_th";
   let cv, g, host, wrap;
   let ppf = 4, scroll = 0;                  // pixels per frame, first visible frame
-  let drag = null, hover = null, snapHit = null, dropAt = null, needFit = false;
+  let drag = null, hover = null, hoverKey = null, hoverCurve = null, hud = null, snapHit = null, dropAt = null, needFit = false;
   const thumbs = new Map(), peaks = new Map(), strips = new Map();
+  // track heights per project and track ("<project>:<track>"): track ids repeat across projects
+  const TH_KEEP = 400;                       // newest entries kept, so the value stays small (it is mirrored to the studio)
+  let trackHs = {};
+  try { trackHs = JSON.parse(localStorage.getItem(LS_TH) || "{}") || {}; } catch (e) { trackHs = {}; }
+  for (const k of Object.keys(trackHs)) if (!k.includes(":")) delete trackHs[k];      // entries of the old shared form
+  const thKey = tid => { const p = host && host.project(); return ((p && p.id) || "") + ":" + tid; };
+  const saveTrackHs = () => {
+    const ks = Object.keys(trackHs);
+    for (const k of ks.slice(0, Math.max(0, ks.length - TH_KEEP))) delete trackHs[k];
+    try { localStorage.setItem(LS_TH, JSON.stringify(trackHs)); } catch (e) { }
+  };
+  const setH = (tid, h) => { const k = thKey(tid); delete trackHs[k]; trackHs[k] = h; };      // re-insert: newest last
+  const stored = tr => { const v = tr && trackHs[thKey(tr.id)]; return typeof v === "number" && v >= TH_MIN && v <= TH_MAX ? v : null; };
+  // video tracks nobody sized by hand share the visible height: they shrink (down to TH_MIN) until every track fits.
+  // Audio tracks keep their height: their head holds a second row (the gain slider)
+  let autoK = 1;
+  const trackH = tr => stored(tr) ?? ((tr && tr.kind) === "audio" ? TH.audio : Math.max(TH_MIN, Math.round(TH.video * autoK)));
+  function autoFit() {
+    const p = host && host.project(), box = wrap && wrap.parentElement;
+    let k = 1;
+    if (p && box && box.clientHeight) {
+      let fixed = 0, flex = 0;
+      for (const tr of p.tracks) {
+        const v = stored(tr);
+        if (v != null) fixed += v; else if (tr.kind === "audio") fixed += TH.audio; else flex += TH.video;
+      }
+      if (flex) k = Math.max(TH_MIN / TH.video, Math.min(1, (box.clientHeight - RULER - fixed) / flex));
+    }
+    if (Math.abs(k - autoK) < 0.005) return false;
+    autoK = k;
+    return true;
+  }
+  function setTrackH(tid, h) {
+    const clamped = Math.max(TH_MIN, Math.min(TH_MAX, Math.round(h)));
+    setH(tid, clamped);
+    saveTrackHs();
+    size();
+    return clamped;
+  }
+  function resetTrackH(tid) {
+    delete trackHs[thKey(tid)];
+    saveTrackHs();
+    size();
+  }
+  function scaleTracks(delta) {
+    if (!P()) return;
+    for (const tr of P().tracks) setH(tr.id, Math.max(TH_MIN, Math.min(TH_MAX, Math.round(trackH(tr) + delta))));
+    saveTrackHs();
+    size();
+    host && host.headsResized && host.headsResized();
+  }
 
   function init(canvas, h) {
     cv = canvas; g = cv.getContext("2d"); host = h; wrap = cv.parentElement;
@@ -15,9 +67,17 @@ const EdTimeline = (() => {
     cv.addEventListener("pointermove", movePtr);
     cv.addEventListener("pointerup", up);
     cv.addEventListener("pointercancel", up);
-    cv.addEventListener("pointerleave", () => { if (!drag) { hover = null; cv.style.cursor = ""; } });
+    cv.addEventListener("pointerleave", () => { if (!drag) { hover = null; hoverKey = null; hoverCurve = null; cv.style.cursor = ""; draw(); } });
     cv.addEventListener("wheel", wheel, { passive: false });
-    cv.addEventListener("dblclick", e => { const h = hit(e); if (h && h.clip) { host.select([h.clip.id], false); if (h.key) host.openCurves(h.clip.id, h.key.name); } });
+    cv.addEventListener("dblclick", e => {
+      const h = hit(e);
+      if (!h || !h.clip) return;
+      host.select([h.clip.id], false);
+      if (h.key) { host.openCurves(h.clip.id, h.key.name); return; }
+      if (h.curve && !M.trackOf(P(), h.clip.track).lock) {
+        host.addKey && host.addKey(h.clip.id, h.curve.name, h.curve.t, h.curve.v);
+      }
+    });
     Menu.bind(cv, e => { const h = hit(e); return host.menu({ ...h, f: Math.max(0, Math.round(h.f)) }); });
     const files = e => e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
     cv.addEventListener("dragover", e => {
@@ -32,7 +92,8 @@ const EdTimeline = (() => {
       const f = Math.max(0, Math.round(l.f)), tr = l.track ? l.track.id : null;
       if (a) host.dropAsset(a, tr, f); else host.dropFiles(e.dataTransfer.files, tr, f);
     });
-    new ResizeObserver(() => size()).observe(wrap);
+    const ro = new ResizeObserver(() => size());
+    ro.observe(wrap); ro.observe(wrap.parentElement);           // the lanes' width, and the room the splitter gives
     wrap.parentElement.addEventListener("scroll", () => draw());
     size();
   }
@@ -53,10 +114,11 @@ const EdTimeline = (() => {
   function lanes() {
     let y = RULER;
     if (!P()) return [];
-    return P().tracks.map(t => { const r = { t, y, h: TH[t.kind] }; y += r.h; return r; });
+    return P().tracks.map(t => { const r = { t, y, h: trackH(t) }; y += r.h; return r; });
   }
   const height = () => lanes().reduce((s, l) => s + l.h, RULER);
   function size() {
+    if (autoFit() && host && host.headsResized) host.headsResized();
     const dpr = window.devicePixelRatio || 1, w = wrap.clientWidth, h = Math.max(height(), 60);
     cv.style.width = w + "px"; cv.style.height = h + "px";
     cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
@@ -96,19 +158,44 @@ const EdTimeline = (() => {
     }
     const c = P().clips.find(c => c.track === L.track.id && f2x(c.start) <= L.x && f2x(M.end(c)) >= L.x);
     if (!c) return L;
-    const key = keyPoints(c, lane).find(k => Math.abs(k.x - L.x) <= 5 && Math.abs(k.y - L.y) <= 6);
+    const key = keyPoints(c, lane).find(k => Math.hypot(k.x - L.x, k.y - L.y) <= 7);
     if (key) return { ...L, clip: c, key };
     const x0 = f2x(c.start), x1 = f2x(M.end(c));
     const w = x1 - x0, ew = Math.min(EDGE, w / 3);
-    return { ...L, clip: c, edge: L.x - x0 < ew ? "l" : x1 - L.x < ew ? "r" : null };
+    const edge = L.x - x0 < ew ? "l" : x1 - L.x < ew ? "r" : null;
+    if (!edge && L.y > lane.y + 15) {
+      const curve = hitCurve(c, lane, L.x, L.y);
+      if (curve) return { ...L, clip: c, curve };
+    }
+    return { ...L, clip: c, edge };
   }
 
-  // ---------------------------------------------------------------- keyframes on clips
+  // ---------------------------------------------------------------- keyframes & direct rubber-band curves on clips
   /** parameters whose value maps to the height of a clip; the others sit on its bottom line and move in time only */
   const SCALE_Y = { volume: [-36, 12], opacity: [0, 1] };
   const area = l => ({ top: l.y + 19, bot: l.y + l.h - 9 });
   const valueY = (name, v, l) => { const [lo, hi] = SCALE_Y[name], a = area(l); return a.bot - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo) * (a.bot - a.top); };
   const yValue = (name, y, l) => { const [lo, hi] = SCALE_Y[name], a = area(l); return lo + (a.bot - Math.max(a.top, Math.min(a.bot, y))) / (a.bot - a.top) * (hi - lo); };
+  const curveValAt = (c, name, k) => {
+    const kind = name === "volume" ? "audio" : "video";
+    return M.valueAt(c, kind, name, k);
+  };
+  const showBandFor = (c, l, selected) => {
+    if (l.t.kind === "audio") return "volume";
+    if (selected || (c.curves && c.curves.opacity && c.curves.opacity.length) || (c.opacity != null && c.opacity < 1)) return "opacity";
+    return null;
+  };
+  function hitCurve(c, l, x, y) {
+    const sel = host.selection().includes(c.id);
+    const name = showBandFor(c, l, sel);
+    if (!name) return null;
+    const k = Math.max(0, Math.min(M.dur(c) - 1, Math.round(x2f(x) - c.start)));
+    const v = curveValAt(c, name, k);
+    const cy = valueY(name, v, l);
+    if (Math.abs(cy - y) > 5) return null;
+    return { name, t: k, v, y: cy };
+  }
+  const fmtCurveVal = (name, v) => (name === "volume" ? `${v > 0 ? "+" : ""}${v.toFixed(1)} dB` : `${Math.round(v * 100)}%`);
   /** keyframes of a clip that lie inside it, as canvas points */
   function keyPoints(c, l) {
     const out = [];
@@ -140,6 +227,21 @@ const EdTimeline = (() => {
       host.seek(h.clip.start + h.key.t);
       return;
     }
+    if (h.curve) {
+      if (!host.selection().includes(h.clip.id)) host.select([h.clip.id], false);
+      if (M.trackOf(P(), h.clip.track).lock) return;
+      if (e.altKey) {
+        if (host.addKey && host.addKey(h.clip.id, h.curve.name, h.curve.t, h.curve.v)) {
+          drag = { kind: "key", id: h.clip.id, name: h.curve.name, t: h.curve.t, v: h.curve.v, x0: h.x, y0: h.y, started: false };
+        }
+        return;
+      }
+      const hasKeys = M.keysOf(h.clip, h.curve.name).length > 0;
+      if (!hasKeys) {
+        drag = { kind: "band", id: h.clip.id, name: h.curve.name, v0: h.curve.v, y0: h.y, x0: h.x, started: false };
+        return;
+      }
+    }
     if (h.trans) {
       host.selectTransition(h.trans.id);
       if (h.tedge && !M.trackOf(P(), h.trans.track).lock) drag = { kind: "xdur", id: h.trans.id, x0: h.x, started: false };
@@ -147,13 +249,19 @@ const EdTimeline = (() => {
     }
     const xm = h.ruler && exportFlag(h.x);
     if (xm) { drag = { kind: "xmark", side: xm, x0: h.x, started: false }; return; }
-    if (h.ruler || (!h.clip && !e.shiftKey)) {
-      if (!h.ruler) host.select([], false);
+    const mk = h.ruler && markerHit(h.x);
+    if (mk != null) { drag = { kind: "marker", idx: mk, t0: P().markers[mk].t, x0: h.x, started: false }; return; }
+    const rm = h.ruler && rangeHandle(h.x);
+    if (rm) { drag = { kind: "rmark", side: rm, x0: h.x, f0: h.f, started: false }; return; }
+    if (h.ruler) {
       drag = { kind: "scrub" };
       host.seek(Math.max(0, Math.round(h.f)));
       return;
     }
-    if (!h.clip) return;
+    if (!h.clip) {
+      drag = { kind: "box", x0: h.x, y0: h.y, x1: h.x, y1: h.y, f0: h.f, add: e.shiftKey || e.ctrlKey, baseSel: host.selection().slice(), started: false };
+      return;
+    }
     const sel = host.selection();
     if (e.shiftKey || e.ctrlKey) host.select([h.clip.id], true);
     else if (!sel.includes(h.clip.id)) host.select([h.clip.id], false);
@@ -166,19 +274,45 @@ const EdTimeline = (() => {
     if (!drag) {
       const h = hit(e);
       hover = h.trans ? h.trans.id : h.clip ? h.clip.id : null;
-      cv.style.cursor = h.ruler && exportFlag(h.x) ? "ew-resize" : h.ruler ? "col-resize" : h.key ? "move" : h.trans ? (h.tedge ? "ew-resize" : "pointer") : h.clip ? (h.edge ? "ew-resize" : e.altKey ? "all-scroll" : "grab") : "";
-      cv.title = h.key ? host.keyTip(h.key) : "";
+      const nk = h.key ? `${h.clip.id}:${h.key.name}:${h.key.t}` : null;
+      const nc = h.curve ? `${h.clip.id}:${h.curve.name}` : null;
+      if (nk !== hoverKey || nc !== hoverCurve) { hoverKey = nk; hoverCurve = nc; draw(); }
+      const rMk = h.ruler ? markerHit(h.x) : null;
+      const rFlag = h.ruler && (exportFlag(h.x) || rangeHandle(h.x) || rMk != null);
+      cv.style.cursor = rFlag ? "ew-resize" : h.ruler ? "col-resize" : h.key ? "move" : h.curve ? (e.altKey ? "copy" : "ns-resize") : h.trans ? (h.tedge ? "ew-resize" : "pointer") : h.clip ? (h.edge ? "ew-resize" : e.altKey ? "all-scroll" : "grab") : "";
+      const mkObj = rMk != null ? P().markers[rMk] : null;
+      cv.title = mkObj ? `◆ ${tc(mkObj.t, fps(), true)}${mkObj.label ? " · " + mkObj.label : ""}` : h.key ? host.keyTip(h.key) : h.curve ? `${fmtCurveVal(h.curve.name, h.curve.v)} · ${t("ed.band_tip")}` : "";
       return;
     }
     const L = locate(e);
     if (drag.kind === "scrub") { host.seek(Math.max(0, Math.round(L.f))); return; }
+    if (drag.kind === "box") {
+      drag.x1 = L.x; drag.y1 = L.y;
+      if (!drag.started && Math.hypot(L.x - drag.x0, L.y - drag.y0) < 4) return;
+      drag.started = true;
+      const rx0 = Math.min(drag.x0, drag.x1), rx1 = Math.max(drag.x0, drag.x1);
+      const ry0 = Math.min(drag.y0, drag.y1), ry1 = Math.max(drag.y0, drag.y1);
+      const picked = new Set(drag.add ? drag.baseSel : []);
+      for (const l of lanes()) {
+        if (l.y + l.h < ry0 || l.y > ry1) continue;
+        for (const c of P().clips) {
+          if (c.track !== l.t.id) continue;
+          if (f2x(M.end(c)) >= rx0 && f2x(c.start) <= rx1) picked.add(c.id);
+        }
+      }
+      // selecting rebuilds the inspector: only when the box takes in or lets go of a clip, not on every move
+      const key = [...picked].sort().join("|");
+      if (key !== drag.pickedKey) { drag.pickedKey = key; host.select([...picked], false); }
+      draw();
+      return;
+    }
     if (drag.kind === "xmark") {                                        // export start / end flag
       if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
       drag.started = true;
       const p0 = host.base();
       let f = Math.max(0, Math.round(L.f));
       snapHit = null;
-      if (host.snap()) {
+      if (host.snap() && !e.shiftKey) {
         const s = M.snapTo(f, M.edges(p0, new Set()).concat([Math.round(host.time())], host.beats(), p0.range || []), SNAP_PX / ppf);
         if (s.hit !== null) { f = s.f; snapHit = s.hit; }
       }
@@ -186,11 +320,62 @@ const EdTimeline = (() => {
       host.preview(p => { p.export_range = drag.side === "a" ? [Math.min(f, b - 1), b] : [a, Math.max(f, a + 1)]; return true; });
       return;
     }
+    if (drag.kind === "rmark") {                                        // I/O range start / end handle
+      if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
+      drag.started = true;
+      const p0 = host.base();
+      let f = Math.max(0, Math.round(L.f));
+      snapHit = null;
+      if (host.snap() && !e.shiftKey) {
+        const s = M.snapTo(f, M.edges(p0, new Set()).concat([Math.round(host.time())], host.beats()), SNAP_PX / ppf);
+        if (s.hit !== null) { f = s.f; snapHit = s.hit; }
+      }
+      const [a, b] = p0.range;
+      const nr = drag.side === "a" ? [Math.min(f, b - 1), b] : [a, Math.max(f, a + 1)];
+      hud = { x: L.x, y: RULER + 16, text: `${tc(nr[0], fps(), true)} - ${tc(nr[1], fps(), true)} (${((nr[1] - nr[0]) / fps()).toFixed(2)}s)` };
+      host.preview(p => { p.range = nr; return true; });
+      return;
+    }
+    if (drag.kind === "marker") {                                       // ruler marker drag
+      if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
+      drag.started = true;
+      const p0 = host.base();
+      let f = Math.max(0, Math.round(L.f));
+      snapHit = null;
+      if (host.snap() && !e.shiftKey) {
+        const s = M.snapTo(f, M.edges(p0, new Set()).concat([Math.round(host.time())], host.beats(), p0.range || []), SNAP_PX / ppf);
+        if (s.hit !== null) { f = s.f; snapHit = s.hit; }
+      }
+      const Fp = fps(), gr = host.grid && host.grid(), bars = gr && host.ruler && host.ruler() === "bars";
+      hud = { x: L.x, y: RULER + 16, text: `◆ ${bars ? EdGrid.label(gr.g, f / Fp) : tc(f, Fp, true)}` };
+      host.preview(p => { if (!p.markers || !p.markers[drag.idx]) return false; p.markers[drag.idx].t = f; return true; });
+      return;
+    }
     if (drag.kind === "slip") {                                         // content follows the pointer, the clip stays
       if (!drag.started && Math.abs(L.x - drag.x0) < 3) return;
       drag.started = true; cv.style.cursor = "all-scroll";
       const d = -Math.round(L.f - drag.f0);
       host.preview(p => M.slip(p, drag.id, d, host.lenOf) !== 0);
+      const cur = M.clipOf(P(), drag.id), c0 = M.clipOf(host.base(), drag.id);
+      if (cur && c0) {
+        const dd = (cur.src_in - c0.src_in) / fps();
+        hud = { x: L.x, y: Math.max(RULER + 16, L.y - 16), text: `${tc(cur.src_in, fps(), true)} (${dd >= 0 ? "+" : ""}${dd.toFixed(2)}s)` };
+      }
+      return;
+    }
+    if (drag.kind === "band") {
+      if (!drag.started && Math.abs(L.y - drag.y0) < 2) return;
+      drag.started = true; cv.style.cursor = "ns-resize";
+      const p0 = host.base(), c0 = M.clipOf(p0, drag.id), l = lanes().find(l => l.t.id === c0.track);
+      let v = yValue(drag.name, L.y - drag.y0 + valueY(drag.name, drag.v0, l), l);
+      v = drag.name === "volume" ? Math.round(v * 2) / 2 : Math.round(v * 100) / 100;
+      hud = { x: L.x, y: Math.max(RULER + 16, L.y - 14), text: fmtCurveVal(drag.name, v) };
+      host.preview(p => {
+        const c = M.clipOf(p, drag.id);
+        if (!c) return false;
+        if (drag.name === "volume") c.gain_db = v; else c.opacity = v;
+        return true;
+      });
       return;
     }
     if (drag.kind === "key") {
@@ -199,11 +384,13 @@ const EdTimeline = (() => {
       const p0 = host.base(), c0 = M.clipOf(p0, drag.id), l = lanes().find(l => l.t.id === c0.track), kind = M.trackOf(p0, c0.track).kind;
       const keys = M.keysOf(c0, drag.name), i = keys.findIndex(k => k.t === drag.t);
       const lo = Math.max(0, i > 0 ? keys[i - 1].t + 1 : 0), hi = Math.min(M.dur(c0) - 1, i < keys.length - 1 ? keys[i + 1].t - 1 : Infinity);
-      const t = Math.max(lo, Math.min(hi, Math.round(L.f) - c0.start));
+      let tF = Math.max(lo, Math.min(hi, Math.round(L.f) - c0.start));
       let v = drag.v;
       if (SCALE_Y[drag.name]) { v = yValue(drag.name, L.y - drag.y0 + valueY(drag.name, drag.v, l), l); v = drag.name === "volume" ? Math.round(v * 2) / 2 : Math.round(v * 100) / 100; }
-      host.preview(p => M.moveKey(M.clipOf(p, drag.id), kind, drag.name, drag.t, t, v));
-      host.seek(c0.start + t);
+      if (e.shiftKey) { if (Math.abs(L.x - drag.x0) > Math.abs(L.y - drag.y0)) v = drag.v; else tF = drag.t; }
+      hud = { x: f2x(c0.start + tF), y: Math.max(RULER + 16, (SCALE_Y[drag.name] ? valueY(drag.name, v, l) : l.y + l.h - 14) - 14), text: `${SCALE_Y[drag.name] ? fmtCurveVal(drag.name, v) + " · " : ""}${tc(c0.start + tF, fps(), true)}` };
+      host.preview(p => M.moveKey(M.clipOf(p, drag.id), kind, drag.name, drag.t, tF, v));
+      host.seek(c0.start + tF);
       return;
     }
     if (drag.kind === "xdur") {                                         // between clips symmetric: the edge distance to the cut is half the duration
@@ -242,11 +429,43 @@ const EdTimeline = (() => {
       if (map && M.move(p, drag.ids, d)) return true;               // keep the time move when the other track is busy
       return false;
     });
+    const cur = M.clipOf(P(), drag.id);
+    if (cur && c0) {
+      const Fp = fps(), gr = host.grid && host.grid(), bars = gr && host.ruler && host.ruler() === "bars";
+      if (drag.kind === "trim") {
+        const dd = (M.dur(cur) - M.dur(c0)) / Fp;
+        hud = { x: L.x, y: Math.max(RULER + 16, L.y - 16), text: `${(M.dur(cur) / Fp).toFixed(2)}s (${dd >= 0 ? "+" : ""}${dd.toFixed(2)}s)` };
+      } else {
+        const dd = (cur.start - c0.start) / Fp;
+        const pos = bars ? EdGrid.label(gr.g, cur.start / Fp) : tc(cur.start, Fp, true);
+        hud = { x: L.x, y: Math.max(RULER + 16, L.y - 16), text: `${pos} (${dd >= 0 ? "+" : ""}${dd.toFixed(2)}s)` };
+      }
+      draw();
+    }
   }
 
   function up() {
     if (!drag) return;
-    const d = drag; drag = null; snapHit = null; cv.style.cursor = "";
+    const d = drag; drag = null; hud = null; snapHit = null; cv.style.cursor = "";
+    if (d.kind === "box") {
+      if (!d.started) {
+        if (!d.add) host.select([], false);
+        host.seek(Math.max(0, Math.round(d.f0)));
+      }
+      draw();
+      return;
+    }
+    if (d.kind === "marker" && !d.started) {
+      host.seek(d.t0);
+      draw();
+      return;
+    }
+    if (d.kind === "rmark" && !d.started) {            // a plain click on the range edge still moves the playhead
+      host.endGesture(false);
+      host.seek(Math.max(0, Math.round(d.f0)));
+      draw();
+      return;
+    }
     if (d.kind !== "scrub") host.endGesture(d.started);
     draw();
   }
@@ -258,10 +477,30 @@ const EdTimeline = (() => {
     const da = Math.abs(f2x(r[0]) - x), db = Math.abs(f2x(r[1]) - x);
     return Math.min(da, db) > 6 ? null : da <= db ? "a" : "b";
   }
+  /** "a" / "b" when x is on the I/O range start / end edge */
+  function rangeHandle(x) {
+    const r = P() && P().range;
+    if (!r) return null;
+    const da = Math.abs(f2x(r[0]) - x), db = Math.abs(f2x(r[1]) - x);
+    return Math.min(da, db) > 6 ? null : da <= db ? "a" : "b";
+  }
+  /** index into P().markers when x is on a ruler marker */
+  function markerHit(x) {
+    const ms = P() && P().markers;
+    if (!ms || !ms.length) return null;
+    let best = null, bd = 7;
+    for (let i = 0; i < ms.length; i++) {
+      const d = Math.abs(f2x(ms[i].t) - x);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
 
   function wheel(e) {
     e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
+    if (e.altKey) {
+      scaleTracks(e.deltaY < 0 ? 12 : -12);
+    } else if (e.ctrlKey || e.metaKey) {
       const L = locate(e);
       zoomAt(e.deltaY < 0 ? 1.25 : 0.8, L.x);
     } else {
@@ -285,6 +524,14 @@ const EdTimeline = (() => {
     const endF = Math.max(M.projectEnd(P()), fps() * 10);
     ppf = Math.max(0.05, Math.min(40, (wrap.clientWidth - 30) / endF));
     scroll = 0; draw();
+  }
+  /** zoom and scroll to show frame range [a, b] with a small margin */
+  function fitRange(a, b) {
+    if (!P() || !wrap.clientWidth) return;
+    const span = Math.max(1, b - a), pad = Math.max(span * 0.08, 12);
+    ppf = Math.max(0.05, Math.min(40, (wrap.clientWidth - 24) / (span + pad * 2)));
+    scroll = Math.max(0, a - pad);
+    draw(); host.zoomed && host.zoomed();
   }
   /** keep the playhead visible while playing */
   function follow(f) {
@@ -391,7 +638,7 @@ const EdTimeline = (() => {
         const x0 = f2x(c.start), x1 = f2x(M.end(c));
         if (x1 < 0 || x0 > W) continue;
         drawClip(c, tr, x0, l.y + 2, Math.max(2, x1 - x0), l.h - 5, sel.has(c.id), hover === c.id, C);
-        if (c.curves) drawKeys(c, l, sel.has(c.id), C);
+        drawKeys(c, l, sel.has(c.id), C);
       }
       for (const x of p.transitions || []) if (x.track === tr.id) drawTrans(x, l, C);
       if (tr.mute || (tr.kind === "audio" && p.tracks.some(t => t.solo) && !tr.solo)) { g.fillStyle = "rgba(0,0,0,.45)"; g.fillRect(0, l.y, W, l.h - 1); }
@@ -418,7 +665,7 @@ const EdTimeline = (() => {
         const x = Math.round(f2x(f)) + 0.5, major = Math.round(f) % step === 0;
         g.fillStyle = major ? C.mut : C.dim;
         g.fillRect(x, major ? 12 : 18, 1, major ? 13 : 7);
-        if (major) g.fillText(tc(f, F, step < F), x + 3, 3);
+        if (major && x >= -1) g.fillText(tc(f, F, step < F), Math.max(3, x + 3), 3);
       }
     }
     if (grid) drawGrid(grid.g, W, H, F, bars, C);
@@ -464,11 +711,26 @@ const EdTimeline = (() => {
       g.fillStyle = C.acc; g.globalAlpha = .35; g.fillRect(f2x(Math.max(0, Math.round(dropAt.f))), l.y, 3, l.h); g.globalAlpha = 1;
     }
     if (snapHit !== null) { g.fillStyle = C.info; g.fillRect(Math.round(f2x(snapHit)), RULER, 1, H - RULER); }
+    // marquee selection box
+    if (drag && drag.kind === "box" && drag.started) {
+      const rx = Math.min(drag.x0, drag.x1), ry = Math.min(drag.y0, drag.y1);
+      const rw = Math.abs(drag.x1 - drag.x0), rh = Math.abs(drag.y1 - drag.y0);
+      g.fillStyle = "rgba(245,158,61,.14)"; g.fillRect(rx, ry, rw, rh);
+      g.strokeStyle = C.acc; g.lineWidth = 1; g.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
+    }
     // playhead
     const px = Math.round(f2x(host.time())) + 0.5;
     if (px >= 0 && px <= W) {
       g.fillStyle = C.acc; g.fillRect(px - 0.5, 0, 1.5, H);
       g.beginPath(); g.moveTo(px - 6, sy); g.lineTo(px + 6, sy); g.lineTo(px, sy + 8); g.closePath(); g.fill();
+    }
+    // live curve/gain HUD pill during drag
+    if (hud) {
+      g.font = "600 10.5px " + css("--mono"); g.textBaseline = "middle";
+      const tw = g.measureText(hud.text).width + 12, bx = Math.max(4, Math.min(W - tw - 4, hud.x - tw / 2)), by = Math.max(sy + RULER + 2, hud.y - 10);
+      g.fillStyle = "rgba(12,14,18,.92)"; g.strokeStyle = C.acc; g.lineWidth = 1;
+      g.beginPath(); g.roundRect ? g.roundRect(bx, by, tw, 18, 4) : g.rect(bx, by, tw, 18); g.fill(); g.stroke();
+      g.fillStyle = C.text; g.fillText(hud.text, bx + 6, by + 9);
     }
   }
 
@@ -493,9 +755,10 @@ const EdTimeline = (() => {
     }
     g.font = "9.5px " + css("--mono");
     for (const fl of EdGrid.flags(gr)) {
-      const x = Math.round(fl.t * pps - scroll * ppf);
-      if (x < -60 || x > W) continue;
+      const rawX = Math.round(fl.t * pps - scroll * ppf);
       const w = g.measureText(fl.text).width + 6;
+      if (rawX + w < 0 || rawX > W) continue;
+      const x = Math.max(2, rawX);
       g.fillStyle = fl.kind === "bpm" ? "rgba(91,156,245,.9)" : C.ok;
       g.fillRect(x, RULER - 11, w, 10);
       g.fillStyle = "#0b0d10"; g.fillText(fl.text, x + 3, RULER - 10.5);
@@ -503,26 +766,46 @@ const EdTimeline = (() => {
     g.font = "10px " + css("--mono");
   }
 
-  /** curve lines for volume / opacity and a diamond for every keyframe */
+  /** curve lines / rubber-band for volume & opacity and a diamond for every keyframe */
   function drawKeys(c, l, selected, C) {
     const x0 = Math.max(0, f2x(c.start)), x1 = Math.min(wrap.clientWidth, f2x(M.end(c)));
     if (x1 <= x0) return;
+    const bandName = showBandFor(c, l, selected);
+    const hasCurves = c.curves && Object.keys(c.curves).length > 0;
+    if (!bandName && !hasCurves) return;
     g.save(); g.beginPath(); g.rect(x0, l.y, x1 - x0, l.h); g.clip();
-    for (const name in SCALE_Y) {
-      const keys = c.curves[name];
-      if (!keys) continue;
-      g.strokeStyle = name === "volume" ? "#ffd48a" : "#c9b4ff"; g.lineWidth = 1.5; g.globalAlpha = selected ? 1 : .7;
+    if (bandName === "volume" && l.h >= 68) {
+      const y0 = Math.round(valueY("volume", 0, l)) + 0.5;
+      g.strokeStyle = "rgba(255,255,255,.14)"; g.lineWidth = 1; g.setLineDash([3, 3]);
+      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y0); g.stroke(); g.setLineDash([]);
+    }
+    const toDraw = new Set();
+    if (bandName) toDraw.add(bandName);
+    if (c.curves) for (const name in SCALE_Y) if (c.curves[name] && c.curves[name].length) toDraw.add(name);
+    for (const name of toDraw) {
+      const keys = c.curves && c.curves[name];
+      const hov = hoverCurve === `${c.id}:${name}`;
+      g.strokeStyle = name === "volume" ? "#ffd48a" : "#c9b4ff";
+      g.lineWidth = hov ? 2.2 : keys && keys.length ? 1.6 : 1.25;
+      g.globalAlpha = hov ? 1 : (selected || (keys && keys.length)) ? .9 : .45;
       g.beginPath();
-      for (let x = x0; x <= x1 + 2; x += 3) {
-        const y = valueY(name, M.curveAt(keys, x2f(Math.min(x, x1)) - c.start, 0, M.PARAMS[name === "volume" ? "audio" : "video"][name]), l);
-        x === x0 ? g.moveTo(x, y) : g.lineTo(Math.min(x, x1), y);
+      if (keys && keys.length) {
+        for (let x = x0; x <= x1 + 2; x += 3) {
+          const y = valueY(name, curveValAt(c, name, x2f(Math.min(x, x1)) - c.start), l);
+          x === x0 ? g.moveTo(x, y) : g.lineTo(Math.min(x, x1), y);
+        }
+      } else {
+        const y = valueY(name, curveValAt(c, name, 0), l);
+        g.moveTo(x0, y); g.lineTo(x1, y);
       }
       g.stroke(); g.globalAlpha = 1;
     }
     for (const k of keyPoints(c, l)) {
+      const hov = hoverKey === `${c.id}:${k.name}:${k.t}`;
+      const r = hov ? 6 : 4.5;
       g.fillStyle = k.name === "volume" ? "#ffd48a" : k.name === "opacity" ? "#c9b4ff" : C.acc;
-      g.strokeStyle = "rgba(0,0,0,.8)"; g.lineWidth = 1;
-      g.beginPath(); g.moveTo(k.x, k.y - 4.5); g.lineTo(k.x + 4.5, k.y); g.lineTo(k.x, k.y + 4.5); g.lineTo(k.x - 4.5, k.y); g.closePath(); g.fill(); g.stroke();
+      g.strokeStyle = hov ? "#ffffff" : "rgba(0,0,0,.85)"; g.lineWidth = hov ? 1.5 : 1;
+      g.beginPath(); g.moveTo(k.x, k.y - r); g.lineTo(k.x + r, k.y); g.lineTo(k.x, k.y + r); g.lineTo(k.x - r, k.y); g.closePath(); g.fill(); g.stroke();
     }
     g.restore();
   }
@@ -586,7 +869,7 @@ const EdTimeline = (() => {
         }
         g.globalAlpha = 1;
       }
-      if (c.asset.type === "title") { g.fillStyle = C.text; g.font = "600 13px " + css("--sans"); g.textBaseline = "middle"; g.fillText("T  " + ((c.title && c.title.text) || "").replace(/\n/g, " "), x + 6, y + 15 + (h - 15) / 2, Math.max(0, w - 10)); }
+      if (c.asset.type === "title") { g.fillStyle = C.text; g.font = "600 13px " + css("--sans"); g.textBaseline = "middle"; g.fillText("T  " + ((c.title && c.title.text) || "").replace(/\n/g, " "), x + 6, y + 15 + (h - 15) / 2); }
     }
     if (!off && isA) {
       const pk = peaksFor(m);
@@ -619,7 +902,7 @@ const EdTimeline = (() => {
     if (c.link) { g.save(); g.translate(x + 3, y + 1.5); g.scale(.46, .46); g.strokeStyle = C.text; g.lineWidth = 2.2; g.lineCap = "round"; g.stroke(Icon.path("link")); g.restore(); }
     const ind = c.link ? 18 : 4;
     const lbl = (c.name || (m && m.name) || c.asset.id) + (isA && c.gain_db ? ` ${c.gain_db > 0 ? "+" : ""}${c.gain_db.toFixed(1)} dB` : "");
-    g.fillText(lbl, x + ind, y + 2, Math.max(0, w - ind - 4));
+    g.fillText(lbl, x + ind, y + 2);
     g.restore();
     g.strokeStyle = selected ? C.acc : hov ? C.mut : "rgba(255,255,255,.12)";
     g.lineWidth = selected ? 2 : 1;
@@ -632,5 +915,5 @@ const EdTimeline = (() => {
     return `${mm}:${String(ss).padStart(2, "0")}${withFrames ? "." + String(fr).padStart(2, "0") : ""}`;
   }
 
-  return { init, draw, size, zoom, fit, follow, reveal, showTrack, pointOf, lanes, tc, RULER, TH, isDragging: () => !!drag };
+  return { init, draw, size, zoom, fit, fitRange, follow, reveal, showTrack, pointOf, lanes, tc, RULER, TH, trackH, setTrackH, resetTrackH, scaleTracks, isDragging: () => !!drag };
 })();

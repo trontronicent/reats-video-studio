@@ -1,3 +1,6 @@
+# Ported from GFPGAN (GFPGANv1Clean), Copyright (C) 2021 THL A29 Limited, a Tencent company, Apache License 2.0,
+# with parts from BasicSR (Apache License 2.0) and stylegan2-pytorch (Copyright (c) 2019 Kim Seonghyeon, MIT License).
+# Changes: rewritten without basicsr/facexlib. See THIRD_PARTY_NOTICES.md.
 """Standalone, zero-dependency PyTorch implementation of GFPGANv1Clean (512x512).
 
 Loads `GFPGANv1.4.pth` directly with `strict=True` without `basicsr` or `facexlib`.

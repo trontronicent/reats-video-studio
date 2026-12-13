@@ -26,7 +26,6 @@
       venv_dir: "",
       python_path: "",
       venv_readonly: false,
-      flux_python: "",
       recreate_venv: false,
       reinstall_torch: false,
       install_image_faceswap_pkgs: true,
@@ -42,6 +41,7 @@
       output_dir: "",
       studio_port: 8190,
       ffmpeg_path: "",
+      cleanup: null, // { uploads_days, ... } only while the studio has no settings.json yet
     },
     probes: {
       python: null,
@@ -219,6 +219,9 @@
     return [0, 1, 2, 3, 4, 5, 6, 7];
   }
 
+  // the cleanup suggestion only travels with the modes that show step 5
+  const installRequest = () => ({ ...S.cfg, cleanup: visibleSteps().includes(5) ? S.cfg.cleanup : null, lang: S.lang });
+
   function getStepIssues(stepId) {
     const errs = [];
     const warns = [];
@@ -300,6 +303,7 @@
       } else if (S.probes.studio_port && !S.probes.studio_port.free && S.probes.studio_port.service !== "video_studio") {
         errs.push(t("val.studio_port_busy", { port: S.cfg.studio_port, service: S.probes.studio_port.service === "comfyui" ? "ComfyUI" : t("s5.port_other") }));
       }
+      if (S.cfg.cleanup && Object.entries(S.cfg.cleanup).some(([k, v]) => !cleanupOk(k, v))) errs.push(t("s5.cl_invalid"));
     }
 
     return { errs, warns };
@@ -395,7 +399,7 @@
       if (gen === S.stepGen) { S.probes.output = op; S.probes.studio_port = sp; render(); }
     }
     if (S.step === 6) {
-      const val = await api("/api/install/validate", { ...S.cfg, lang: S.lang });
+      const val = await api("/api/install/validate", installRequest());
       if (gen === S.stepGen) { S.validation = val; render(); }
     }
   }
@@ -411,11 +415,42 @@
     // Auto-select required missing models on fresh install if user hasn't picked any yet
     if (S.cfg.mode === "fresh" && S.cfg.download_models.length === 0 && S.probes.models && S.probes.models.models) {
       S.cfg.download_models = S.probes.models.models
-        .filter((m) => !m.found && (m.required || m.recommended) && m.hf_repo)
+        .filter((m) => !m.found && (m.required || m.recommended) && hasDownload(m))
         .map((m) => m.id);
     }
     render();
   }
+
+  // bug report: a ZIP the user saves and passes on, or not (secrets and the user name stay out, see diagnostics.py)
+  const diagButton = () => `<button class="btn sm" data-diag type="button" title="${esc(t("diag.tip"))}">🩺 ${esc(t("diag.btn"))}</button>`;
+  async function saveDiagnostics(btn) {
+    const label = btn ? btn.innerHTML : "";
+    if (btn) { btn.disabled = true; btn.textContent = t("diag.busy"); }
+    try {
+      const cfg = { ...S.cfg, hf_token: undefined };
+      const r = await fetch("/api/diagnostics", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Installer-Token": TOKEN },
+        body: JSON.stringify({ cfg }),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const name = (/filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "") || [])[1] || "installer-diagnostics.zip";
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement("a");
+      a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const fs = $("foot_status"); if (fs) fs.textContent = t("diag.done", { name });
+    } catch (e) {
+      const fs = $("foot_status"); if (fs) fs.textContent = t("diag.failed", { error: String(e.message || e) });
+    } finally {
+      if (btn) { btn.disabled = false; btn.innerHTML = label; }
+    }
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest && e.target.closest("[data-diag]");
+    if (!b) return;
+    e.preventDefault();
+    saveDiagnostics(b.tagName === "BUTTON" ? b : null);
+  });
 
   function renderErrorBanner(info, dismissable = true) {
     if (!info) return "";
@@ -431,6 +466,7 @@
         <div>${esc(msg)}</div>
         ${hint ? `<div class="hint" style="color:var(--text);margin-top:4px">💡 ${esc(hint)}</div>` : ""}
         ${info.reload ? `<div style="margin-top:10px"><button class="btn pri sm" id="b_reload_page" type="button">↻ ${esc(t("err.reload_btn"))}</button></div>` : ""}
+        ${info.reload ? "" : `<div style="margin-top:10px">${diagButton()}</div>`}
         ${info.detail ? `<details><summary>${esc(t("err.tech_details"))}</summary><pre>${esc(info.detail)}</pre></details>` : ""}
       </div>`;
   }
@@ -663,13 +699,6 @@
           <label class="chk"><input type="checkbox" id="ck_recreate" ${S.cfg.recreate_venv ? "checked" : ""}><span>${esc(t("s2.recreate"))}</span></label>
           <label class="chk"><input type="checkbox" id="ck_retorch" ${S.cfg.reinstall_torch ? "checked" : ""}><span>${esc(t("s2.reinstall_torch"))}</span></label>
         ` : ""}
-        <div class="field expert-only" style="margin-top:12px;margin-bottom:0">
-          <label>${esc(t("s2.flux_py"))}</label>
-          <div class="row-in">
-            <input id="in_flux_py" type="text" value="${esc(S.cfg.flux_python)}" placeholder="${esc(t("ui.optional"))}">
-            <button class="btn sm" id="b_browse_flux" type="button">${esc(t("btn.browse"))}</button>
-          </div>
-        </div>
       </div>`;
   }
 
@@ -790,6 +819,9 @@
         </div>
         <div class="lbl">${esc(t("s3.native_nodes"))}</div>
         <div class="node-chips">${nodes}</div>
+        ${(c.missing_image_nodes || []).length
+          ? `<div class="hint" style="margin-top:8px;color:var(--warn)">⚠ ${esc(t("val.comfy_image_nodes", { nodes: c.missing_image_nodes.slice(0, 5).join(", "), ver: c.image_known_good_version || "?" }))}</div>`
+          : `<div class="hint" style="margin-top:8px">✓ ${esc(t("s3.image_nodes_ok"))}</div>`}
       </div>`;
   }
 
@@ -821,6 +853,7 @@
       ${scan ? `
         <div class="card ${scan.found_count > 0 ? "privacy" : ""}">
           <h3>📦 ${esc(t("s4.saved_banner", { found: scan.found_count, total: scan.total_count, gb: scan.saved_gb }))}</h3>
+          <div class="hint" style="margin:0">${esc(t("s4.lic_note"))}</div>
           <div style="margin-top:10px">
             ${[
               { id: "core_video", key: "s4.cat_core_video" },
@@ -840,7 +873,7 @@
                 ${items.map((m) => {
                   const desc = S.lang === "de" ? m.desc_de : m.desc_en;
                   const checked = S.cfg.download_models.includes(m.id);
-                  const canDl = !m.found && !!m.hf_repo;
+                  const canDl = !m.found && hasDownload(m);
                   return `
                     <div class="model-row ${m.found ? "found" : ""}">
                       <div>
@@ -850,7 +883,10 @@
                           ${m.gated ? `<span class="pill warn">${esc(t("s4.gated_badge"))}</span>` : ""}
                         </div>
                         <div class="hint" style="margin-top:2px">${esc(desc)}</div>
+                        ${renderModelLicense(m)}
+                        ${canDl && m.license_use === "noncommercial" ? `<div class="model-meta nc-note">⚠ ${esc(t("s4.nc_note", { origin: m.origin || m.name }))}</div>` : ""}
                         ${m.found ? `<div class="model-meta" style="color:var(--ok)">✓ ${esc(t("s4.found_in"))}: ${esc(m.matched_path)}</div>` : ""}
+                        ${!m.found && m.convert_source ? `<div class="model-meta" style="color:var(--ok)">↻ ${esc(t("s4.convert_hint"))}: ${esc(m.convert_source)}</div>` : ""}
                         ${!m.found && !canDl && m.comfy_subdir ? `<div class="model-meta">${esc(t("s4.manual_place", {
                           files: (m.filenames || []).slice(0, 1).join(""),
                           dir: `${(S.cfg.comfy_dir || "ComfyUI").replace(/[\\/]+$/, "")}\\models\\${m.comfy_subdir.replace(/\//g, "\\")}` }))}</div>` : ""}
@@ -888,6 +924,24 @@
           </div>
         </div>
       </div>`;
+  }
+
+  // where a model comes from and under which license; links only to the addresses in the manifest
+  const hasDownload = (m) => !!(m.hf_repo || (m.download && m.download.length));
+  const LICENSE_USE = { free: ["ok", "s4.lic_free"], terms: ["info", "s4.lic_terms"], noncommercial: ["warn", "s4.lic_noncommercial"] };
+  const safeUrl = (u) => (/^https:\/\//.test(String(u || "")) ? u : "");
+  function renderModelLicense(m) {
+    if (!m.license && !m.origin) return "";
+    const use = LICENSE_USE[m.license_use];
+    const lic = safeUrl(m.license_url)
+      ? `<a href="${esc(m.license_url)}" target="_blank" rel="noopener">${esc(m.license)}</a>` : esc(m.license || "");
+    const src = safeUrl(m.source_url);
+    return `<div class="model-lic">
+      ${m.origin ? `<span>${esc(t("s4.lic_origin"))}: <b>${esc(m.origin)}</b></span>` : ""}
+      ${m.license ? `<span>${esc(t("s4.lic_license"))}: ${lic}</span>` : ""}
+      ${use ? `<span class="pill ${use[0]}" title="${esc(t(use[1] + "_tip"))}">${esc(t(use[1]))}</span>` : ""}
+      ${src ? `<a href="${esc(src)}" target="_blank" rel="noopener">${esc(t(m.found || !hasDownload(m) ? "s4.lic_source" : "s4.lic_download_from"))} ${esc(new URL(src).host)} ↗</a>` : ""}
+    </div>`;
   }
 
   function studioPortPill(sp) {
@@ -945,7 +999,43 @@
           <label>${esc(t("s5.ffmpeg_path"))}</label>
           <input id="in_ffmpeg" type="text" value="${esc(S.cfg.ffmpeg_path)}" placeholder="${esc(t("ui.auto_detect"))}">
         </div>
+      </div>
+      ${renderCleanupCard()}`;
+  }
+
+  // the cleanup thresholds of the studio's settings page, suggested with their defaults
+  const CLEANUP_UNITS = { uploads_days: "s5.cl_days", input_days: "s5.cl_days", history_keep: "s5.cl_entries", proxy_days: "s5.cl_days", trash_days: "s5.cl_days" };
+  function renderCleanupCard() {
+    const cl = S.boot && S.boot.cleanup;
+    if (!cl) return "";
+    const fixed = cl.exists;
+    const vals = fixed ? cl.values : (S.cfg.cleanup || cl.values);
+    return `
+      <div class="card">
+        <h3>${esc(t(fixed ? "s5.cl_title_set" : "s5.cl_title"))}</h3>
+        <div class="hint" style="margin:0 0 10px">${esc(t(fixed ? "s5.cl_exists" : "s5.cl_sub"))}</div>
+        <div class="cl-grid">
+          ${Object.entries(cl.schema).map(([k, sc]) => {
+            const bad = !fixed && !cleanupOk(k, vals[k]);
+            const off = vals[k] === CLEANUP_NEVER, nv = k === "history_keep" ? "s5.cl_never_keep" : "s5.cl_never";
+            return `
+            <label for="in_cl_${k}" title="${esc(t("s5.cl_" + k + "_tip"))}">${esc(t("s5.cl_" + k))}</label>
+            <input id="in_cl_${k}" data-cl="${k}" type="number" min="${sc.default}" max="${sc.max}" step="1" value="${esc(off ? sc.default : vals[k])}"
+              title="${esc(t("s5.cl_" + k + "_tip"))}" ${fixed || off ? "disabled" : ""} ${bad ? 'class="bad"' : ""}>
+            <span class="cl-unit">${esc(t(CLEANUP_UNITS[k] || "s5.cl_days"))}</span>
+            <span class="cl-def">${bad ? `<span class="pill err">${esc(t("s5.cl_range", { min: sc.default, max: sc.max }))}</span>` : esc(t("s5.cl_default", { v: sc.default }))}</span>
+            <label class="cl-never" title="${esc(t(nv + "_tip"))}"><input type="checkbox" data-cl-never="${k}" ${off ? "checked" : ""} ${fixed ? "disabled" : ""}> ${esc(t(nv))}</label>`;
+          }).join("")}
+        </div>
+        ${!fixed ? `<div style="margin-top:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <button class="btn sm" id="b_cl_reset" type="button">${esc(t("s5.cl_reset"))}</button>
+          <span class="hint" style="margin:0">${esc(t("s5.cl_later"))} ${esc(t("s5.cl_lower_there"))}</span></div>` : ""}
       </div>`;
+  }
+  const CLEANUP_NEVER = 0;    // "do not delete automatically" (history: keep every entry); deletes nothing, so always fine
+  function cleanupOk(k, v) {
+    const sc = S.boot.cleanup.schema[k];
+    return Number.isInteger(v) && (v === CLEANUP_NEVER || (v >= sc.default && v <= sc.max));     // lower values only on the studio's settings page
   }
 
   function renderOverallProgress(job) {
@@ -1012,6 +1102,8 @@
     const job = S.job && S.job.status !== "idle" && S.job.mode !== "cuda_download" ? S.job : null;
     const running = job && job.status === "running";
     const dlList = S.cfg.download_models || [];
+    const dlNonCom = (S.probes.models ? S.probes.models.models : [])
+      .filter((m) => dlList.includes(m.id) && m.license_use === "noncommercial").map((m) => m.name);
     const totalDlGb = (S.probes.models ? S.probes.models.models : [])
       .filter((m) => dlList.includes(m.id))
       .reduce((acc, m) => acc + Number(m.size_gb || 0), 0);
@@ -1051,7 +1143,7 @@
           <div><span class="lbl">${esc(t("s6.summary_comfy"))}</span><div style="font-family:var(--mono);font-size:12px">${esc(S.cfg.comfy_dir)} (${esc(t("ui.comfy_" + S.cfg.comfy_action))})</div></div>
           <div><span class="lbl">${esc(t("s6.summary_output"))}</span><div style="font-family:var(--mono);font-size:12px">${esc(S.cfg.output_dir)}</div></div>
           <div><span class="lbl">${esc(t("s6.summary_paths"))}</span><div>${S.probes.models ? esc(t("s6.summary_paths_with_models", { paths: S.cfg.model_search_paths.length, found: S.probes.models.found_count || 0 })) : esc(t("s6.summary_paths_val", { paths: S.cfg.model_search_paths.length }))}</div></div>
-          <div><span class="lbl">${esc(t("s6.summary_downloads"))}</span><div>${dlList.length ? esc(t("ui.dl_summary", { n: dlList.length, gb: totalDlGb.toFixed(1) })) : esc(t("s6.summary_none"))}</div></div>
+          <div><span class="lbl">${esc(t("s6.summary_downloads"))}</span><div>${dlList.length ? esc(t("ui.dl_summary", { n: dlList.length, gb: totalDlGb.toFixed(1) })) : esc(t("s6.summary_none"))}${dlNonCom.length ? `<div class="hint nc-note">⚠ ${esc(t("s6.summary_noncom", { names: dlNonCom.join(", ") }))}</div>` : ""}</div></div>
         </div>
         <div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn pri" id="b_run_install" type="button" ${running || hasBlockers ? "disabled" : ""}>▶ ${esc(t("btn.start_install"))}</button>
@@ -1081,12 +1173,14 @@
         <div class="err-banner warn">
           <div class="err-banner-h"><span>⚠ ${esc(t("s7.issues_title"))}</span></div>
           ${res.issues.map((i) => `<div>• ${esc(t(i.key, i.params || {}))}</div>`).join("")}
+          <div style="margin-top:8px">${diagButton()}</div>
         </div>` : ""}
 
       <div class="card privacy">
         <div style="display:grid;gap:8px;font-size:13px">
           <div><b>${esc(t("s7.env_written"))}:</b> <code>${esc(envRes.path || S.boot.env_path)}</code></div>
           ${envRes.backup ? `<div><b>${esc(t("s7.backup_note"))}:</b> <code>${esc(envRes.backup)}</code></div>` : ""}
+          ${res.settings ? `<div><b>${esc(t("s7.settings_note"))}:</b> <code>${esc(res.settings)}</code></div>` : ""}
           ${res.launcher ? `<div><b>${esc(t("s7.launcher_note"))}:</b> <code>${esc(res.launcher)}</code></div>` : ""}
         </div>
         ${renderMilestones(S.job)}
@@ -1180,13 +1274,6 @@
     if (ckRec) ckRec.onchange = () => { S.cfg.recreate_venv = ckRec.checked; render(); };
     const ckRet = $("ck_retorch");
     if (ckRet) ckRet.onchange = () => { S.cfg.reinstall_torch = ckRet.checked; };
-    const inFlux = $("in_flux_py");
-    if (inFlux) inFlux.oninput = () => { S.cfg.flux_python = inFlux.value; };
-    const bBrowseFlux = $("b_browse_flux");
-    if (bBrowseFlux) bBrowseFlux.onclick = async () => {
-      const p = await browseFolder(t("ui.pick_flux"), S.cfg.flux_python);
-      if (p) { S.cfg.flux_python = p; renderStage(); }
-    };
 
     document.querySelectorAll("[data-ca]").forEach((el) => {
       el.onclick = () => { S.cfg.comfy_action = el.dataset.ca; renderStage(); };
@@ -1305,11 +1392,30 @@
     if (inComfyArgs) inComfyArgs.oninput = () => { S.cfg.comfy_extra_args = inComfyArgs.value; };
     const inFfmpeg = $("in_ffmpeg");
     if (inFfmpeg) inFfmpeg.oninput = () => { S.cfg.ffmpeg_path = inFfmpeg.value; };
+    document.querySelectorAll("[data-cl]").forEach((inp) => {
+      inp.oninput = () => {
+        const raw = inp.value.trim();
+        S.cfg.cleanup = { ...(S.cfg.cleanup || S.boot.cleanup.values), [inp.dataset.cl]: /^-?\d+$/.test(raw) ? parseInt(raw, 10) : raw };
+        renderStepper();
+      };
+      inp.onchange = () => renderStage();     // range note and the "lowered" warning, without stealing focus while typing
+    });
+    document.querySelectorAll("[data-cl-never]").forEach((cb) => {
+      cb.onchange = () => {
+        const k = cb.dataset.clNever, inp = $("in_cl_" + k);
+        const raw = inp.value.trim();
+        S.cfg.cleanup = { ...(S.cfg.cleanup || S.boot.cleanup.values), [k]: cb.checked ? CLEANUP_NEVER : (/^-?\d+$/.test(raw) ? parseInt(raw, 10) : raw) };
+        renderStage();
+        renderStepper();
+      };
+    });
+    const bClReset = $("b_cl_reset");
+    if (bClReset) bClReset.onclick = () => { S.cfg.cleanup = { ...S.boot.cleanup.values, ...Object.fromEntries(Object.entries(S.boot.cleanup.schema).map(([k, sc]) => [k, sc.default])) }; renderStage(); renderStepper(); };
 
     // Step 6: Install
     const bRun = $("b_run_install");
     if (bRun) bRun.onclick = async () => {
-      await api("/api/install/start", { ...S.cfg, lang: S.lang });
+      await api("/api/install/start", installRequest());
     };
     const bCancel = $("b_cancel_install");
     if (bCancel) bCancel.onclick = async () => { await api("/api/install/cancel", {}); };
@@ -1354,7 +1460,10 @@
       <p>${esc(t("modal.privacy_p2"))}</p>
 
       <h4>♥ ${esc(t("modal.credits_own_h"))}</h4>
-      <p><b>${esc(cr.own.title)}</b> · ${esc(cr.own.author)}<br><span style="color:var(--mut)">${esc(ownNote)}</span></p>
+      <p><b>${esc(cr.own.title)}</b> · ${esc(cr.own.author)}<br><span style="color:var(--mut)">${esc(ownNote)}</span>
+        ${cr.own.license ? `<br><span style="font-family:var(--mono);font-size:11.5px;color:var(--mut)">${esc(t("ui.col_license"))}: ${esc(cr.own.license)}</span>` : ""}
+        ${cr.own.url ? `<br><a href="${esc(cr.own.url)}" target="_blank" rel="noopener">${esc(cr.own.url.replace(/^https:\/\//, ""))}</a>` : ""}</p>
+      <p class="hint">${esc(t("modal.models_own_license"))}</p>
 
       <h4>★ ${esc(t("modal.credits_3p_h"))}</h4>
       <table class="credit-tbl">
@@ -1457,12 +1566,12 @@
       S.cfg.venv_action = "existing";
       S.cfg.python_path = boot.discovered_venvs[0].path;   // step 2 probes it again, including the import check
     }
-    S.cfg.flux_python = ex.STUDIO_FLUX_PYTHON || "";
     S.cfg.comfy_port = Number(ex.COMFYUI_PORT) || boot.manifest.ports.comfyui_default;
     S.cfg.studio_port = Number(ex.STUDIO_PORT) || boot.manifest.ports.studio_default;
     S.cfg.comfy_extra_args = ex.COMFYUI_EXTRA_ARGS || "";
     S.cfg.ffmpeg_path = ex.FFMPEG_PATH || "";
     S.cfg.hf_home = ex.HF_HOME || "";
+    S.cfg.cleanup = boot.cleanup && !boot.cleanup.exists ? { ...boot.cleanup.values } : null;
 
     if (ex.COMFYUI_DIR) {
       S.cfg.comfy_action = "existing";

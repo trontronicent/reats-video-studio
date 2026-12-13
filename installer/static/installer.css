@@ -115,6 +115,8 @@ a:hover { text-decoration: underline; }
   color: var(--acc);
 }
 .langsel {
+  width: auto;
+  flex: 0 0 auto;
   background: var(--panel);
   border: 1px solid var(--line2);
   border-radius: 8px;
@@ -294,6 +296,16 @@ input[type=text], input[type=password], input[type=number], select {
   outline: none;
 }
 input:focus, select:focus { border-color: var(--acc); }
+input:disabled { opacity: .6; cursor: not-allowed; }
+input.bad { border-color: var(--err); }
+/* step 5: the studio's cleanup thresholds, label | value | unit | default */
+.cl-grid { display: grid; grid-template-columns: minmax(0, 1fr) 92px auto minmax(110px, auto) auto; gap: 8px 12px; align-items: center; font-size: 13px; }
+.cl-never { display: flex; align-items: center; justify-content: flex-start; gap: 6px; color: var(--mut); font-size: 12px; white-space: nowrap; cursor: pointer; }
+.cl-never input { width: auto; flex: 0 0 auto; margin: 0; accent-color: var(--acc); }
+.cl-grid input[type=number] { width: 100%; }
+.cl-unit { color: var(--mut); }
+.cl-def { color: var(--mut); font: 11.5px var(--mono); }
+@media (max-width: 820px) { .cl-grid { grid-template-columns: minmax(0, 1fr) 80px auto; } .cl-def, .cl-never { grid-column: 1 / -1; margin-top: -4px; } }
 .hint { font-size: 12px; color: var(--mut); margin-top: 5px; }
 .chk {
   display: flex;
@@ -367,6 +379,9 @@ input:focus, select:focus { border-color: var(--acc); }
 }
 .model-row.found { border-color: rgba(63, 178, 127, .35); }
 .model-meta { font: 11.5px var(--mono); color: var(--mut); margin-top: 3px; word-break: break-all; }
+.model-meta.nc-note, .hint.nc-note { font: 12px/1.45 var(--sans); color: var(--warn); word-break: normal; }
+.model-lic { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 4px; font-size: 12px; color: var(--mut); }
+.model-lic .pill { font-size: 11px; padding: 1px 7px; }
 .node-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 
 /* ---- Progress & Logs ---- */

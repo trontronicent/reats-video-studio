@@ -73,6 +73,9 @@ const App = (() => {
   /* ---- tabs */
   function setTab(name) {
     tab = name;
+    try { localStorage.setItem("vs_tab", name); } catch (e) { }
+    // Limit Tester and Settings do not use the library: the left column keeps only the navigation, narrower
+    document.documentElement.classList.toggle("nolib", name === "tester" || name === "settings");
     document.querySelectorAll(".navi").forEach(b => b.classList.toggle("on", b.dataset.tab === name));
     $("tab-create").hidden = name !== "create";
     $("tab-images").hidden = name !== "images";
@@ -136,7 +139,10 @@ const App = (() => {
       }).join("") : `<div class="empty">${t("err.log_empty")}</div>`;
     } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
-  async function pollStatus() { try { status = await get("/api/status"); renderStatus(); } catch (e) { $("spill_t").textContent = t("srv.studio_offline"); } setTimeout(pollStatus, 1500); }
+  let statusTimer = null;
+  // calls may overlap (tab shown again, server toggled): whichever ends last leaves the only timer
+  async function pollStatus() { clearTimeout(statusTimer); try { status = await get("/api/status"); renderStatus(); } catch (e) { $("spill_t").textContent = t("srv.studio_offline"); } clearTimeout(statusTimer); statusTimer = setTimeout(pollStatus, document.hidden ? 6000 : 1500); }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });
   async function srvToggle() {
     try {
       if (status && (status.server.alive || status.server.starting)) await post("/api/server/stop");
@@ -181,27 +187,30 @@ const App = (() => {
     return [...m.entries()].map(([key, items]) => ({ key, items }));
   }
   // Continue chains: a "cont" video points to its source (cont.source_id); its file holds all parts joined.
-  function chain(id) {
-    const by = new Map(lib.map(i => [i.id, i])), parts = [], seen = new Set();
-    for (let it = by.get(id); it && !seen.has(it.id); it = it.cont ? by.get(it.cont.source_id) : null) { seen.add(it.id); parts.unshift(it); }
-    const it = by.get(id), missing = !!(parts[0] && parts[0].cont);               // the first part was removed from the library
-    return { parts, missing, children: lib.filter(i => i.cont && i.cont.source_id === id), self: it };
+  // the parts up to `id`, first part first; `missing`: the first part was removed from the library
+  function ancestry(id, by) {
+    const map = by || new Map(lib.map(i => [i.id, i])), parts = [], seen = new Set();
+    for (let it = map.get(id); it && !seen.has(it.id); it = it.cont ? map.get(it.cont.source_id) : null) { seen.add(it.id); parts.unshift(it); }
+    return { parts, missing: !!(parts[0] && parts[0].cont), self: map.get(id) };
   }
-  const partNo = i => { const c = chain(i.id); return c.parts.length + (c.missing ? 1 : 0); };      // with a missing first part: at least
+  function chain(id, by) {
+    return { ...ancestry(id, by), children: lib.filter(i => i.cont && i.cont.source_id === id) };
+  }
+  const partNo = (i, by) => { const a = ancestry(i.id, by); return a.parts.length + (a.missing ? 1 : 0); };      // with a missing first part: at least
   let shown = [], shownFlat = [];        // stacks / items as rendered (also the order for keyboard navigation)
   /** the highlighted row: the video shown in the studio, or the one marked while editing */
   const curId = () => (EdSide.editing() ? EdSide.markedVideo() : selId);
   const rowAttrs = () => ` data-asset="video" tabindex="0"${EdSide.editing() ? ' draggable="true"' : ""}`;
-  const rowHtml = (i, sub) => `<div class="li${sub ? " sub" : ""}${i.id === curId() ? " on" : ""}${i.rating === -1 ? " rej" : ""}" data-id="${i.id}"${rowAttrs()}>
-      <div class="th" style="${i.thumb ? `background-image:url(/thumb/${i.id}.jpg)` : ""}">${i.rating === 1 ? `<em class="rt">★</em>` : ""}${i.cont ? `<em class="pt" title="${esc(t("lib.part_tip"))}">⛓${partNo(i)}</em>` : ""}<em>${fmt(i.sec, 1)}s</em></div>
+  const rowHtml = (i, sub, by) => `<div class="li${sub ? " sub" : ""}${i.id === curId() ? " on" : ""}${i.rating === -1 ? " rej" : ""}" data-id="${i.id}"${rowAttrs()}>
+      <div class="th" style="${i.thumb ? `background-image:url(/thumb/${i.id}.jpg)` : ""}">${i.rating === 1 ? `<em class="rt">★</em>` : ""}${i.cont ? `<em class="pt" title="${esc(t("lib.part_tip"))}">⛓${partNo(i, by)}</em>` : ""}<em>${fmt(i.sec, 1)}s</em></div>
       <div title="${esc(i.title || "")}">${sub ? `<small>${i.mode === "upload" || i.mode === "edit" ? "" : "#" + esc(i.seed) + " · "}${i.w}×${i.h} · ${fmt(i.sec, 1)} s</small>` : `<b>${esc(i.title) || t("lib.untitled")}</b><small>${i.w}×${i.h} · ${i.fps} fps · ${MODE[i.mode]}</small>`}<small>${ago(i.created)}${i.mode === "upload" ? " · " + fmt(i.sec, 1) + " s" : " · " + t("lib.runtime", { s: fmt(i.wall_s, 0) })}</small></div>${EdSide.acts()}</div>`;
-  function stackHtml(s, gi) {
+  function stackHtml(s, gi, by) {
     const its = s.items, rep = its.find(i => i.rating === 1) || its[0], open = libOpen.has(s.key), has = its.some(i => i.id === curId());
     const fav = its.filter(i => i.rating === 1).length, rej = its.filter(i => i.rating === -1).length;
     return `<div class="lg${open ? " open" : ""}${has && !open ? " on" : ""}" data-g="${gi}" data-rep="${rep.id}"${rowAttrs()}>
       <div class="th" style="${rep.thumb ? `background-image:url(/thumb/${rep.id}.jpg)` : ""}"><em class="cnt">×${its.length}</em></div>
       <div title="${esc(rep.title || "")}"><b>${esc(rep.title) || t("lib.untitled")}</b><small>${t("lib.takes", { n: its.length })}${fav ? ` · <span class="fv">★ ${fav}</span>` : ""}${rej ? ` · ✕ ${rej}` : ""}</small><small>${ago(its[0].created)} · ${MODE[rep.mode]}</small></div>${EdSide.acts()}</div>`
-      + (open ? `<div class="lgk">${its.map(i => rowHtml(i, true)).join("")}</div>` : "");
+      + (open ? `<div class="lgk">${its.map(i => rowHtml(i, true, by)).join("")}</div>` : "");
   }
   function resetLibFilters() {
     libFilter = "all"; libOrient = "all"; libRate = "all"; libQuery = "";
@@ -217,7 +226,8 @@ const App = (() => {
     const v = visibleLib(); $("libcount").textContent = v.length + (v.length !== lib.length ? " / " + lib.length : "");
     shown = stacks(v); shownFlat = v;
     $("libstack").classList.toggle("on", libStack);
-    $("lib").innerHTML = v.length ? (libStack ? shown.map((s, gi) => s.items.length > 1 ? stackHtml(s, gi) : rowHtml(s.items[0])) : v.map(i => rowHtml(i))).join("")
+    const by = new Map(lib.map(i => [i.id, i]));
+    $("lib").innerHTML = v.length ? (libStack ? shown.map((s, gi) => s.items.length > 1 ? stackHtml(s, gi, by) : rowHtml(s.items[0], false, by)) : v.map(i => rowHtml(i, false, by))).join("")
       : (lib.length ? `<div class="empty">${t("lib.nothing_found")}<div style="margin-top:8px"><button class="btn sm ghost" id="lib_reset_f">${t("lib.reset_filters")}</button></div></div>` : `<div class="empty">${t("lib.empty")}</div>`);
     if ($("lib_reset_f")) $("lib_reset_f").onclick = resetLibFilters;
     // while editing a click never leaves the editor (EdSide marks the row); elsewhere it opens the video in the studio
@@ -264,15 +274,20 @@ const App = (() => {
     clearTimeout(hvTimer); const box = $("hoverpv"); if (!box || box.hidden) return;
     box.hidden = true; const v = box.querySelector("video"); v.pause(); v.removeAttribute("src"); v.dataset.id = ""; v.load();
   }
-  function select(id, scroll) {
+  function select(id, scroll, keepWide) {
     selId = id;
     const it = lib.find(i => i.id === id); if (it && libStack) libOpen.add(stackKey(it));
     renderLib(); Create.select(id);
+    if (!keepWide) Layout.wide(false);    // the detail opens in the center, which wide mode hides (callers switch to Create)
     if (scroll) { const el = $("lib").querySelector(`.li[data-id="${id}"]`); if (el) el.scrollIntoView({ block: "nearest" }); }
   }
   // Neighbours of a library item: the takes of its stack (same prompt) and the whole visible list, in display order.
   // An item hidden by the filters (e.g. just rejected under "hide rejected") is navigated in the unfiltered library.
   function nav(id) {
+    if (!id) {
+      const flat = libStack ? shown.flatMap(s => s.items) : shownFlat;
+      return { stack: [], flat, si: -1, fi: -1 };
+    }
     let sts = shown, v = shownFlat; if (!v.some(i => i.id === id)) { v = lib; sts = stacks(lib); }
     const flat = libStack ? sts.flatMap(s => s.items) : v, s = sts.find(x => x.items.some(i => i.id === id)), stack = s ? s.items : [];
     return { stack, flat, si: stack.findIndex(i => i.id === id), fi: flat.findIndex(i => i.id === id) };
@@ -298,7 +313,10 @@ const App = (() => {
   let keysPinned = (() => { try { return localStorage.getItem("vs_keys_pinned") === "1"; } catch { return false; } })();
 
   function currentKeyCtx() {
+    if ($("m_pose") && !$("m_pose").hidden) return "pose";
     if ($("m_cmp") && !$("m_cmp").hidden) return "compare";
+    if (tab === "editor" && $("ed_gridv") && !$("ed_gridv").hidden) return "grid";
+    if (tab === "editor" && $("ed_curves") && !$("ed_curves").hidden) return "curves";
     if (tab === "editor") return "editor";
     if (tab === "images") return "images";
     if (tab === "media") return "media";
@@ -308,6 +326,84 @@ const App = (() => {
   }
 
   function keySections(ctx) {
+    if (ctx === "pose") {
+      return [{
+        title: t("keys.sec_mouse"),
+        items: [
+          [t("keys.pose_drag_joint"), t("keys.pose_move_limb")],
+          ["Shift+" + t("keys.drag"), t("keys.pose_rotate")],
+          ["Alt+" + t("keys.drag"), t("keys.pose_single_pt")],
+          [t("keys.right_click"), t("keys.pose_hide")],
+          [t("keys.pose_drag_bone"), t("keys.pose_move_fig")],
+          [t("keys.wheel"), t("keys.ed_zoom")],
+          [t("keys.ctrl_wheel"), t("keys.pose_fig_size")],
+          [t("keys.dbl_click"), t("keys.pose_new_fig")],
+        ]
+      }, {
+        title: t("keys.sec_actions"),
+        items: [
+          ["M", t("pose.mirror")],
+          ["K", t("keys.pose_keyframe")],
+          ["F / Shift+F", t("keys.pose_fit")],
+          ["P / " + t("keys.space"), t("keys.pose_play")],
+          [", / .", t("keys.cmp_step")],
+          ["← / → / ↑ / ↓", t("keys.pose_nudge")],
+          [t("keys.del") + " / " + t("keys.shift_del"), t("keys.pose_del")],
+          [t("keys.ctrl_z"), t("keys.ed_undo")],
+          [t("keys.ctrl_enter"), t("pose.apply")],
+          ["Esc", t("keys.close_modal")],
+        ]
+      }];
+    }
+    if (ctx === "grid") {
+      return [{
+        title: t("keys.sec_nav"),
+        items: [
+          [t("keys.space"), t("keys.play")],
+          ["[ / ]", t("keys.gv_jump")],
+          ["+ / -", t("keys.ed_zoom")],
+          ["0", t("keys.gv_fit")],
+          ["G / Esc", t("gv.close")],
+        ]
+      }, {
+        title: t("keys.sec_actions"),
+        items: [
+          ["T", t("gv.tap")],
+          ["M", t("gv.metro")],
+          ["L", t("keys.gv_lock")],
+          ["← / →", t("keys.gv_nudge")],
+          [t("keys.del"), t("gv.del_anchor")],
+          [t("keys.ctrl_z"), t("keys.ed_undo")],
+        ]
+      }, {
+        title: t("keys.sec_mouse"),
+        items: [
+          [t("keys.drag"), t("keys.gv_drag")],
+          ["Alt+" + t("keys.drag"), t("keys.gv_drag_free")],
+          [t("keys.dbl_click"), t("keys.gv_add")],
+          [t("keys.right_click"), t("keys.ed_menu")],
+        ]
+      }];
+    }
+    if (ctx === "curves") {
+      return [{
+        title: t("keys.sec_actions"),
+        items: [
+          [t("keys.space"), t("keys.play")],
+          ["← / → / ↑ / ↓", t("keys.cv_nudge")],
+          [t("keys.del"), t("ed.cv_del_key")],
+          ["K / Esc", t("ed.cv_close")],
+        ]
+      }, {
+        title: t("keys.sec_mouse"),
+        items: [
+          [t("keys.drag"), t("keys.cv_drag")],
+          [t("keys.dbl_click"), t("keys.cv_add")],
+          [t("keys.right_click"), t("keys.ed_menu")],
+          [t("keys.wheel"), t("keys.ed_zoom")],
+        ]
+      }];
+    }
     if (ctx === "compare") {
       return [{
         title: t("keys.sec_compare"),
@@ -327,8 +423,10 @@ const App = (() => {
           [t("keys.space"), t("keys.play")],
           ["← / →", t("keys.ed_step")],
           ["↑ / ↓", t("keys.ed_jump")],
+          ["Shift+↑ / Shift+↓", t("keys.ed_marker_jump")],
           ["Home / End", t("keys.ed_ends")],
           ["+ / -", t("keys.ed_zoom")],
+          ["Z", t("keys.ed_zoom_sel")],
           ["\\", t("keys.ed_fit")],
           ["/", t("keys.search")],
         ]
@@ -336,6 +434,7 @@ const App = (() => {
         title: t("keys.sec_actions"),
         items: [
           ["S", t("ed.split")],
+          ["[ / ]", t("keys.ed_trim_head")],
           [t("keys.del"), t("keys.ed_del")],
           [t("keys.shift_del"), t("keys.ed_ripple")],
           [t("keys.ctrl_c"), t("keys.ed_clip")],
@@ -348,6 +447,8 @@ const App = (() => {
           ["I / O / X", t("keys.ed_range")],
           [t("keys.shift_io"), t("keys.ed_export_range")],
           ["Q", t("keys.ed_quantize")],
+          [", / .", t("keys.ed_step_beat")],
+          ["Alt+← / Alt+→", t("keys.ed_nudge")],
           ["G", t("keys.ed_grid")],
           ["C", t("keys.ed_crop")],
           ["L", t("keys.ed_loop")],
@@ -361,6 +462,7 @@ const App = (() => {
           [t("keys.right_click"), t("keys.ed_menu")],
           [t("keys.dbl_click"), t("keys.ed_add")],
           [t("keys.drag"), t("keys.ed_place")],
+          [t("keys.box_drag"), t("keys.ed_box_sel")],
           [t("keys.shift_drag"), t("keys.ed_nosnap")],
           [t("keys.alt_corner"), t("keys.ed_center")],
           [t("keys.alt_drag"), t("keys.ed_slip")],
@@ -393,6 +495,9 @@ const App = (() => {
       return [{
         title: t(ctx === "tester" ? "nav.tester" : "nav.settings"),
         items: [
+          ["/", t("keys.search")],
+          ["?", t("keys.shortcuts")],
+          ["Alt+1..6", t("keys.switch_tab")],
           ["Esc", t("keys.close_modal")],
         ]
       }];
@@ -404,6 +509,8 @@ const App = (() => {
           ["← / →", t("keys.takes")],
           ["↑ / ↓", t("keys.list")],
           ["/", t("keys.search")],
+          ["?", t("keys.shortcuts")],
+          ["Alt+1..6", t("keys.switch_tab")],
         ]
       },
       {
@@ -436,9 +543,37 @@ const App = (() => {
 
   function syncPinBtn() {
     const btn = $("m_keys_pin");
-    if (!btn) return;
-    btn.innerHTML = Icon("pin") + " " + esc(t(keysPinned ? "keys.unpin" : "keys.pin"));
-    btn.classList.toggle("on", keysPinned);
+    if (btn) {
+      btn.innerHTML = Icon("pin") + " " + esc(t(keysPinned ? "keys.unpin" : "keys.pin"));
+      btn.classList.toggle("on", keysPinned);
+    }
+    if ($("top_keys")) $("top_keys").classList.toggle("on", keysPinned);
+  }
+
+  let keysMin = (() => { try { return localStorage.getItem("vs_keys_min") === "1"; } catch { return false; } })();
+  let keysPos = (() => { try { const p = JSON.parse(localStorage.getItem("vs_keys_pos") || "null"); return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null; } catch { return null; } })();
+
+  function keyCtxLabel(ctx) {
+    return ({
+      pose: t("pose.editor"),
+      compare: t("cmp.title"),
+      grid: t("ed.grid_edit"),
+      curves: t("ed.curves"),
+      editor: t("nav.editor"),
+      images: t("nav.images"),
+      media: t("nav.media"),
+      tester: t("nav.tester"),
+      settings: t("nav.settings"),
+      video: t("nav.create"),
+    })[ctx] || "";
+  }
+
+  function applyKeysPos(box) {
+    if (!keysPos) { box.style.left = ""; box.style.top = ""; box.style.right = ""; box.style.bottom = ""; return; }
+    const w = box.offsetWidth || 310, h = box.offsetHeight || 40;
+    const x = Math.max(8, Math.min(window.innerWidth - w - 8, keysPos.x));
+    const y = Math.max(8, Math.min(window.innerHeight - h - 8, keysPos.y));
+    box.style.left = x + "px"; box.style.top = y + "px"; box.style.right = "auto"; box.style.bottom = "auto";
   }
 
   function refreshPinnedKeys() {
@@ -446,10 +581,34 @@ const App = (() => {
     if (!box) return;
     syncPinBtn();
     if (!keysPinned) { box.hidden = true; box.innerHTML = ""; return; }
-    const ctx = currentKeyCtx();
-    box.innerHTML = `<div class="keys-pinned-head"><span>⌨ ${esc(t("keys.title"))}</span><span class="grow"></span><button type="button" class="icon sm" id="kp_unpin" title="${esc(t("keys.unpin"))}">✕</button></div><div class="keys-pinned-body">${renderKeysHtml(ctx)}</div>`;
+    const ctx = currentKeyCtx(), lbl = keyCtxLabel(ctx);
+    box.classList.toggle("min", keysMin);
+    box.innerHTML = `<div class="keys-pinned-head" id="kp_head" title="${esc(t("keys.drag_tip"))}"><span>⌨ ${esc(t("keys.title"))}${lbl ? ` <small class="kp-ctx">· ${esc(lbl)}</small>` : ""}</span><span class="grow"></span><button type="button" class="icon sm" id="kp_min" title="${esc(t(keysMin ? "keys.expand" : "keys.collapse"))}">${keysMin ? "▴" : "▾"}</button><button type="button" class="icon sm" id="kp_unpin" title="${esc(t("keys.unpin"))}">✕</button></div><div class="keys-pinned-body"${keysMin ? " hidden" : ""}>${renderKeysHtml(ctx)}</div>`;
     box.hidden = false;
+    applyKeysPos(box);
     $("kp_unpin").onclick = () => setKeysPinned(false);
+    $("kp_min").onclick = () => { keysMin = !keysMin; try { localStorage.setItem("vs_keys_min", keysMin ? "1" : "0"); } catch { } refreshPinnedKeys(); };
+    const head = $("kp_head");
+    head.ondblclick = e => {
+      if (e.target.closest("button")) return;
+      keysPos = null; try { localStorage.removeItem("vs_keys_pos"); } catch { }
+      applyKeysPos(box);
+    };
+    head.onpointerdown = e => {
+      if (e.button !== 0 || e.target.closest("button")) return;
+      e.preventDefault();
+      head.setPointerCapture(e.pointerId);
+      const r = box.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+      const mv = ev => {
+        keysPos = { x: Math.round(ev.clientX - dx), y: Math.round(ev.clientY - dy) };
+        applyKeysPos(box);
+      };
+      const up = () => {
+        head.removeEventListener("pointermove", mv); head.removeEventListener("pointerup", up); head.removeEventListener("pointercancel", up);
+        if (keysPos) try { localStorage.setItem("vs_keys_pos", JSON.stringify(keysPos)); } catch { }
+      };
+      head.addEventListener("pointermove", mv); head.addEventListener("pointerup", up); head.addEventListener("pointercancel", up);
+    };
   }
 
   function setKeysPinned(on) {
@@ -483,11 +642,52 @@ const App = (() => {
     });
     $("libstack").onclick = () => { libStack = !libStack; try { localStorage.setItem("vs_lib_stack", libStack ? "1" : "0"); } catch (e) { } renderLib(); };
     $("q").oninput = e => setQuery(e.target.value);
+    $("q").addEventListener("keydown", e => {
+      if (e.key !== "Escape") return;
+      e.preventDefault(); e.stopPropagation();
+      if ($("q").value) setQuery(""); else $("q").blur();
+    });
     if ($("q_clr")) $("q_clr").onclick = () => { setQuery(""); $("q").focus(); };
+    // when each dialog was opened, so Esc closes the one on top (dialogs added later by scripts included)
+    const modalOpened = new WeakMap(); let modalSeq = 0;
+    new MutationObserver(recs => {
+      for (const r of recs) if (r.target.classList && r.target.classList.contains("modal") && !r.target.hidden) modalOpened.set(r.target, ++modalSeq);
+    }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
     document.addEventListener("keydown", e => {
-      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-      if ([...document.querySelectorAll(".modal")].some(m => !m.hidden)) return;
+      if (e.defaultPrevented) return;
+      const openModals = [...document.querySelectorAll(".modal:not([hidden])")];
+      if (e.key === "Escape" && openModals.length) {
+        // a question always sits on top and answers Esc itself
+        if (openModals.some(m => m.id === "m_confirm" || m.id === "m_prompt")) return;
+        // the dialog opened last is on top (DOM order is not: the pose editor is appended after the static dialogs);
+        // the pose editor closes itself, since it may ask before discarding
+        const top = openModals.reduce((a, m) => ((modalOpened.get(m) || 0) >= (modalOpened.get(a) || 0) ? m : a));
+        if (top.id !== "m_pose") {
+          e.preventDefault(); e.stopPropagation();
+          top.hidden = true;
+        }
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^[1-6]$/.test(e.key) && !openModals.length) {
+        const targetTab = ["create", "images", "media", "editor", "tester", "settings"][+e.key - 1];
+        if (targetTab && $("tab-" + targetTab)) { e.preventDefault(); setTab(targetTab); }
+        return;
+      }
+      if (e.key === "F1") {
+        e.preventDefault();
+        const mm = $("m_manual");
+        if (mm && !mm.hidden) mm.hidden = true;
+        else if (!openModals.length && typeof Manual !== "undefined") Manual.open();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if (e.key === "?") {
+        if ($("m_keys") && !$("m_keys").hidden) { e.preventDefault(); $("m_keys").hidden = true; return; }
+        if (!openModals.length) { e.preventDefault(); showKeys(); }
+        return;
+      }
+      if (e.key !== "/" || openModals.length) return;
       e.preventDefault();
       const target = tab === "images" && $("img_q") ? $("img_q") : tab === "media" && $("ml_q") ? $("ml_q") : tab === "editor" ? $("side_q") : $("q");
       if (target) { target.focus(); target.select(); }
@@ -500,32 +700,41 @@ const App = (() => {
     if ($("m_err_clear")) $("m_err_clear").onclick = async () => { await post("/api/errors/clear").catch(() => { }); openErrors(); };
     document.querySelectorAll("[data-close]").forEach(b => b.onclick = () => { $(b.dataset.close).hidden = true; });
     document.querySelectorAll(".modal").forEach(m => m.addEventListener("mousedown", e => { if (e.target === m) m.hidden = true; }));
+    if ($("top_keys")) $("top_keys").onclick = () => showKeys();
+    if ($("top_manual")) $("top_manual").onclick = () => { if (typeof Manual !== "undefined") Manual.open(); };
     if ($("m_keys_pin")) $("m_keys_pin").onclick = () => setKeysPinned(!keysPinned);
-    if ($("m_cmp")) new MutationObserver(() => refreshPinnedKeys()).observe($("m_cmp"), { attributes: true, attributeFilter: ["hidden"] });
+    ["m_cmp", "ed_gridv", "ed_curves"].forEach(id => {
+      if ($(id)) new MutationObserver(() => refreshPinnedKeys()).observe($(id), { attributes: true, attributeFilter: ["hidden"] });
+    });
     await Create.init(); await Images.init(); if (typeof AudioLib !== "undefined") AudioLib.init(); MusicImport.init(); if (typeof VideoUp !== "undefined") VideoUp.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init(); if (typeof Editor !== "undefined") try { Editor.init(); } catch (e) { console.error("editor init", e); }
     if (typeof Lineage !== "undefined") Lineage.init();
-    pollStatus(); setTab("create"); refreshPinnedKeys();
+    if (typeof Manual !== "undefined") Manual.init();
+    // the tab of the last visit; a stored name the page no longer has falls back to Create
+    let last = "create"; try { last = localStorage.getItem("vs_tab") || "create"; } catch (e) { }
+    pollStatus(); setTab($("tab-" + last) ? last : "create"); refreshPinnedKeys();
     // tabs become clickable only now: a click during start-up would activate a half-initialised tab and be overridden
     document.querySelectorAll(".navi").forEach(b => b.onclick = () => setTab(b.dataset.tab));
     loadLib().then(() => { if (typeof Editor !== "undefined") Editor.preload(); });
     window.addEventListener("resize", () => (tab === "tester" ? Tester.redraw() : Create.redraw()));
   }
 
-  function confirmDialog(msg, title, okText) {
+  function confirmDialog(msg, title, okText, noText) {
     return new Promise(resolve => {
       const m = $("m_confirm"), yes = $("m_conf_yes"), no = $("m_conf_no");
       $("m_conf_title").textContent = title || t("c.confirm_title");
       $("m_conf_msg").textContent = msg;
       yes.textContent = okText || t("c.replace");
+      no.textContent = noText || t("common.cancel");
       m.hidden = false;
       const done = val => {
         m.hidden = true;
+        no.textContent = t("common.cancel");
         yes.onclick = null; no.onclick = null;
         mo.disconnect(); document.removeEventListener("keydown", onKey);
         resolve(val);
       };
-      const onKey = e => { if (e.key === "Escape") done(false); };
-      const mo = new MutationObserver(() => { if (m.hidden) done(false); });
+      const onKey = e => { if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); done(noText ? null : false); } };
+      const mo = new MutationObserver(() => { if (m.hidden) done(noText ? null : false); });
       mo.observe(m, { attributes: true, attributeFilter: ["hidden"] });
       document.addEventListener("keydown", onKey);
       yes.onclick = () => done(true);
@@ -573,7 +782,15 @@ const App = (() => {
     if (typeof Editor !== "undefined") Editor.libChanged();
   }
 
-  return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, MODE, css, setTab, reloadLib: loadLib,
+  /** "" when file `f` fits the server's upload limit for `kind` ("audio" / "video"), else the message to show.
+      Checked before sending: past the limit the server closes without reading the body, the browser then only sees
+      a broken connection instead of this message. Unknown limit (status not loaded yet): the server decides. */
+  function uploadTooBig(f, kind) {
+    const max = status && status.upload_max && status.upload_max[kind];
+    if (!max || !f || !(f.size > max)) return "";
+    return t(kind === "video" ? "err.vu_size" : "err.audio_lib_size", { mb: Math.floor(max / 2 ** 20) });
+  }
+  return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, uploadTooBig, MODE, css, setTab, reloadLib: loadLib,
     renderLib, setQuery, query: () => libQuery, libsChanged, hidePreview: hidePv, hoverPreview, dropPreview, filtersActive: () => libFilter !== "all" || libOrient !== "all" || libRate !== "all",
-    sel: () => selId, tab: () => tab, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, confirm: confirmDialog, ask };
+    sel: () => selId, tab: () => tab, setTab, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, refreshKeys: refreshPinnedKeys, confirm: confirmDialog, ask };
 })();

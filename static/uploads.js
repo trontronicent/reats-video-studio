@@ -15,6 +15,8 @@ const VideoUp = (() => {
     for (const f of arr) {
       const r = { key: Math.random().toString(36).slice(2), name: f.name, size: f.size, pct: 0, phase: "vu.ph_upload", status: "upload", onDone };
       rows.push(r);
+      const big = App.uploadTooBig(f, "video");
+      if (big) { r.status = "error"; r.error = big; continue; }   // shown in the dock like a refused upload, never sent
       queue = queue.then(() => send(f, r));       // one upload at a time: keeps the disk and the import queue in order
     }
     if (arr.length) { collapsed = false; render(); }

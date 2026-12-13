@@ -34,17 +34,18 @@ def main():
     assert r["loops"], "no loops"
     for lp in r["loops"]:
         assert lp["length"] <= 8.0 + 0.011 and lp["drift_ms"] == 0.0, lp
-        assert lp["ltx_frames"] == round(lp["musical_length"] * 24) + 1, lp
+        assert lp["ltx_frames"] == LD.ltx_frames(lp["musical_length"], 24), lp
+        assert (lp["ltx_frames"] - 1) % 8 == 0, lp
     top = r["loops"][0]; print("top", top)
 
-    # 128 BPM: 4 bars = 7.500 s -> 181 frames, drift_ms = 0.0
+    # 128 BPM: 4 bars = 7.500 s -> 185 frames (8n+1 ceiling covering 180f), drift_ms = 0.0
     y128 = synth(bpm=128.0, secs=40.0)
     r128 = LD.detect(y128, sr, max_seconds=8.0, fps=24)
     print("128bpm", r128["bpm"], "top", r128["loops"][0])
     assert r128["bpm"] == 128.0, r128["bpm"]
     top128 = r128["loops"][0]
     assert top128["bars"] == 4 and abs(top128["musical_length"] - 7.5) < 1e-4, top128
-    assert abs(top128["length"] - 7.5) < 0.011 and top128["ltx_frames"] == 181 and top128["drift_ms"] == 0.0, top128
+    assert abs(top128["length"] - 7.5) < 0.011 and top128["ltx_frames"] == 185 and top128["drift_ms"] == 0.0, top128
 
     # max_seconds=4.5 caps to 2 bars at 120 bpm (4.000 s)
     r2 = LD.detect(y, sr, max_seconds=4.5, fps=24)

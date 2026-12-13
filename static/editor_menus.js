@@ -9,6 +9,17 @@ const EdMenus = (() => {
     const p = api().proj();
     if (!p) return null;
     if (h.trans) return transition(h.trans.id);
+    if (h.key && h.clip) {
+      const c = h.clip, tr = M.trackOf(p, c.track), lock = !!tr.lock;
+      const keys = M.keysOf(c, h.key.name), idx = keys.findIndex(k => k.t === h.key.t);
+      const seg = idx >= 0 && keys.length > 1 ? keys[Math.min(idx, keys.length - 2)] : null;
+      return { title: `${t("ed.p_" + h.key.name)} · ${tc(c.start + h.key.t)}`, items: [
+        ...(seg ? M.EASES.map(x => ({ label: t("ed.ease_" + x), checked: seg.ease === x, disabled: lock, run: () => api().commit(q => M.setKey(M.clipOf(q, c.id), tr.kind, h.key.name, seg.t, seg.v, x)) })) : []),
+        seg && sep,
+        { label: t("edm.curves"), icon: "∿", run: () => EdCurves.open(c.id, h.key.name) },
+        { label: t("ed.cv_del_key"), icon: "✕", danger: true, disabled: lock, run: () => api().commit(q => M.removeKey(M.clipOf(q, c.id), h.key.name, h.key.t)) },
+      ] };
+    }
     if (h.clip) return clip(h.clip.id, h.f);
     if (h.ruler) return { title: tc(h.f), items: timePoint(h.f) };
     return h.track ? lane(h.track.id, h.f) : { title: tc(h.f), items: timePoint(h.f) };
@@ -17,7 +28,7 @@ const EdMenus = (() => {
   /** marker / range / playhead entries for a moment on the timeline */
   function timePoint(f) {
     const p = api().proj(), marked = (p.markers || []).find(m => Math.abs(m.t - f) <= Math.max(1, api().F() / 6));
-    const a2v = api().a2vCheck();
+    const a2v = api().a2vCheck(), phNoAud = api().playheadCheck(false), phAud = api().playheadCheck(true), phTc = tc(api().time());
     return [
       { label: t("edm.playhead_here"), icon: "▼", run: () => api().seek(f) },
       marked ? { label: t("edm.marker_remove"), icon: "◇", run: () => api().marker(marked.t) }
@@ -32,6 +43,8 @@ const EdMenus = (() => {
       p.range && { label: t("ed.range_clear"), icon: "✕", kbd: "X", run: () => api().setRange(null) },
       { label: t(p.range ? "ed.preview_range" : "ed.preview_all"), icon: "▶", kbd: "R", disabled: !p.clips.length, why: t("err.ed_empty"), run: () => api().previewRange() },
       { label: t("edm.a2v"), icon: "✦", title: t("edm.a2v_tip"), disabled: !a2v.ok, why: a2v.why, run: () => api().rangeToA2v() },
+      { label: t("edm.gen_playhead", { tc: phTc }), icon: "▶", title: t("edm.gen_playhead_tip"), disabled: !phNoAud.ok, why: phNoAud.why, run: () => api().playheadToCreate(false) },
+      { label: t("edm.gen_playhead_audio", { tc: phTc }), icon: "♫", title: t("edm.gen_playhead_audio_tip"), disabled: !phAud.ok, why: phAud.why, run: () => api().playheadToCreate(true) },
       sep,
       { label: t("edm.export_in"), icon: "⇤", kbd: "Shift+I", run: () => api().exportIn(f) },
       { label: t("edm.export_out"), icon: "⇥", kbd: "Shift+O", run: () => api().exportOut(f) },
@@ -68,8 +81,13 @@ const EdMenus = (() => {
     const F = api().F(), k = Math.max(0, Math.min(M.dur(c) - 1, at - c.start));
     const others = p.tracks.filter(x => x.kind === tr.kind && x.id !== c.track);
     const lib = c.asset.type === "video" || c.asset.type === "video_audio" ? "video" : c.asset.type;
+    const audMatch = !isA && c.asset.type === "video" ? api().audioMatch(id) : null;
+    const vidIt = lib === "video" ? (App.getLib() || []).find(x => x.id === c.asset.id) : null;
+    const vidHasAudio = !!(vidIt && vidIt.inputs && vidIt.inputs.audio && vidIt.inputs.audio.file);
     return [
       { label: t("ed.split"), icon: "✂", kbd: "S", disabled: lock || !(splitAt > c.start && splitAt < M.end(c)), why: lock ? why : t("edm.split_why"), run: () => api().split(splitAt) },
+      { label: t("ed.trim_in"), icon: "⇤", kbd: "[", disabled: lock || !(now > c.start && now < M.end(c)), why: lock ? why : t("edm.split_why"), run: () => api().trimToPlayhead("l", now) },
+      { label: t("ed.trim_out"), icon: "⇥", kbd: "]", disabled: lock || !(now > c.start && now < M.end(c)), why: lock ? why : t("edm.split_why"), run: () => api().trimToPlayhead("r", now) },
       { label: t("edm.cut"), icon: "✁", kbd: "Ctrl+X", disabled: lock, why, run: () => api().cutSel() },
       { label: t("common.copy"), icon: "⎘", kbd: "Ctrl+C", run: () => api().copySel() },
       { label: t("edm.paste_here"), icon: "svg:paste", kbd: "Ctrl+V", disabled: !api().hasClipboard(), why: t("ed.clipboard_empty"), run: () => api().paste(at, c.track) },
@@ -79,6 +97,7 @@ const EdMenus = (() => {
       { label: t("edm.ripple_delete"), icon: "⇤", kbd: t("edm.k_sdel"), disabled: lock, why, danger: true, run: () => api().del(true) },
       sep,
       { label: t("edm.curves"), icon: "∿", kbd: "K", run: () => EdCurves.open(id) },
+      api().beatsOn() && api().grid() && api().grid().clip !== id && { label: t("ed.quantize"), icon: "♩", kbd: "Q", disabled: lock, why, run: () => api().quantize() },
       isA && { label: t("ed.grid_edit"), icon: "⫼", kbd: "G", run: () => EdGridView.open(id) },
       isA && { label: t("edm.grid_follow"), icon: "♩", checked: api().gridClip() === id, run: () => api().followGrid(id) },
       c.link || sel.length === 2 ? { label: t(c.link ? "ed.unlink" : "ed.link"), icon: "svg:link", kbd: "Ctrl+L", run: () => api().toggleLink() } : null,
@@ -91,6 +110,11 @@ const EdMenus = (() => {
       !isA && sel.length > 1 && { label: t("ed.align"), icon: "⫷", items: () => EdStage.alignMenu() },
       !isA && { label: t("ed.motion"), icon: "➚", items: () => EdStage.motionMenu(id) },
       !isA && c.asset.type !== "title" && { label: t("ed.fit"), icon: "⛶", items: () => ["fit", "fill", "stretch"].map(v => ({ label: t("fit.m_" + v), checked: (c.fit || "fit") === v, run: () => upd(y => { y.fit = v; }) })) },
+      audMatch && { label: t("edm.match_audio"), icon: "♫", disabled: lock, why, items: () => [
+        { label: t("edm.match_start"), icon: "⇤", run: () => api().alignToAudio(id, "start") },
+        { label: t("edm.match_end"), icon: "⇥", run: () => api().alignToAudio(id, "end") },
+        { label: t("edm.match_both"), icon: "⇆", run: () => api().alignToAudio(id, "both") },
+      ] },
       isA && { label: t("edm.fades"), icon: "◢", items: () => [0.25, 0.5, 1, 2].flatMap(s => [
         { label: t("edm.fade_in_s", { s: App.fmt(s, 2) }), run: () => upd(y => { y.fade_in = Math.min(M.dur(y), Math.round(s * F)); }) },
         { label: t("edm.fade_out_s", { s: App.fmt(s, 2) }), run: () => upd(y => { y.fade_out = Math.min(M.dur(y), Math.round(s * F)); }) },
@@ -100,11 +124,11 @@ const EdMenus = (() => {
       c.curves && { label: t("edm.clear_keys"), icon: "◇", run: () => upd(y => { delete y.curves; }) },
       { label: t("edm.move_to"), icon: "↕", disabled: lock || !others.length, why: lock ? why : t("edm.no_other_track"), items: () => others.map(o => ({
         label: o.name, disabled: o.lock, why, run: () => { if (!api().commit(q => M.move(q, [id], 0, { [id]: o.id }))) App.toast(t("edm.move_busy", { track: o.name }), true); } })) },
-      !M.isStill(c) && { label: t("edm.slip_hint"), icon: "⇆", disabled: true, why: t("edm.slip_why") },
       sep,
       c.asset.type !== "title" && { label: t("lin.title"), icon: "▤", items: () => Lineage.entries(`${lib}:${c.asset.id}`) },
       lib === "video" && !isA && { label: t("edm.frame_to_img"), icon: "▣", run: () => api().frameToImages(c) },
       lib === "video" && { label: t("edm.continue"), icon: "⛓", title: t("edm.continue_tip"), run: () => { App.select(c.asset.id, true); App.setTab("create"); Create.continueFrom(c.asset.id); } },
+      lib === "video" && vidHasAudio && { label: t("edm.continue_audio"), icon: "♫", title: t("edm.continue_audio_tip"), run: () => { App.select(c.asset.id, true); App.setTab("create"); Create.continueWithAudio(c.asset.id); } },
       lib === "video" && { label: t("ml.open_studio"), icon: "✦", run: () => { App.select(c.asset.id, true); App.setTab("create"); } },
       lib === "image" && { label: t("act.details"), icon: "ℹ", run: () => Images.openDetail(c.asset.id) },
       lib === "audio" && { label: t("act.details"), icon: "ℹ", run: () => AudioLib.openDetail(c.asset.id) },
@@ -135,7 +159,7 @@ const EdMenus = (() => {
     const toggle = k => () => api().commit(q => { const y = M.trackOf(q, id); y[k] = !y[k]; return true; });
     return [
       { label: t("edm.rename"), icon: "✎", run: () => api().renameTrack(id) },
-      { label: t(tr.kind === "video" ? "ed.hide" : "ed.mute"), icon: "M", checked: tr.mute, run: toggle("mute") },
+      { label: t(tr.kind === "video" ? "ed.hide" : "ed.mute"), icon: tr.kind === "video" ? "svg:eye" : "M", checked: tr.mute, run: toggle("mute") },
       tr.kind === "audio" && { label: t("ed.solo"), icon: "S", checked: tr.solo, run: toggle("solo") },
       { label: t("ed.lock"), icon: "svg:lock", checked: tr.lock, run: toggle("lock") },
       sep,
@@ -169,7 +193,7 @@ const EdMenus = (() => {
   const project = () => [
     { label: t("lin.overview"), icon: "▤", title: t("lin.overview_tip"), run: () => LineageTree.showProject() },
     "-",
-    { label: t("ed.new"), icon: "＋", run: () => api().createProject() },
+    { label: t("ed.new").replace(/^[＋+]\s*/, ""), icon: "＋", run: () => api().createProject() },
     { label: t("ed.rename"), icon: "✎", run: () => api().renameProject() },
     { label: t("ed.duplicate"), icon: "⧉", run: () => api().duplicateProject() },
     sep,

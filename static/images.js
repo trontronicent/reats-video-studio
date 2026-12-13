@@ -20,6 +20,9 @@ const Images = (() => {
       localStorage.setItem(LS, JSON.stringify({
         prompt: $("img_prompt")?.value || "",
         model: $("img_model")?.value || "klein-4b",
+        diffusion_model: $("img_dm")?.value || "",
+        text_encoder: $("img_te")?.value || "",
+        vae: $("img_vae")?.value || "",
         aspect: $("img_aspect")?.value || "16:9",
         width: +($("img_width")?.value || 960),
         height: +($("img_height")?.value || 544),
@@ -29,8 +32,6 @@ const Images = (() => {
         seed: +($("img_seed")?.value || 42),
         seed_random: !!$("img_seed_random")?.checked,
         sigmas: $("img_sigmas")?.value || "",
-        max_sequence_length: +($("img_max_seq")?.value || 512),
-        text_encoder_out_layers: $("img_te_layers")?.value || "9, 18, 27",
         lora1: $("img_lora1")?.value || "",
         lora1_strength: parseFloat($("img_lora1_str")?.value || 1),
         lora2: $("img_lora2")?.value || "",
@@ -59,13 +60,31 @@ const Images = (() => {
     if (!opts) return;
     const sel = $("img_model"), cur = sel.value || "klein-4b";
     sel.innerHTML = opts.models.map(m =>
-      `<option value="${esc(m.key)}" ${!m.cached ? "disabled" : ""}>${esc(m.label)}${m.cached ? "" : " (" + t("img.not_cached") + ")"}</option>`
+      `<option value="${esc(m.key)}" ${!m.cached ? "disabled" : ""}>${esc(m.label)}${m.cached ? "" : " (" + t(m.pending ? "img.pending" : "img.not_cached") + ")"}</option>`
     ).join("");
     if ([...sel.options].some(o => o.value === cur && !o.disabled)) sel.value = cur;
     else { const ok = [...sel.options].find(o => !o.disabled); if (ok) sel.value = ok.value; }
     updateModelHint();
+    renderComponents();
     renderLoras();
     renderFsStatus();
+  }
+
+  function renderComponents() {
+    const specs = [
+      ["img_dm_wrap", "img_dm", (opts && opts.diffusion_models) || []],
+      ["img_te_wrap", "img_te", (opts && opts.text_encoders) || []],
+      ["img_vae_wrap", "img_vae", (opts && opts.vaes) || []],
+    ];
+    for (const [wrapId, selId, items] of specs) {
+      const wrap = $(wrapId), el = $(selId);
+      if (!wrap || !el) continue;
+      const cur = el.value || "";
+      el.innerHTML = `<option value="">${t("img.comp_default")}</option>` +
+        items.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join("");
+      if (items.includes(cur)) el.value = cur;
+      wrap.hidden = items.length < 2;
+    }
   }
 
   function renderLoras() {
@@ -89,7 +108,7 @@ const Images = (() => {
     }
     const m = opts.models.find(x => x.key === $("img_model").value);
     if (!m || !m.cached) {
-      el.className = "hint err"; el.textContent = t("err.flux_model_missing", { model: m ? m.label : "Klein-4B" }); $("img_go").disabled = true; return;
+      el.className = "hint err"; el.textContent = t("err.flux_model_missing", { model: m ? m.label : "Klein 4B", files: m && m.missing ? m.missing.join(", ") : "" }); $("img_go").disabled = true; return;
     }
     $("img_go").disabled = false;
     if (m.low_ram) { el.className = "hint warn"; el.textContent = t("img.low_ram_warn", { req: m.min_ram_gb }); }
@@ -439,7 +458,7 @@ const Images = (() => {
     const catOpts = cats.map(c => `<option value="${esc(c.id)}" ${it.category === c.id ? "selected" : ""}>${esc(catName(c))}</option>`).join("");
     body.innerHTML = `<div class="imddetails">
       <div style="background:#000;border-radius:8px;overflow:hidden;display:flex;align-items:center;justify-content:center;max-height:66vh">
-        <img src="${libImgUrl(it)}" style="max-width:100%;max-height:66vh;object-fit:contain">
+        <img class="imd-main" src="${libImgUrl(it)}" style="max-width:100%;max-height:66vh;object-fit:contain;cursor:zoom-in" title="${esc(it.name || it.file)}">
       </div>
       <div style="display:flex;flex-direction:column;gap:8px">
         <label class="f">${t("img.name_lbl")}</label>
@@ -489,16 +508,19 @@ const Images = (() => {
       PoseModel.draw(g, p.people.map(PoseModel.normPerson), p.w, p.h, 0, 0, s, { hands: true, face: true });
     }
 
-    body.querySelectorAll(".imd-ref").forEach(btn => btn.onclick = () => {
+    const openZoom = (src, lbl) => {
       const ov = document.createElement("div");
       ov.className = "imd-zoom";
-      ov.innerHTML = `<img src="${btn.dataset.full}"><div class="kv">${esc(btn.dataset.lbl)}</div>`;
+      ov.innerHTML = `<img src="${src}"><div class="kv">${esc(lbl || "")}</div>`;
       const closeZoom = () => { ov.remove(); document.removeEventListener("keydown", onEsc, true); };
       const onEsc = e => { if (e.key === "Escape") { e.stopImmediatePropagation(); closeZoom(); } };
       ov.onclick = closeZoom;
       document.addEventListener("keydown", onEsc, true);
       document.body.appendChild(ov);
-    });
+    };
+    const mainImg = body.querySelector(".imd-main");
+    if (mainImg) mainImg.onclick = () => openZoom(libImgUrl(it), it.name || it.file);
+    body.querySelectorAll(".imd-ref").forEach(btn => btn.onclick = () => openZoom(btn.dataset.full, btn.dataset.lbl));
 
     $("imd_save").onclick = async () => {
       try {
@@ -532,6 +554,10 @@ const Images = (() => {
       $("img_width").value = it.w; $("img_height").value = it.h;
       if (meta.seed != null) { $("img_seed").value = meta.seed; $("img_seed_random").checked = false; }
       if (meta.model && [...$("img_model").options].some(o => o.value === meta.model && !o.disabled)) $("img_model").value = meta.model;
+      for (const [id, k] of [["img_dm", "diffusion_model"], ["img_te", "text_encoder"], ["img_vae", "vae"]]) {
+        const el = $(id);
+        if (el) el.value = (meta[k] && [...el.options].some(o => o.value === meta[k])) ? meta[k] : "";
+      }
       const mp = meta.pose;
       posePanel.set(!mp ? { ...posePanel.get(), on: false } : mp.image ? { on: true, source: "image", image: mp.image }
         : { on: true, source: "editor", doc: { w: mp.w, h: mp.h, keys: [{ sec: 0, people: mp.people }] } });
@@ -842,12 +868,20 @@ const Images = (() => {
 
   async function go() {
     const prompt = $("img_prompt").value.trim();
-    if (!prompt) { toast(t("c.need_prompt"), true); return; }
+    if (!prompt) {
+      toast(t("c.need_prompt"), true);
+      const p = $("img_prompt");
+      if (p) { p.focus(); p.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+      return;
+    }
     const fsOn = $("img_fs_on").checked;
     if (fsOn && !fsSourceIds.length) { toast(t("err.faceswap_no_source"), true); return; }
     const payload = {
       prompt,
       model: $("img_model").value || "klein-4b",
+      diffusion_model: ($("img_dm") ? $("img_dm").value : ""),
+      text_encoder: ($("img_te") ? $("img_te").value : ""),
+      vae: ($("img_vae") ? $("img_vae").value : ""),
       width: +$("img_width").value || 960,
       height: +$("img_height").value || 544,
       count: +$("img_count").value || 2,
@@ -856,8 +890,6 @@ const Images = (() => {
       seed: +$("img_seed").value || 42,
       seed_random: $("img_seed_random").checked,
       sigmas: ($("img_sigmas") ? $("img_sigmas").value.trim() : ""),
-      max_sequence_length: +($("img_max_seq") ? $("img_max_seq").value : 512) || 512,
-      text_encoder_out_layers: ($("img_te_layers") ? $("img_te_layers").value.trim() : "9, 18, 27"),
       lora1: ($("img_lora1") ? $("img_lora1").value : ""),
       lora1_strength: parseFloat($("img_lora1_str") ? $("img_lora1_str").value : 1.0) || 1.0,
       lora2: ($("img_lora2") ? $("img_lora2").value : ""),
@@ -885,6 +917,7 @@ const Images = (() => {
     try {
       const wasBusy = !!(st && (st.running || st.queued));
       await post("/api/images/submit", payload);
+      Layout.wide(false);                 // the job box and the gallery live in the center
       clearTimeout(timer);
       await poll();
       if (wasBusy || (st && st.queued > 0)) toast(t("img.queued_toast", { n: (st && st.queued) || 1 }));
@@ -904,8 +937,6 @@ const Images = (() => {
     $("img_guidance").value = d.guidance ?? 3.5; $("img_seed").value = d.seed || 42;
     $("img_seed_random").checked = d.seed_random !== false;
     if ($("img_sigmas") && d.sigmas) $("img_sigmas").value = d.sigmas;
-    if ($("img_max_seq")) $("img_max_seq").value = d.max_sequence_length || 512;
-    if ($("img_te_layers")) $("img_te_layers").value = d.text_encoder_out_layers || "9, 18, 27";
     if (Array.isArray(d.refIds)) refIds = d.refIds;
     if (Array.isArray(d.fsSourceIds)) fsSourceIds = d.fsSourceIds;
     posePanel = PosePanel.create({ mount: $("img_pose"), video: false, setSize: (w, h) => { $("img_width").value = w; $("img_height").value = h; syncInfo(); renderAdvChips(); saveDraft(); }, available: () => opts && opts.pose, onChange: saveDraft,
@@ -914,6 +945,9 @@ const Images = (() => {
     window.addEventListener("vs:lang", () => { renderCategories(); renderRefs(); renderGallery(); renderModels(); renderFsSources(); renderBulkBar(); renderAdvChips(); syncInfo(); });
     renderModels();
     if (d.model && [...$("img_model").options].some(o => o.value === d.model && !o.disabled)) { $("img_model").value = d.model; updateModelHint(); }
+    if (d.diffusion_model && $("img_dm") && [...$("img_dm").options].some(o => o.value === d.diffusion_model)) $("img_dm").value = d.diffusion_model;
+    if (d.text_encoder && $("img_te") && [...$("img_te").options].some(o => o.value === d.text_encoder)) $("img_te").value = d.text_encoder;
+    if (d.vae && $("img_vae") && [...$("img_vae").options].some(o => o.value === d.vae)) $("img_vae").value = d.vae;
     if (d.lora1 && $("img_lora1") && [...$("img_lora1").options].some(o => o.value === d.lora1)) $("img_lora1").value = d.lora1;
     if (d.lora2 && $("img_lora2") && [...$("img_lora2").options].some(o => o.value === d.lora2)) $("img_lora2").value = d.lora2;
     if (d.lora1_strength != null && $("img_lora1_str")) $("img_lora1_str").value = d.lora1_strength;
@@ -967,7 +1001,26 @@ const Images = (() => {
     center.ondragleave = e => { if (!center.contains(e.relatedTarget)) center.classList.remove("dragover"); };
     center.ondrop = e => { e.preventDefault(); center.classList.remove("dragover"); uploadFiles(e.dataTransfer.files); };
     document.addEventListener("keydown", e => {
-      if ($("tab-images").hidden || [...document.querySelectorAll(".modal")].some(m => !m.hidden)) return;
+      const open = [...document.querySelectorAll(".modal:not([hidden])")];
+      const top = open[open.length - 1];
+      if (top && top.id === "m_img_detail") {
+        if (document.querySelector(".imd-zoom") || e.ctrlKey || e.metaKey || e.altKey) return;
+        const tg = e.target;
+        if (tg && (tg.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName))) return;
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          const list = filteredItems();
+          const cur = (top.dataset.item || "").replace(/^image:/, "");
+          const idx = list.findIndex(x => x.id === cur);
+          if (idx >= 0 && list.length > 1) {
+            e.preventDefault();
+            const next = list[(idx + (e.key === "ArrowRight" ? 1 : -1) + list.length) % list.length];
+            if (next) openDetail(next.id);
+          }
+        }
+        return;
+      }
+      if ($("tab-images").hidden || open.length) return;
+      if (e.key === "Escape" && bulkMode) { e.preventDefault(); bulkMode = false; bulkIds.clear(); renderBulkBar(); renderGallery(); return; }
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); }
     });
     document.addEventListener("paste", e => {

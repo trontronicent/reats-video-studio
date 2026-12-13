@@ -14,7 +14,7 @@ from common import LK, Msg, log
 CACHE = os.path.join(C.HERE, "editor_cache")
 SR = 48000
 JOBS = []
-COND = threading.Condition()
+COND = threading.Condition(LK)
 FPS_EXPR = {23.976: "24000/1001", 29.97: "30000/1001"}
 
 
@@ -782,29 +782,17 @@ def _used_assets(p):
     return [list(x) for x in sorted(found)]
 
 
-def a2v_source(project, rng, fps, frames):
-    """Input files for generating a video to a stretch of the timeline: the mix of range `rng` (project frames) as a WAV
-    that lasts exactly `frames` / `fps` seconds (the LTX length, usually a little past the Out point) and, when a clip
-    is visible at the In point, that picture - rendered like the export, from the originals.
-    Returns {"audio": drafts audio info, "image": drafts image info or None}."""
+def _render_a2v_audio(p, assets, a, check_end, fps, frames):
+    """Mix audio starting at project frame `a` for `frames / fps` seconds and save it as a WAV draft.
+    Raises err.ed_a2v_silent when the check window up to `check_end` contains only silence."""
     import base64, io, wave
     import numpy as np
     import drafts
-    p = editor.normalize(project)
-    s = p["settings"]
-    F = s["fps"]
-    rng = _range(rng)
-    fps, frames = int(editor._num(fps, 1, 120, 0)), int(editor._num(frames, 0, 100000, 0))
-    if not rng or fps not in A2V_FPS or not 9 <= frames <= 481 or frames % 8 != 1:
-        raise Msg("err.ed_a2v_range", "This range cannot be used for video generation")
-    if editor.overlaps(p):
-        raise Msg("err.ed_overlap", "Clips overlap on a track")
-    a, b = rng
-    assets = _assets(p)
+    F = p["settings"]["fps"]
     s0, n = int(round(a / F * SR)), int(round(frames / fps * SR))
     part = mix(p, assets, _decode, a + frames / fps * F)[:, s0:s0 + n]
     part = np.pad(part, ((0, 0), (0, n - part.shape[1])))
-    heard = part[:, :int(round((b - a) / F * SR))]
+    heard = part[:, :max(0, int(round((check_end - a) / F * SR)))]
     if not heard.size or float(np.abs(heard).max()) < 1e-4:
         raise Msg("err.ed_a2v_silent", "There is nothing to hear in this range")
     buf = io.BytesIO()
@@ -813,18 +801,59 @@ def a2v_source(project, rng, fps, frames):
         w.setsampwidth(2)
         w.setframerate(SR)
         w.writeframes((np.clip(part, -1.0, 1.0).T * 32767).astype("<i2").tobytes())
-    audio = drafts.save_audio_upload("timeline.wav", "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode())
-    still = _still(p, assets, a)
+    return drafts.save_audio_upload("timeline.wav", "data:audio/wav;base64," + base64.b64encode(buf.getvalue()).decode())
+
+
+def _record_a2v_origin(p, a, *made):
     import lineage
-    for made in (audio, still):
-        if made and p.get("id"):
-            lineage.record_origin(made["file"], {"project": p["id"], "sec": round(a / F, 3)})
+    F = p["settings"]["fps"]
+    for item in made:
+        if item and p.get("id"):
+            lineage.record_origin(item["file"], {"project": p["id"], "sec": round(a / F, 3)})
+
+
+def a2v_source(project, rng, fps, frames):
+    """Input files for generating a video to a stretch of the timeline: the mix of range `rng` (project frames) as a WAV
+    that lasts exactly `frames` / `fps` seconds (the LTX length, usually a little past the Out point) and, when a clip
+    is visible at the In point, that picture - rendered like the export, from the originals.
+    Returns {"audio": drafts audio info, "image": drafts image info or None}."""
+    p = editor.normalize(project)
+    rng = _range(rng)
+    fps, frames = int(editor._num(fps, 1, 120, 0)), int(editor._num(frames, 0, 100000, 0))
+    if not rng or fps not in A2V_FPS or not 9 <= frames <= 481 or frames % 8 != 1:
+        raise Msg("err.ed_a2v_range", "This range cannot be used for video generation")
+    if editor.overlaps(p):
+        raise Msg("err.ed_overlap", "Clips overlap on a track")
+    a, b = rng
+    assets = _assets(p)
+    audio = _render_a2v_audio(p, assets, a, b, fps, frames)
+    still = _still(p, assets, a)
+    _record_a2v_origin(p, a, audio, still)
+    return {"audio": audio, "image": still}
+
+
+def playhead_source(project, frame, fps=24, frames=481, with_audio=True):
+    """Input files for generating a video starting at timeline `frame`: optional audio mix (including leading silence
+    up to `frames / fps` seconds) and the visible frame at `frame` as a start image if any."""
+    p = editor.normalize(project)
+    F = p["settings"]["fps"]
+    a = max(0, int(editor._num(frame, 0, 10**9, 0)))
+    if editor.overlaps(p):
+        raise Msg("err.ed_overlap", "Clips overlap on a track")
+    assets = _assets(p)
+    audio = None
+    if with_audio:
+        fps, frames = int(editor._num(fps, 1, 120, 0)), int(editor._num(frames, 0, 100000, 0))
+        if fps not in A2V_FPS or not 9 <= frames <= 481 or frames % 8 != 1:
+            raise Msg("err.ed_a2v_range", "This range cannot be used for video generation")
+        audio = _render_a2v_audio(p, assets, a, a + frames / fps * F, fps, frames)
+    still = _still(p, assets, a)
+    _record_a2v_origin(p, a, audio, still)
     return {"audio": audio, "image": still}
 
 
 def _still(p, assets, f):
     """The picture at timeline frame f as a drafts image, or None when no clip is visible there."""
-    import base64
     import drafts
     shown = {t["id"] for t in p["tracks"] if t["kind"] == "video" and not t.get("mute")}
     if not any(c["track"] in shown and c["start"] <= f < c["start"] + _dur(c) for c in p["clips"]):
@@ -840,7 +869,7 @@ def _still(p, assets, f):
         if r.returncode != 0 or not os.path.isfile(out):
             raise Msg("err.ed_render", "Render failed: {m}", m=(r.stderr or "ffmpeg %d" % r.returncode)[-300:])
         with open(out, "rb") as fh:
-            return drafts.save_upload("timeline.png", "data:image/png;base64," + base64.b64encode(fh.read()).decode())
+            return drafts.save_image_bytes("timeline.png", fh.read(), ".png")
     finally:
         for x in (gfile, out):
             try:
@@ -964,22 +993,27 @@ def worker():
         if not C.acquire("editor"):            # LTX / image jobs own the machine (RAM) - wait for them
             time.sleep(2)
             continue
-        j.update(status="running", label="ed.ph_audio", t0=time.time())
-        try:
-            run(j)
-            j.update(status="ok", label="job.s_ok", pct=100)
-            log("editor export %s: %s (%.1f s)" % (j["id"], j["name"], time.time() - j["t0"]))
-        except Msg as e:
-            if j["cancel"]:
-                j.update(status="cancelled", label="job.s_cancelled")
-            else:
-                j.update(status="error", label="job.s_error", error={"key": e.key, "text": e.text, "params": e.params})
-            log("editor export %s: %s" % (j["id"], e.text))
-        except Exception as e:
-            j.update(status="error", label="job.s_error", error={"key": "err.generic", "text": "{m}", "params": {"m": str(e)[:300]}})
-            log("editor export %s error: %s" % (j["id"], e))
-        finally:
-            j["proc"] = None
-            j["t1"] = time.time()
-            j["wall_s"] = round(j["t1"] - j.get("t0", j["t1"]), 1)
-            C.release("editor")
+        process(j)
+
+
+def process(j):
+    """Run one export job and record how it ended; the caller holds the 'editor' slot, released here."""
+    j.update(status="running", label="ed.ph_audio", t0=time.time())
+    try:
+        run(j)
+        j.update(status="ok", label="job.s_ok", pct=100)
+        log("editor export %s: %s (%.1f s)" % (j["id"], j["name"], time.time() - j["t0"]))
+    except Msg as e:
+        if j["cancel"]:
+            j.update(status="cancelled", label="job.s_cancelled")
+        else:
+            j.update(status="error", label="job.s_error", error={"key": e.key, "text": e.text, "params": e.params})
+        log("editor export %s: %s" % (j["id"], e.text))
+    except Exception as e:
+        j.update(status="error", label="job.s_error", error={"key": "err.generic", "text": "{m}", "params": {"m": str(e)[:300]}})
+        log("editor export %s error: %s" % (j["id"], e))
+    finally:
+        j["proc"] = None
+        j["t1"] = time.time()
+        j["wall_s"] = round(j["t1"] - j.get("t0", j["t1"]), 1)
+        C.release("editor")

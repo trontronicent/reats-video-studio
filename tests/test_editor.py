@@ -278,6 +278,124 @@ class Render(unittest.TestCase):
         self.assertEqual(vs["nb_read_frames"], "54")
 
 
+    def test_preview_stays_in_the_cache_and_keeps_the_newest_four(self):
+        cache, EX.CACHE = EX.CACHE, os.path.join(self.tmp, "cache")
+        os.makedirs(EX.CACHE)
+        try:
+            for k in range(5):                                           # older previews, oldest first
+                f = os.path.join(EX.CACHE, "preview_old%07d.mp4" % k)
+                open(f, "wb").close()
+                os.utime(f, (1000 + k, 1000 + k))
+            n = len(self.create.LIB["items"])
+            j = {"id": "a1b2c3d4e5", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
+                 "range": [0, 24], "preview": True}
+            EX.run(j)
+            self.assertEqual(len(self.create.LIB["items"]), n)           # a preview is no library item
+            f = EX.preview_file("a1b2c3d4e5")
+            self.assertTrue(f and os.path.getsize(f) > 0)
+            left = sorted(x for x in os.listdir(EX.CACHE) if x.startswith("preview_"))
+            self.assertEqual(left, ["preview_a1b2c3d4e5.mp4"] + ["preview_old%07d.mp4" % k for k in (2, 3, 4)])
+            for bad in ("", None, "../x", "A1B2C3D4E5", "a1b2c3d4e"):
+                self.assertIsNone(EX.preview_file(bad))
+            self.assertIsNone(EX.preview_file("ffffffffff"))              # well formed, but never rendered
+        finally:
+            EX.CACHE = cache
+
+    def test_cancel_before_rendering_leaves_nothing(self):
+        cache, EX.CACHE = EX.CACHE, os.path.join(self.tmp, "cache")
+        os.makedirs(EX.CACHE)
+        try:
+            j = {"id": "c0c0c0c0c0", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": True, "pct": 0, "t0": 0}
+            with self.assertRaises(C.Msg) as e:
+                EX.run(j)
+            self.assertEqual(e.exception.key, "ed.cancelled")
+            self.assertEqual(os.listdir(EX.CACHE), [])
+            self.assertFalse(os.path.isdir(os.path.join(self.tmp, "studio")) and os.listdir(os.path.join(self.tmp, "studio")))
+        finally:
+            EX.CACHE = cache
+
+    def test_range_behind_the_end_and_empty_timeline(self):
+        j = {"id": "d0d0d0d0d0", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
+             "range": [500, 600]}
+        with self.assertRaises(C.Msg) as e:
+            EX.run(j)
+        self.assertEqual(e.exception.key, "err.ed_range")
+        self.p["clips"] = []
+        with self.assertRaises(C.Msg) as e:
+            EX.run(dict(j, range=None))
+        self.assertEqual(e.exception.key, "err.ed_empty")
+
+
+class Jobs(unittest.TestCase):
+    """The export queue without ffmpeg: submit, state, cancel, and how process() records each outcome."""
+    def setUp(self):
+        self.keep = (EX.JOBS, editor.get, EX.run, dict(C.BUSY))
+        EX.JOBS = []
+        editor.get = lambda pid: {"name": "Song " + pid}
+
+    def tearDown(self):
+        EX.JOBS, editor.get, EX.run, busy = self.keep
+        C.BUSY.clear()
+        C.BUSY.update(busy)
+
+    def test_submit_cleans_its_options(self):
+        jid = EX.submit("p1", {"crf": 99, "preset": "ultrafast", "range": [40, 10], "preview": 1})["id"]
+        j = EX.JOBS[-1]
+        self.assertEqual((j["id"], j["name"], j["status"], j["crf"], j["preset"], j["range"], j["preview"]),
+                         (jid, "Song p1", "queued", 35, "medium", None, True))
+        EX.submit("p2", {"crf": "x", "preset": "slow", "range": [10, 40]})
+        j2 = EX.JOBS[-1]
+        self.assertEqual((j2["crf"], j2["preset"], j2["range"], j2["preview"]), (18, "slow", [10, 40], False))
+
+    def test_queue_keeps_thirty_and_state_shows_ten_newest_first(self):
+        ids = [EX.submit("p", None)["id"] for _ in range(33)]
+        self.assertEqual([j["id"] for j in EX.JOBS], ids[3:])
+        self.assertEqual([j["id"] for j in EX.state()["jobs"]], ids[-1:-11:-1])
+
+    def test_cancel_queued_and_running(self):
+        q = EX.submit("p", None)["id"]
+        r = EX.submit("p", None)["id"]
+        done = EX.submit("p", None)["id"]
+
+        class Proc:
+            stopped = False
+            def terminate(self):
+                Proc.stopped = True
+        EX.JOBS[1].update(status="running", proc=Proc())
+        EX.JOBS[2].update(status="ok")
+        for jid in (q, r, done, "nothere"):
+            EX.cancel(jid)
+        a, b, c = EX.JOBS
+        self.assertEqual((a["status"], a["cancel"]), ("cancelled", True))
+        self.assertEqual((b["status"], b["cancel"], Proc.stopped), ("running", True, True))
+        self.assertEqual((c["status"], c["cancel"]), ("ok", False))
+        EX.JOBS[1]["proc"] = type("Broken", (), {"terminate": lambda self: 1 / 0})()
+        EX.cancel(r)                                                    # a process that fails to stop is not an error
+
+    def run_job(self, effect, cancel=False):
+        def fake(j):
+            if effect:
+                raise effect
+        EX.run = fake
+        j = {"id": "j", "name": "n", "cancel": cancel, "proc": object()}
+        self.assertTrue(C.acquire("editor"))
+        EX.process(j)
+        self.assertIsNone(C.BUSY["owner"])                              # the slot is always given back
+        self.assertIsNone(j["proc"])
+        self.assertIn("wall_s", j)
+        return j
+
+    def test_process_records_every_outcome(self):
+        j = self.run_job(None)
+        self.assertEqual((j["status"], j["pct"]), ("ok", 100))
+        j = self.run_job(C.Msg("err.ed_render", "Render failed: {m}", m="x"))
+        self.assertEqual((j["status"], j["error"]["key"], j["error"]["params"]), ("error", "err.ed_render", {"m": "x"}))
+        j = self.run_job(C.Msg("ed.cancelled", "Cancelled"), cancel=True)
+        self.assertEqual(j["status"], "cancelled")
+        j = self.run_job(RuntimeError("disk full"))
+        self.assertEqual((j["status"], j["error"]["key"], j["error"]["params"]["m"]), ("error", "err.generic", "disk full"))
+
+
 KEYS = [{"t": 0, "v": 0.0, "ease": "linear"}, {"t": 10, "v": 1.0, "ease": "in"}, {"t": 20, "v": 0.0, "ease": "inout"},
         {"t": 30, "v": 1.0, "ease": "hold"}, {"t": 40, "v": 0.5, "ease": "out"}, {"t": 50, "v": 0.0}]
 # the same table is checked in editor_model.test.cjs (EdModel.curveAt)
@@ -654,8 +772,10 @@ class A2vSource(unittest.TestCase):
         import drafts, wave
         self.drafts = drafts
         self.tmp = tempfile.mkdtemp()
-        self.keep = (drafts.AUD, drafts.IMG, EX.CACHE, editor.resolve)
+        import lineage
+        self.keep = (drafts.AUD, drafts.IMG, EX.CACHE, editor.resolve, lineage.ORIGINS)
         drafts.AUD, drafts.IMG, EX.CACHE = os.path.join(self.tmp, "a"), os.path.join(self.tmp, "i"), os.path.join(self.tmp, "c")
+        lineage.ORIGINS = os.path.join(self.tmp, "origins.json")         # a2v_source records where its files came from
         self.tone = os.path.join(self.tmp, "t.wav")
         x = np.full((48000 * 4, 2), int(0.25 * 32767), dtype="<i2")
         x[:48000] = 0                                                    # first second silent
@@ -668,7 +788,8 @@ class A2vSource(unittest.TestCase):
             else {"path": self.tone, "kind": "audio", "dur": 4.0, "audio": True}
 
     def tearDown(self):
-        self.drafts.AUD, self.drafts.IMG, EX.CACHE, editor.resolve = self.keep
+        import lineage
+        self.drafts.AUD, self.drafts.IMG, EX.CACHE, editor.resolve, lineage.ORIGINS = self.keep
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def project(self):
@@ -703,6 +824,19 @@ class A2vSource(unittest.TestCase):
             with self.assertRaises(C.Msg) as e:
                 EX.a2v_source(self.project(), rng, fps, n)
             self.assertEqual(e.exception.key, key)
+
+    def test_playhead_keeps_leading_silence_before_audio(self):
+        r = EX.playhead_source(self.project(), 0, 24, 49, True)
+        x = self.samples(r["audio"]["file"])
+        self.assertEqual(len(x), round(49 / 24 * 48000))
+        self.assertEqual(int(np.abs(x[:47900]).max()), 0)
+        self.assertAlmostEqual(int(x[48010, 0]), int(0.25 * 32767), delta=40)
+        self.assertIsNone(r["image"])
+
+    def test_playhead_without_audio(self):
+        r = EX.playhead_source(self.project(), 24, 24, 49, False)
+        self.assertIsNone(r["audio"])
+        self.assertIsNotNone(r["image"])
 
 
 class Titles(unittest.TestCase):

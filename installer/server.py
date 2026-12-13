@@ -27,7 +27,7 @@ STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
-from installer import actions, envfile, launch, lifecycle, models as M, probes as P  # noqa: E402
+from installer import actions, cleanup_settings as CS, diagnostics as DG, envfile, launch, lifecycle, models as M, probes as P  # noqa: E402
 
 STATIC_DIR = os.path.join(INSTALLER_DIR, "static")
 SESSION_TOKEN = secrets.token_urlsafe(24)
@@ -130,6 +130,7 @@ def _bootstrap_payload() -> dict[str, Any]:
         comfys = f_comfys.result()
 
     requirements = P.evaluate_requirements(gpu, sys_info, cpu, tools)
+    cleanup_values, cleanup_exists = CS.read_file(STUDIO_DIR)
 
     return {
         "versions": VERSIONS,
@@ -139,6 +140,7 @@ def _bootstrap_payload() -> dict[str, Any]:
         "env_warnings": env_warnings,
         "existing_env": envfile.mask_secrets(existing_env),
         "has_hf_token": bool(_saved_token(existing_env)),
+        "cleanup": {"schema": CS.schema(), "values": cleanup_values, "exists": cleanup_exists},
         "system": sys_info,
         "cpu": cpu,
         "gpu": gpu,
@@ -149,6 +151,23 @@ def _bootstrap_payload() -> dict[str, Any]:
         "manifest": MANIFEST,
         "job": RUNNER.snapshot(),
     }
+
+
+def _diagnostics_zip(page_cfg: Any) -> tuple[bytes, str]:
+    """Bug report ZIP of the installer: probes, the wizard's choices, the job with its log, .env without secrets."""
+    boot = _bootstrap_payload()
+    boot.pop("existing_env", None)          # masked there only partly; env.txt below hides secrets completely
+    boot.pop("manifest", None)              # the same for everyone; its version is in versions
+    cfg = {k: v for k, v in (page_cfg if isinstance(page_cfg, dict) else {}).items()
+           if not envfile.SECRET_KEYS.intersection({k.upper()}) and "token" not in k.lower()}
+    parts = {
+        "installer.json": {"versions": VERSIONS, "studio_dir": STUDIO_DIR, "probes": boot},
+        "wizard_choices.json": cfg,
+        "job.json": RUNNER.snapshot(),
+        "installer_log.txt": DG.tail(os.path.join(INSTALLER_DIR, "installer.log")),
+        "env.txt": DG.masked_env(os.path.join(STUDIO_DIR, ".env")),
+    }
+    return DG.build(parts, "installer"), DG.filename("reats-video-studio-installer-diagnostics", VERSIONS.get("installer_version", ""))
 
 
 def _tail(path: str, lines: int = 12) -> str:
@@ -391,6 +410,19 @@ class InstallerHandler(BaseHTTPRequestHandler):
                 return
             if path == "/api/cuda/launch":
                 self._send_json(200, RUNNER.launch_cuda_installer())
+                return
+            if path == "/api/diagnostics":
+                data, name = _diagnostics_zip(body.get("cfg"))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(data)
+                except OSError:
+                    pass
                 return
             if path == "/api/install/validate":
                 existing, _, _ = envfile.read_env_file(os.path.join(STUDIO_DIR, ".env"))

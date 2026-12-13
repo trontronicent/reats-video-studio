@@ -21,11 +21,13 @@ def _entry(path, rule):
 
 
 def _older(e, days, now):
-    return e is not None and now - e["mtime"] > days * 86400
+    return e is not None and not settings.never(days) and now - e["mtime"] > days * 86400
 
 
 def _history(keep):
     files = sorted(glob.glob(os.path.join(drafts.HIST, "*.json")))
+    if settings.never(keep):                          # keep every entry
+        return files, []
     return files[-keep:], files[:-keep]
 
 
@@ -65,7 +67,7 @@ def plan(values=None, now=None, rules=RULES):
             e = _entry(os.path.join(editor_proxy.folder(), n), "proxy")
             if e and (n.endswith(".part") or _older(e, v["proxy_days"], now)):
                 out.append(e)
-    if "trash" in rules:
+    if "trash" in rules and not settings.never(v["trash_days"]):
         for t in trash.entries():
             if now - t["trashed"] > v["trash_days"] * 86400:
                 out.append({"path": trash.file_of(t), "rule": "trash", "size": t["size"], "mtime": t["trashed"],
@@ -127,7 +129,8 @@ def restore(ids):
     ids = [i for i in ids if isinstance(i, str)]
     hist = [e["id"] for e in trash.entries() if e["id"] in ids and e.get("rule") == "history"]
     blocked = []
-    if hist and len(glob.glob(os.path.join(drafts.HIST, "*.json"))) + len(hist) > settings.get("history_keep"):
+    keep = settings.get("history_keep")
+    if hist and not settings.never(keep) and len(glob.glob(os.path.join(drafts.HIST, "*.json"))) + len(hist) > keep:
         blocked = hist
     res = trash.restore([i for i in ids if i not in blocked])
     res["history_full"] = blocked

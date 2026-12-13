@@ -93,7 +93,7 @@ const Create = (() => {
   function dstat(kind) {
     dkind = kind;
     const el = $("c_dstat"); el.className = "dstat " + kind;
-    el.textContent = { pending: t("draft.pending"), saved: t("draft.saved"), error: t("draft.error"), stale: t("draft.stale_short") }[kind] || "-";
+    el.textContent = { pending: t("draft.pending"), saved: t("draft.saved"), error: t("draft.error"), stale: t("draft.stale_short"), none: "" }[kind] ?? "-";
   }
   function persist() {
     try { localStorage.setItem(LS, JSON.stringify(cfg())); } catch (e) { }
@@ -669,6 +669,7 @@ const Create = (() => {
     const s = parseFloat($("c_seconds").value) || 0; $("c_seconds_r").value = s; $("c_sec_v").textContent = s;
     $("c_strength_start_v").textContent = $("c_strength_start").value; $("c_strength_end_v").textContent = $("c_strength_end").value;
     $("c_pcount").textContent = t("c.chars", { n: $("c_prompt").value.length });
+    $("c_neg_cfg").hidden = !$("c_negative").value.trim() || (parseFloat($("c_cfg").value) || 0) > 1;   // ComfyUI skips the negative at CFG 1
     const w = +$("c_width").value, h = +$("c_height").value; $("c_mp").textContent = fmt(w * h / 1e6, 2) + " MP · " + t("orient." + App.orient(w, h));
     const n = Math.max(1, +$("c_count").value || 1); $("c_go").textContent = n > 1 ? t("c.generate_n", { n }) : t("c.generate");
     $("c_enh_tools").hidden = !$("c_enhance").checked; $("c_enh_seed").disabled = $("c_enh_seed").disabled || $("c_enh_seed_follow").checked;
@@ -761,6 +762,78 @@ const Create = (() => {
     await setCfg({ mode: "cont", source_video: it.id, width: it.w, height: it.h, fps: it.fps, seed_random: true });
     await refreshCont(false); persist(); scheduleCheck(); $("c_prompt").focus(); toast(t("detail.cont_ready"));
   }
+  async function continueWithAudio(id) {
+    const it = App.getLib().find(x => x.id === id);
+    const au = it && it.inputs && it.inputs.audio;
+    if (!it || !au || !au.file) return;
+    const fps = it.fps || 24;
+    const targetSec = Math.max(0.3, Math.min(20.0, +(Number(au.duration) || Number(it.sec) || (it.frames / Math.max(1, fps))).toFixed(3)));
+    let nextFile = au.file;
+    let nextStart = Math.round(((Number(au.start) || 0) + targetSec) * 1000) / 1000;
+    let nextSec = targetSec;
+    let nextSlot = null;
+    try {
+      const [fr, info] = await Promise.all([
+        post("/api/video/last_frame", { id: it.id }),
+        post("/api/audio/info", { file: au.file }).catch(() => null),
+      ]);
+      const rem = info && info.duration ? info.duration - nextStart : null;
+      if (rem !== null && rem < 0.3) {
+        const ori = au.origin;
+        if (ori && ori.project && ori.sec != null) {
+          const proj = await get("/api/editor/project?id=" + encodeURIComponent(ori.project)).catch(() => null);
+          if (proj) {
+            const pF = (proj.settings && proj.settings.fps) || fps;
+            const nextProjSec = Number(ori.sec) + nextStart;
+            const f0 = Math.round(nextProjSec * pF);
+            const needF = Math.max(9, Math.ceil(targetSec * fps - 1e-6));
+            const genF = Math.min(481, 8 * Math.max(1, Math.ceil((needF - 1) / 8)) + 1);
+            const r = await post("/api/editor/playhead_source", {
+              project: proj, frame: f0, fps, frames: genF, with_audio: true,
+            });
+            if (r && r.audio && r.audio.file) {
+              nextFile = r.audio.file;
+              nextStart = 0;
+              nextSec = targetSec;
+              nextSlot = { pid: proj.id, name: proj.name, from: f0, to: null, F: pF, mode: "a2v", file: nextFile, label: `${tc(nextProjSec)}+` };
+            }
+          }
+        }
+        if (nextFile === au.file) {
+          toast(t("detail.cont_audio_end"), true);
+          return;
+        }
+      } else if (rem !== null) {
+        nextSec = Math.min(targetSec, Math.round(rem * 1000) / 1000);
+      }
+      const nextEnd = Math.round((nextStart + nextSec) * 1000) / 1000;
+      const p0 = it.params || {};
+      await setCfg({
+        mode: "a2v",
+        image_start: fr.file,
+        image_end: "",
+        keyframes: [],
+        audio_file: nextFile,
+        audio_start: nextStart,
+        audio_end: nextEnd,
+        seconds: nextSec,
+        length_mode: "seconds",
+        width: it.w,
+        height: it.h,
+        fps,
+        audio_strength: au.strength != null ? au.strength : 1.0,
+        audio_bpm: au.bpm || it.bpm || 0,
+        prompt: p0.prompt || "",
+        negative: p0.negative != null ? p0.negative : $("c_negative").value,
+        seed_random: true,
+      });
+      if (nextSlot) setSlot(nextSlot);
+      persist(); scheduleCheck(); $("c_prompt").focus();
+      toast(t("detail.cont_audio_ready", { s: fmt(nextSec, 2), at: tc(nextStart) }));
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
   /** first + last frame mode for a gap on the editor timeline: `a` / `b` are image library items, length = the gap */
   async function fillGap(a, b, seconds, fps) {
     if (mode !== "flf") setMode("flf");
@@ -780,7 +853,14 @@ const Create = (() => {
   const readLs = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
   const writeLs = (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
   let slot = readLs(LS_SLOT, null), placing = false;
-  const slotActive = () => !!slot && mode === "a2v" && aud.file === slot.file;
+  const slotActive = () => {
+    if (!slot) return false;
+    const sm = slot.mode || "a2v";
+    if (mode !== sm) return false;
+    if (sm === "a2v") return aud.file === slot.file;
+    if (sm === "i2v") return imgs.start.file === (slot.image || "");
+    return sm === "t2v";
+  };
   function renderSlot() {
     const box = $("c_slot"); if (!box) return;
     box.hidden = !slotActive();
@@ -789,13 +869,24 @@ const Create = (() => {
   function setSlot(s) { slot = s; writeLs(LS_SLOT, s); renderSlot(); }
   async function fromTimeline(where, src) {
     await post("/api/draft/snapshot", { data: cfg(), label: "before_load" }).catch(() => { });   // the previous setup stays in the history
-    await setCfg({ mode: "a2v", audio_file: src.audio, audio_start: 0, audio_end: src.sec, audio_bpm: src.bpm, image_start: src.image, image_end: "",
-      keyframes: [], width: src.width, height: src.height, fps: src.fps, seconds: src.sec, length_mode: "seconds" });
-    setSlot({ ...where, file: src.audio });
-    persist(); scheduleCheck(); $("c_prompt").focus(); toast(t("a2v.slot_ready"));
+    const targetMode = src.mode || "a2v";
+    const next = {
+      mode: targetMode, image_start: src.image || "", image_end: "", keyframes: [],
+      width: src.width, height: src.height, fps: src.fps, seconds: src.sec, length_mode: "seconds",
+    };
+    if (targetMode === "a2v") {
+      Object.assign(next, { audio_file: src.audio, audio_start: 0, audio_end: src.sec, audio_bpm: src.bpm || 0 });
+    }
+    await setCfg(next);
+    setSlot(targetMode === "a2v" ? { ...where, mode: "a2v", file: src.audio } : { ...where, mode: targetMode, image: src.image || "" });
+    persist(); scheduleCheck(); $("c_prompt").focus();
+    toast(t(targetMode === "a2v" ? "a2v.slot_ready" : "ed.playhead_slot_ready"));
   }
   function remember(ids) {
-    if (slotActive() && ids && ids.length) writeLs(LS_PENDING, [...readLs(LS_PENDING, []), { ...slot, ids, t: Date.now() }]);
+    if (!slotActive() || !ids || !ids.length) return;
+    writeLs(LS_PENDING, [...readLs(LS_PENDING, []), { ...slot, ids, t: Date.now() }]);
+    // a T2V slot has no file that ties it to this setup: it serves one generation, else every later T2V would land there
+    if ((slot.mode || "a2v") === "t2v") setSlot(null);
   }
   /** the first finished take of every remembered generation goes onto the timeline */
   async function placePending() {
@@ -1121,13 +1212,20 @@ const Create = (() => {
     // The rating is left out: it is updated in place (renderRate), so rating a video does not restart it. So is ffprobe: it arrives
     // shortly after a video is opened for the first time (and bumps the library), which used to rebuild the player mid-load.
     const ch = it ? App.chain(it.id) : null;
-    const sig = it ? JSON.stringify({ ...it, rating: 0, ffprobe: undefined, chain: [ch.parts.map(p => p.id), ch.children.map(c => c.id)] }) : (lib.length ? "pick" : "empty");
+    const recent = it ? [] : lib.slice(0, 6);           // the library is newest first
+    const sig = it ? JSON.stringify({ ...it, rating: 0, ffprobe: undefined, chain: [ch.parts.map(p => p.id), ch.children.map(c => c.id)] })
+      : lib.length ? "pick:" + I18N.lang() + ":" + recent.map(i => i.id + (i.thumb ? "+" : "") + (i.title || "")).join("|") : "empty";
     if (sig === detailSig) { renderRate(); return; } detailSig = sig;
     stopVidPingPong();
     box.querySelectorAll("video").forEach(v => { v.pause(); v.removeAttribute("src"); v.load(); });
     if (!it) {
-      box.innerHTML = lib.length ? `<div class="empty">${t("detail.pick")}</div>`
+      // nothing selected: the latest videos, one click away, instead of an empty stage
+      box.innerHTML = lib.length ? `<div class="pick-empty"><div class="lbl">${t("detail.recent")}</div><div class="pick-grid">${recent.map(i => `<button type="button" class="pick-it" data-id="${esc(i.id)}">
+          <span class="th"${i.thumb ? ` style="background-image:url(/thumb/${encodeURIComponent(i.id)}.jpg)"` : ""}></span>
+          <b title="${esc(i.title || "")}">${esc(i.title) || t("lib.untitled")}</b><small>${fmt(i.sec, 1)} s · ${MODE[i.mode] || ""} · ${ago(i.created)}</small></button>`).join("")}</div>
+          <p class="hint">${t("detail.pick")}</p></div>`
         : `<div class="card"><div class="lbl">${t("detail.welcome")}</div><p style="margin:0 0 8px">${t("detail.welcome_1")}</p><p class="hint" style="margin:0">${t("detail.welcome_2")}</p></div>`;
+      box.querySelectorAll(".pick-it").forEach(b => b.onclick = () => App.select(b.dataset.id, true));
       return;
     }
     const p = it.params, url = "/out/" + it.file.split("/").map(encodeURIComponent).join("/"), inp = it.inputs || {};
@@ -1146,7 +1244,7 @@ const Create = (() => {
           <button class="btn sm" id="d_useopt" title="${esc(t("tip.detail.use_opt"))}">${t("detail.use_opt")}</button><button class="btn sm" id="d_reroll" title="${esc(t("tip.detail.reroll"))}">${t("detail.reroll")}</button></div>
         ${isRefusal(opt) ? `<div class="hint warn">${t("enh.refusal")}</div>` : ""}
         <div class="hint">${t("detail.cmp_hint", { s: it.enh_seed ?? it.seed })}</div></details>`
-      : `<details class="card acc" data-card="prompt"${cardOpen("prompt", true)}><summary class="lbl">${t("detail.prompt")}</summary><div class="ptext">${esc(user)}</div></details>`;
+      : `<details class="card acc" data-card="prompt"${cardOpen("prompt", true)}><summary class="lbl">${t("detail.prompt")}</summary><div class="cmph"><small>${t("enh.words", { n: words(user) })}</small><button class="btn sm ghost" id="d_cp_user">${t("common.copy")}</button></div><div class="ptext">${esc(user)}</div></details>`;
     const even = n => Math.round(n / 2) * 2, shortEdge = Math.min(it.w, it.h);
     const multPresets = [1.5, 2, 3, 4].map(m => {
       const tw = even(it.w * m), th = even(it.h * m), res = Math.min(tw, th), mp = fmt((tw * th) / 1e6, 1);
@@ -1199,10 +1297,10 @@ const Create = (() => {
           <span class="grow"></span><button class="btn sm" id="d_fr_start" title="${esc(t("tip.frame.to_start"))}">${t("frame.to_start")}</button><button class="btn sm ghost" id="d_fr_end" title="${esc(t("tip.frame.to_end"))}">${t("frame.to_end")}</button><button class="btn sm ghost" id="d_fr_lib" title="${esc(t("frame.to_lib_tip"))}">${t("frame.to_lib")}</button></div></div>
       <div style="min-width:0">
         <div class="crumb">${t("detail.crumb")} / ${esc(it.id)}</div><div class="title-row"><h2 class="title" id="d_title" title="${esc(it.title || "")}">${esc(it.title) || t("lib.untitled")}</h2><button type="button" class="btn sm ghost" id="d_rename" title="${esc(t("detail.rename"))}">✎</button></div>
-        <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span>${inp.pose ? `<span class="pill">${t("pose.pill_" + inp.pose.source)}</span>` : ""}<span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span>${bpmTxt ? `<span class="pill">${bpmTxt} BPM</span>` : ""}</div>
+        <div class="pills"><span class="pill acc">${MODE[it.mode]}${it.upscale ? " · " + t("job.two_stage") : ""}</span>${inp.pose ? `<span class="pill">${t("pose.pill_" + inp.pose.source)}</span>` : ""}<span class="pill">${it.w}×${it.h}</span><span class="pill">${t("orient." + App.orient(it.w, it.h))}</span><span class="pill">${fmt(it.sec, 2)} s</span><span class="pill">${it.fps} fps</span><span class="pill">${it.frames} ${t("c.frames_word")}</span><span class="pill">${it.audio ? t("detail.with_sound") : t("detail.silent")}</span>${it.trim_failed ? `<span class="pill warn" title="${esc(t("detail.trim_failed_tip"))}">⚠ ${esc(t("detail.trim_failed"))}</span>` : ""}${bpmTxt ? `<span class="pill">${bpmTxt} BPM</span>` : ""}</div>
         <div class="rate" id="d_rate"></div>${chainHtml(it, ch)}${upChain}
         <div class="acts">${ext ? "" : `<button class="btn pri" id="d_load" title="${esc(t("tip.detail.load_all"))}">${t("detail.load_all")}</button><button class="btn" id="d_prompt" title="${esc(t("tip.detail.only_prompt"))}">${t("detail.only_prompt")}</button><button class="btn" id="d_seed" title="${esc(t("tip.detail.take_seed"))}">${t("detail.take_seed")}</button>`}
-          <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button><button class="btn" id="d_editor" title="${esc(t("send.editor_tip"))}">✂ ${esc(t("send.editor"))} ▾</button>
+          <button class="btn" id="d_cont" title="${esc(t("tip.detail.continue"))}">${t("detail.continue")}</button>${inp.audio && inp.audio.file ? `<button class="btn" id="d_cont_aud" title="${esc(t("tip.detail.continue_audio"))}">${t("detail.continue_audio")}</button>` : ""}<button class="btn" id="d_editor" title="${esc(t("send.editor_tip"))}">✂ ${esc(t("send.editor"))} ▾</button>
           <a class="btn" href="${url}" download title="${esc(t("tip.detail.download"))}">${t("detail.download")}</a><button class="btn ghost danger" id="d_del" style="background:transparent;color:var(--err)" title="${esc(t("tip.detail.remove"))}">${t("detail.remove")}</button></div>
         <div class="d_meta_row">
           <select id="d_cat" title="${esc(t("img.category_lbl"))}">
@@ -1318,6 +1416,7 @@ const Create = (() => {
     $("d_fr_lib").onclick = () => frameToLib();
     if ($("d_load")) $("d_load").onclick = async () => { await setCfg({ ...p, seed_random: false }); persist(); scheduleCheck(); toast(t("detail.loaded")); };
     $("d_cont").onclick = () => continueFrom(it.id);
+    if ($("d_cont_aud")) $("d_cont_aud").onclick = () => continueWithAudio(it.id);
     $("d_editor").onclick = () => Actions.sendAt($("d_editor"), { type: "video", id: it.id });
     Menu.bind(box.querySelector(".vstage"), () => Actions.video(it.id));
     let upRes = even(shortEdge * 2);
@@ -1373,8 +1472,9 @@ const Create = (() => {
     if ($("d_prompt")) $("d_prompt").onclick = () => { $("c_prompt").value = p.prompt; onInput(); toast(t("detail.prompt_taken")); };
     if ($("d_seed")) $("d_seed").onclick = () => { $("c_seed").value = it.seed; $("c_seed_random").checked = false; onInput(); toast(t("detail.seed_taken", { s: it.seed })); };
     $("d_del").onclick = async () => { if ((await App.confirm(t("detail.confirm_remove"), t("detail.remove"), t("detail.remove")))) { await post("/api/library/delete", { id: it.id }); selId = null; App.reloadLib(); } };
+    if ($("d_cp_user")) $("d_cp_user").onclick = () => copy(user);
     if (opt) {
-      $("d_cp_user").onclick = () => copy(user); $("d_cp_opt").onclick = () => copy(opt);
+      $("d_cp_opt").onclick = () => copy(opt);
       $("d_hl").onchange = e => $("d_opt").classList.toggle("hl", e.target.checked);
       $("d_useopt").onclick = async () => { await setCfg({ ...p, prompt: opt, enhance: false, seed_random: false }); persist(); scheduleCheck(); toast(t("detail.use_opt_done")); };
       $("d_reroll").onclick = async () => { await setCfg({ ...p, enhance: true, seed_random: false, enh_seed_follow: false, enh_seed: Math.floor(Math.random() * 4294967296) }); persist(); scheduleCheck(); toast(t("detail.reroll_done")); };
@@ -1434,7 +1534,11 @@ const Create = (() => {
   }
   function rateToggle(r) { const it = App.getLib().find(i => i.id === selId); if (it) App.rate(it.id, it.rating === r ? 0 : r); }
   function step(scope, d) {
-    if (!selId) return;
+    if (!selId) {
+      const n = App.nav(null), nx = d > 0 ? n.flat[0] : n.flat[n.flat.length - 1];
+      if (nx) { autoplay = true; App.select(nx.id, true); }
+      return;
+    }
     const n = App.nav(selId), list = scope === "stack" ? n.stack : n.flat, i = scope === "stack" ? n.si : n.fi, nx = list[i + d];
     if (nx) { autoplay = true; App.select(nx.id, true); }
   }
@@ -1445,14 +1549,17 @@ const Create = (() => {
     if (cur && cur.rating === -1 && keep) App.select(keep.id);
     await App.removeMany(rej.map(i => i.id));
   }
-  // Shortcuts. Ctrl+Enter and Esc work everywhere; the others only when no text field has the focus.
+  // Shortcuts. Ctrl+Enter works everywhere; the others only when no text field has the focus.
   function onKey(e) {
-    const modal = [...document.querySelectorAll(".modal")].filter(m => !m.hidden).pop();
-    if (e.key === "Escape" && modal) { modal.hidden = true; return; }
-    if (modal || $("tab-create").hidden) return;
+    if ($("tab-create").hidden || document.querySelector(".modal:not([hidden])")) return;
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); go(); return; }
     const tg = e.target, typing = tg.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(tg.tagName);
-    if (typing || e.ctrlKey || e.metaKey || e.altKey || !selId) return;
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!selId) {
+      if (e.key === "ArrowDown") { e.preventDefault(); step("all", 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); step("all", -1); }
+      return;
+    }
     const v = $("detail").querySelector("video.active") || $("detail").querySelector("video");
     const act = {
       ArrowLeft: () => step("stack", -1), ArrowRight: () => step("stack", 1), ArrowUp: () => step("all", -1), ArrowDown: () => step("all", 1),
@@ -1544,16 +1651,22 @@ const Create = (() => {
         if (j.kind === "video" && was && was !== "ok" && j.status === "ok") { pendingSel = j.id; notify(true, j); }
         prevStatus[j.id] = j.status;
       }
-      if (pendingSel && App.getLib().some(i => i.id === pendingSel)) { const id = pendingSel; pendingSel = null; App.select(id, true); }
+      if (pendingSel && App.getLib().some(i => i.id === pendingSel)) { const id = pendingSel; pendingSel = null; App.select(id, true, true); }   // a finished job must not end wide mode
       renderJobs(); checkPreview(); titleProgress(); goInfo();
       placePending();
     } catch (e) { }
     clearTimeout(timer); timer = setTimeout(poll, st && (st.running || st.queued) ? 700 : 2500);
   }
   async function go() {
-    const c = cfg(); if (!c.prompt.trim()) { toast(t("c.need_prompt"), true); return; }
+    const c = cfg();
+    if (!c.prompt.trim()) {
+      toast(t("c.need_prompt"), true);
+      const p = $("c_prompt");
+      if (p) { p.focus(); p.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+      return;
+    }
     if ("Notification" in window && Notification.permission === "default") Notification.requestPermission().catch(() => { });   // for "job done" in a background tab
-    try { await flush(true); const r = await post("/api/create/submit", c); remember(r.ids); if (r.notes && r.notes.length) toast(r.notes.map(I18N.msg).join(" ")); clearTimeout(timer); poll(); }
+    try { await flush(true); const r = await post("/api/create/submit", c); Layout.wide(false); remember(r.ids); if (r.notes && r.notes.length) toast(r.notes.map(I18N.msg).join(" ")); clearTimeout(timer); poll(); }
     catch (e) { toast(e.message, true); }
   }
 
@@ -1584,7 +1697,12 @@ const Create = (() => {
       target: () => ({ ...target(), fps: +$("c_fps").value || 24, seconds: lenMode === "frames" ? (+$("c_frames_in").value || 121) / (+$("c_fps").value || 24) : parseFloat($("c_seconds").value) || 5 }) });
     await setCfg(c);
     await refreshCont(false);
-    dstat(dr && dr.rev ? "saved" : "pending");
+    // no draft on the studio yet: a form restored from this browser's mirror is saved now; an untouched form has nothing
+    // to save, so it shows no status instead of a "saving" that never ends
+    if (!dr) dstat("error");                                // studio draft unreadable: never overwrite it from here
+    else if (dr.rev) dstat("saved");
+    else if (Object.keys(saved).length) persist();
+    else dstat("none");
     document.querySelectorAll("#cpb input, #cpb select, #cpb textarea").forEach(el => { if (!el.classList.contains("kf_sec") && !el.classList.contains("kf_str") && el.id !== "c_seconds_r" && !el.closest(".pp")) el.addEventListener("input", onInput); });
     $("c_mode").querySelectorAll("button").forEach(b => b.onclick = () => setMode(b.dataset.mode));
     $("c_lenmode").querySelectorAll("button").forEach(b => b.onclick = () => setLenMode(b.dataset.lm));
@@ -1827,7 +1945,7 @@ const Create = (() => {
   }
 
   return {
-    init, cfg, redraw, activate: () => { redraw(); }, useGeneratedImage, continueFrom, fillGap, fromTimeline,
+    init, cfg, redraw, activate: () => { redraw(); }, useGeneratedImage, continueFrom, continueWithAudio, fillGap, fromTimeline,
     /** gapless looping player for two stacked videos of the same file inside box .vstage (also used by the editor preview) */
     seamless: (box, url, it) => { stopVidPingPong(); return setupPingPongPlayer(box, true, url, it); }, stopSeamless: stopVidPingPong,
     select: id => { selId = id; renderDetail(); }, rated: id => { if (id === selId) renderRate(); }, libChanged: () => { fillSource(); if (selId && !App.getLib().some(i => i.id === selId)) selId = null; renderDetail(); },

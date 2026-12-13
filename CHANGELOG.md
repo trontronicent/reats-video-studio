@@ -3,6 +3,131 @@
 The current version is in the `VERSION` file. It stays until the owner asks for a new one; changes made in the meantime are
 added to the entry of the current version.
 
+## 0.8.5 (pre-release)
+
+Everything since 0.8.0.
+
+### Installer
+
+- **Visual installer:** `install.bat` sets up its own small Python and opens a wizard in the browser for a fresh install,
+  settings only, venv repair, or choosing components and models. Paths, ports and options live in `.env`, which the
+  studio, the Image Studio and face swap all read.
+- **Safe and self-repairing:** only real venvs are ever replaced, and the old one comes back if something fails. Every
+  package is really imported, so emptied package folders, deleted files and cut-off model files are found and reinstalled.
+  CPU-only PyTorch, a doubled ONNX Runtime and outdated requirements are fixed; requirement files can no longer swap out
+  the installed PyTorch, and venvs with an unsupported Python are refused. A new or repaired venv also gets what ComfyUI
+  and its known custom nodes need. A health check at the end says what is still missing.
+- **Downloads** are checked, resume only when that is safe and never pass the HuggingFace token on to other hosts.
+- **Models:** the Gemma 3 text encoder is preselected like the main checkpoint (nothing renders without it), and another
+  Gemma quantisation in `text_encoders` counts as found. Every model shows where it comes from, its license with a link,
+  and whether that license is open, comes with conditions or is non-commercial only (FLUX.2 Klein 9B, the InsightFace
+  face swap models and CodeFormer). The credits name the current LTX-2 and FLUX.2 licenses.
+- **Face swap, restore and upscale models** (INSwapper, the buffalo_l detector and recognizer, GFPGAN, CodeFormer,
+  Real-ESRGAN x2 and x4) can now be downloaded too, straight from the publishers' GitHub releases and checked against a
+  pinned size and SHA256. Models that are licensed for non-commercial use only say so next to the download box and in
+  the summary before the installation starts.
+- **Cleanup suggestion:** the "Output & ports" step suggests the cleanup values of the settings page, with their defaults
+  and a note that they can be changed later. Every rule can also be switched to "Don't delete automatically" ("Keep
+  all" for the history), here and on the settings page. The installer only creates `settings.json` when there is none and never
+  goes below the defaults; shorter periods are only possible on the settings page, with a preview and the trash.
+- **Handling:** the installer warns before its page is closed while unfinished and ends together with the page. A new
+  ComfyUI folder shows where it goes instead of an error, models without a download source say which folder they belong
+  in, the summary shows translated values, long paths wrap, and the remaining English labels and dialogs are translated.
+
+### Start, configuration and security
+
+- **Sturdier start:** `.env` is read correctly however it was saved (UTF-16, spaces around `=`, inline comments), a second
+  start only opens the running studio, a busy port is explained, the browser opens once the studio answers, a broken
+  Python leads to the installer, and a `COMFYUI_DIR` without ComfyUI in it is named as such (with the installer as the
+  fix) instead of a bare "ComfyUI failed to start". Re-run the installer once to get the new `start_video_studio.bat`.
+- **No paths of the developer's machine:** the Image Studio finds its Python only through `STUDIO_FLUX_PYTHON` (a venv
+  folder works too), the HuggingFace cache through `HF_HOME` / `MODEL_SEARCH_PATHS`, ffmpeg through the current user's
+  winget folder. New `.env` keys `FACESWAP_MODEL_DIRS` (face swap, restore and upscale models from an A1111 / Forge
+  "models" folder or the insightface models) and `MUSIC_STUDIO_DB` (music import). The unused keys `STUDIO_HOST` and
+  `STUDIO_*_DIR` (except `STUDIO_OUTPUT_DIR`) are dropped on the next installer run. Face swap, restore and upscale
+  models are also found in ComfyUI's own `models` folder.
+- The Create tab and the Limit Tester follow the configured port, arguments, model paths and output folder.
+  `COMFYUI_EXTRA_ARGS` keeps Windows paths intact (`D:\out` used to arrive as `D:out`), and only the newest three `.env`
+  backups are kept.
+- **Settings page (⚙):** cleanup rules (unused uploads, helper files in ComfyUI's `input`, history entries, editor proxies,
+  studio trash), the studio trash with restore, and the `.env` values. A change that would delete files which stayed so
+  far shows them first (count, size, examples) and moves them into the studio trash; restored files start a new grace
+  period. `.env` changes are checked (ports, folders, ffmpeg answering) and shown with their consequences (restart, new
+  address, library videos left in the old output folder, `extra_model_paths.yaml`, ComfyUI reachable from the network)
+  before anything is written, with a backup. Python paths and the ComfyUI folder stay in the installer; the HuggingFace
+  token is never sent to the page.
+- **Security:** the studio only answers its own pages. Requests from other web pages (Origin) and through foreign host
+  names (DNS rebinding) are refused; before, any open web page could delete library items or start ComfyUI with its own
+  arguments. Scripts on the same machine work as before.
+- The automatic cleanup in ComfyUI's `input` folder only removes the studio's own helper files (exact names), not the
+  user's files that happen to start with `pose_`, `motion_` and the like; the studio's `cont_` and `up_` copies are cleaned
+  up too now. Files the studio reuses count as used again, so a cleanup cannot take them from a job.
+
+### Create and Image Studio
+
+- **Pose control** with OpenPose skeletons: a pose editor (presets, hands, several figures, keyframes, saved poses,
+  tracing, pose pictures, OpenPose JSON, pose detection from photos, "Show all", "Fit figure", resolution presets, a
+  movable underlay). Videos follow a pose, a pose picture or the motion of another video through the LTX-2.3
+  union-control IC-LoRA; images get the skeleton as an extra FLUX.2 Klein reference picture. Not together with 2-stage
+  upscale or video continuation; motion and photo detection read one person.
+- Pose guidance options: a "Head" switch leaves out the face points, so in Audio → Video expression and lips follow the
+  sound while the arms follow the pose; "Keyframes only" (with a "Legs" switch) gives the legs more freedom for dance and
+  music; "Hand tracks" (optional Motion Track Control IC-LoRA) drives only the wrists along the keyframes.
+- **Wide panel:** a button in the panel header lets the Create and Image Studio panel take over the center, with the form
+  flowing into several columns. Generating or opening a library item switches back so progress and result are visible;
+  a finished job does not.
+- The negative prompt sits right under the prompt, with a hint when it has no effect (at CFG 1, the distilled default).
+- Without a Gemma text encoder the prompt optimizer switches off with a hint and a button to check again.
+- When the GPU cannot be read, the size advisor plans for a small card instead of a fixed 24 GB.
+
+### Media and origin
+
+- Origin and links everywhere: the video details show every keyframe, start and end image, pose and sound in time order
+  (click jumps there); videos, images and audio have an "Origin" card ("Made from" / "Used in"); right-clicking any picture
+  offers "Show in media library", "Show in Image Studio", "Show source video" and the rest of its history, with a way back.
+
+### Video editor
+
+- **Beat grid that follows live recordings:** songs are analysed into anchors (tempo steps and drift; steady songs get one
+  constant grid), the ruler shows bar.beat with graded lines and tempo / meter flags, snapping at a chosen resolution (bar
+  to 1/16, triplets), Q quantizes selected clips. A grid editor (G) sets and drags anchors onto transients, locks them,
+  changes tempo per section (×2, ÷2, typed, tap), downbeat, meter, inserts or removes beats, re-analyses a section and
+  plays a metronome click. Grids belong to the song and are shared by every project; a project can also have a free grid.
+- Own export start / end markers (Shift+I / Shift+O, draggable flags on the ruler) replace "range only".
+- **Several clips in one picture** (split screen, quarters, picture in picture): clips can be cropped edge by edge and
+  rotated, both animated, on the monitor with grips (hold C or the crop button) or as numbers in the inspector (drag a
+  field's name to change it). Snapping also catches the other pictures, thirds and a project gap; "Fill cell" puts a clip
+  into a half, quarter or third; several pictures can be aligned and distributed. In / out effects of a moved or scaled
+  clip run inside its own frame, and motion presets (fly in / out, zoom, pop) add ordinary keyframes.
+- Tiles can have rounded corners, a border (inside, in any colour) and a soft drop shadow; the shadow falls the same way
+  on screen even when the tile is turned.
+- "Overview" shows the whole project as a tree (tracks, clips, their material and its predecessors).
+
+### Look and feel
+
+- GUI settings survive a restart: open and closed sections, the last tab, panel widths and the wide panel join the
+  layout values the browser already kept, and all of them are also stored in the studio, so they come back in another
+  browser or after the browser data was cleared.
+- Consistent controls: buttons, fields and pills follow two heights (34 px regular, 28 px in compact rows); the mode pill
+  in the video details is full size again.
+- Tooltips filled in across the app; the sidebar footer wraps instead of being cut off; mode names are the same everywhere
+  ("First + Last"); texts no longer use dashes as punctuation.
+- The unused legacy `index.html` in the project root is removed.
+
+### Beta, license and bug reports
+
+- **Diagnostics:** "Save diagnostics" on the settings page (section "Bug report & info") and in the installer (sidebar
+  link, and next to errors) saves a ZIP for bug reports: versions, Windows, GPU and driver, Python packages, the `.env`
+  without secrets, cleanup settings and the latest log lines of studio, ComfyUI and installer. No token, no prompts, no
+  media, and the Windows user name is replaced in paths. Nothing is sent.
+- **License:** the studio is now under the Apache License 2.0 with a `NOTICE` file that keeps the original credits and
+  the link to the project. `codeformer_clean.py` stays under the S-Lab License 1.0 (non-commercial) as an exception;
+  ported code from GFPGAN, BasicSR, stylegan2-pytorch, Real-ESRGAN and InsightFace is listed with its licenses in
+  `THIRD_PARTY_NOTICES.md`.
+- **README** for testers in English and German: requirements, installation, first steps, updating and reporting problems.
+- **Updating:** release ZIPs never contain user files, so a new ZIP can be unpacked over an existing install (or use
+  `git pull`), then the installer's "Check & Repair Venv" brings requirements and launcher up to date.
+
 ## 0.8.0 (pre-release)
 
 First numbered version. Everything built so far:
@@ -13,7 +138,6 @@ First numbered version. Everything built so far:
 - **Media Library:** videos, images and audio with categories, tags, ratings and compare; video and music import; SeedVR2 upscaling.
 - **Video editor:** timeline with tracks, transitions, effects, curves, titles, free picture placement, proxies and export.
 - **Range → Audio → Video:** generate a clip for a timeline range from its own sound.
-- **Consistent controls:** buttons, fields and pills follow two heights (34 px regular, 28 px in compact rows); the mode pill in the video details is full size again.
 
 Added since the version number was introduced:
 
@@ -24,70 +148,3 @@ Added since the version number was introduced:
 - Titles: the size is the height of the text; long text wraps instead of shrinking. S / M / L / XL, dragging a corner on the
   monitor sets the size, and one title's style can be applied to all. Existing titles keep their look.
 - Every transition is previewed like the export, and resting on one in the effect list shows it in motion.
-- Pose control with OpenPose skeletons: a pose editor (presets, hands, several figures, keyframes, saved poses, tracing,
-  reading pose pictures, OpenPose JSON, pose detection from photos), for videos through the LTX-2.3 union-control IC-LoRA
-  (pose, pose picture or motion taken from a video) and for images as an extra FLUX.2 Klein reference picture.
-  Not together with 2-stage upscale or video continuation; motion and photo detection read one person.
-- Starting the studio is sturdier: `.env` is read correctly however it was saved (UTF-16, spaces around `=`, inline comments),
-  a second start only opens the running studio, a busy port is explained, the browser opens once the studio answers, and a
-  broken Python leads to the installer. Re-run the installer once to get the new `start_video_studio.bat`.
-- Installer hardening: it notices emptied package folders, deleted package files and damaged or cut-off model files, repairs
-  CPU-only PyTorch, doubled ONNX Runtime and outdated requirements, resumes downloads only when that is safe, and keeps
-  user config files intact whatever encoding they use.
-- Pose control: a “Head” switch leaves out nose, eyes, ears and face points (editor and motion from video). In
-  Audio → Video the expression and lips then follow the sound while the arms keep following the pose.
-- Pose control: guidance “Keyframes only” puts a single pose picture at each keyframe, with a “Legs” switch; the legs are
-  freer then (dance, music), the arms hit less exactly, and it is not suited to speech. Measurements and everything
-  tried: `docs/pose-steuerung.md`.
-- Pose control: guidance “Hand tracks” (optional Motion Track Control IC-LoRA) drives only the wrists along the keyframes;
-  with music the legs clearly move along and the arms mostly hit.
-- Origin and links everywhere: the video details show every keyframe, start and end image, pose and sound in time order
-  (click jumps there); videos, images and audio have an "Origin" card ("Made from" / "Used in"); right-clicking any picture
-  offers "Show in media library", "Show in Image Studio", "Show source video" and the rest of its history, with a way back.
-- Video editor: "Overview" shows the whole project as a tree (tracks, clips, their material and its predecessors).
-- Pose editor: "Show all" and "Fit figure", resolution fields with presets (also applied to the form), a movable underlay.
-- Tooltips filled in across the app.
-- The installer warns before its page is closed while unfinished, and ends together with the page.
-- Beat grid in the editor that follows live recordings: songs are analysed into anchors (tempo steps and drift; steady songs
-  get one constant grid), the ruler shows bar.beat with graded lines and tempo / meter flags, snapping at a chosen resolution
-  (bar to 1/16, triplets), Q quantizes selected clips. A grid editor (G) sets and drags anchors onto transients, locks them,
-  changes tempo per section (×2, ÷2, typed, tap), downbeat, meter, inserts or removes beats, re-analyses a section and plays
-  a metronome click. Grids belong to the song and are shared by every project; a project can also have a free grid.
-- Own export start / end markers (Shift+I / Shift+O, draggable flags on the ruler) replace "range only".
-- Several clips in one picture (split screen, quarters, picture in picture): clips can be cropped (edge by edge, animated)
-  and rotated (animated) - on the monitor with edge grips (hold C or the crop button) and a round rotate grip, or as numbers
-  in the inspector (drag a field's name to change it). Snapping also catches the other pictures, thirds and a project gap;
-  "Fill cell" puts a clip into a half, quarter or third; several pictures can be aligned and distributed. In / out effects
-  of a moved or scaled clip now run inside its own frame, and motion presets (fly in / out, zoom, pop) add ordinary keyframes.
-- Tiles can have rounded corners, a border (inside, in any colour) and a soft drop shadow, set in the inspector. The shadow
-  falls the same way on screen even when the tile is turned.
-- No more paths of the developer's machine in the app: the Image Studio finds its Python only through `STUDIO_FLUX_PYTHON`
-  (a venv folder works too), the HuggingFace cache through `HF_HOME` / `MODEL_SEARCH_PATHS`, ffmpeg through the current
-  user's winget folder. New `.env` key `FACESWAP_MODEL_DIRS` for face swap, restore and upscale models from an
-  A1111 / Forge "models" folder or the insightface models, and `MUSIC_STUDIO_DB` for the music import. The unused keys
-  `STUDIO_HOST` and `STUDIO_*_DIR` (except `STUDIO_OUTPUT_DIR`) are dropped from `.env` on the next installer run.
-- When the GPU cannot be read, the size advisor plans for a small card instead of a fixed 24 GB.
-- Texts no longer use dashes as punctuation.
-- Installer: on a fresh install the Gemma 3 text encoder is preselected like the main checkpoint (without it nothing
-  renders), and another Gemma quantisation in `text_encoders` counts as found. Installing into a new ComfyUI folder shows
-  where it goes instead of an error, models without a download source say which folder they belong in, the summary shows
-  translated values, long paths wrap, and the remaining English labels, badges and folder dialogs are translated.
-- Face swap, restore and upscale models are also found in ComfyUI's own `models` folder, where the installer places them.
-- Tooltips for the prompt field, the grid source in the editor and the scale field of "Match format to picture"; the
-  sidebar footer wraps instead of being cut off; mode names are the same everywhere ("First + Last").
-- The unused legacy `index.html` in the project root is removed.
-- Security: the studio only answers its own pages. Requests from other web pages (Origin) and through foreign host
-  names (DNS rebinding) are refused; before, any open web page could delete library items or start ComfyUI with its own
-  arguments. Scripts on the same machine work as before.
-- The automatic cleanup in ComfyUI's `input` folder only removes the studio's own helper files (exact names), not the
-  user's files that happen to start with `pose_`, `motion_` and the like; the studio's `cont_` and `up_` copies are
-  cleaned up too now. Files the studio reuses count as used again, so a cleanup cannot take them from a job.
-- `COMFYUI_EXTRA_ARGS` keeps Windows paths intact (`D:\out` used to arrive as `D:out`).
-- Only the newest three `.env` backups are kept.
-- Settings page (⚙): cleanup rules (unused uploads, helper files in ComfyUI's `input`, history entries, editor proxies,
-  studio trash), the studio trash with restore, and the `.env` values. A change that would delete files which stayed so
-  far shows them first (count, size, examples) and moves them into the studio trash; restored files start a new grace
-  period. `.env` changes are checked (ports, folders, ffmpeg answering) and shown with their consequences (restart, new
-  address, library videos left in the old output folder, `extra_model_paths.yaml`, ComfyUI reachable from the network)
-  before anything is written, with a backup. Python paths and the ComfyUI folder stay in the installer; the HuggingFace
-  token is never sent to the page.

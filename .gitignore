@@ -25,3 +25,8 @@ settings.json
 settings.json.tmp
 trash/
 docs/
+# user data and runtime files the studio or installer create (never part of a release)
+models/
+.venv/
+dist/
+*.tmp
