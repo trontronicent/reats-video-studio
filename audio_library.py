@@ -123,8 +123,7 @@ def _probe(path):
     info = drafts._probe_audio(path)
     codec = ""
     try:
-        import av
-        with av.open(path) as c:
+        with C.av_open(path) as c:
             codec = c.streams.audio[0].codec_context.name or ""
     except Exception:
         pass
@@ -473,7 +472,7 @@ def compute_peaks(path, n):
     import av
     out = []
     try:
-        with av.open(path) as c:
+        with C.av_open(path) as c:
             if not c.streams.audio:
                 raise Msg("err.no_audio_stream", "This video has no audio track")
             st = c.streams.audio[0]

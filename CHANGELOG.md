@@ -85,6 +85,9 @@ Everything since 0.8.0.
 - Origin and links everywhere: the video details show every keyframe, start and end image, pose and sound in time order
   (click jumps there); videos, images and audio have an "Origin" card ("Made from" / "Used in"); right-clicking any picture
   offers "Show in media library", "Show in Image Studio", "Show source video" and the rest of its history, with a way back.
+- Some valid WAV files (48 kHz, starting with a loud tone) were taken for another format and failed with "End of file":
+  no waveform, no beat grid, no length, and an editor export that used them stopped. Audio is now read with the format
+  named by its file extension when the automatic guess fails.
 
 ### Video editor
 

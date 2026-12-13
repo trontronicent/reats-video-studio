@@ -53,6 +53,27 @@ class Msg(Exception):
         super().__init__(self.text)
 
 
+# FFmpeg guesses a file's format from its first bytes. Some valid files fool that guess: a 48 kHz WAV that opens with
+# a loud tone is read as another format and fails with "End of file". Naming the format by the extension fixes it.
+_AV_FORMAT = {".wav": "wav", ".mp3": "mp3", ".flac": "flac", ".ogg": "ogg", ".opus": "ogg", ".m4a": "mp4", ".aac": "aac"}
+
+
+def av_open(path):
+    """av.open for reading audio, with a second try that names the format when the guess fails."""
+    import av
+    try:
+        return av.open(path)
+    except (av.error.EOFError, av.error.InvalidDataError):
+        fmt = _AV_FORMAT.get(os.path.splitext(str(path))[1].lower())
+        if not fmt:
+            raise
+        try:
+            return av.open(path, format=fmt)
+        except av.error.FFmpegError:
+            pass
+        raise
+
+
 def log(msg):
     with LK:
         LOG.append("%s  %s" % (time.strftime("%H:%M:%S"), msg))

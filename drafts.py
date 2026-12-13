@@ -383,7 +383,7 @@ def _probe_audio(path):
     """Return {duration, sample_rate, channels} via PyAV (with ffprobe fallback)."""
     try:
         import av
-        with av.open(path) as c:
+        with C.av_open(path) as c:
             if not c.streams.audio:
                 raise ValueError("no audio stream")
             st = c.streams.audio[0]

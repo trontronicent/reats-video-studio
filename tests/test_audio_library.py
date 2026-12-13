@@ -177,5 +177,54 @@ class TestAudioLibrary(unittest.TestCase):
         self.assertEqual([f for f in os.listdir(AL.DIR) if f.startswith(".")], [], "temp files cleaned")
 
 
+
+class TestWavProbeMisread(unittest.TestCase):
+    """A 48 kHz WAV that opens with a 1 kHz tone at full start makes FFmpeg's format guess fail ("End of file"),
+    although the file is fine. Every reader must fall back to the format named by the file extension."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="vs_test_wavprobe_")
+        sr = 48000
+        t = np.arange(sr) / sr
+        y = np.round(0.8 / np.sqrt(2) * np.sin(2 * np.pi * 1000 * t) * ((t % 0.5) < 0.03) * 32767).astype("<i2")
+        self.path = os.path.join(self.tmp, "click.wav")
+        with wave.open(self.path, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(np.repeat(y, 2).tobytes())
+        import av
+        try:                                   # guard: the file must still fool the plain probe, else this tests nothing
+            av.open(self.path).close()
+            self.skipTest("this FFmpeg build reads the file without a hint")
+        except EOFError:
+            pass
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_peaks(self):
+        pk = AL.compute_peaks(self.path, 100)
+        self.assertEqual(len(pk), 200)
+        self.assertGreater(int(pk.max()), 50)
+
+    def test_probe(self):
+        info = AL._probe(self.path)
+        self.assertAlmostEqual(info["duration"], 1.0, places=2)
+        self.assertEqual(info["sample_rate"], 48000)
+        self.assertEqual(info["codec"], "pcm_s16le")
+
+    def test_editor_mix_decoder(self):
+        import joiner
+        y = joiner._audio(self.path)
+        self.assertEqual(y.shape, (2, 48000))
+
+    def test_decode_mono(self):
+        import loop_detector
+        y = loop_detector.decode_mono(self.path, 22050)
+        self.assertAlmostEqual(len(y) / 22050, 1.0, places=1)
+        self.assertGreater(float(np.abs(y).max()), 0.3)
+
+
 if __name__ == "__main__":
     unittest.main()

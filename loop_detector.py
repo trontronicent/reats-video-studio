@@ -22,7 +22,8 @@ _lock = threading.Lock()
 def decode_mono(path, sr=SR):
     import av
     out = []
-    with av.open(path) as c:
+    import common as C
+    with C.av_open(path) as c:
         rs = av.AudioResampler(format="flt", layout="mono", rate=sr)
         for fr in c.decode(audio=0):
             for r in rs.resample(fr):

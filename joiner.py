@@ -31,7 +31,8 @@ def _audio(path):
     """All audio of a file as float32 (2, n) at 48 kHz, or None."""
     import av
     import numpy as np
-    c = av.open(path)
+    import common as C
+    c = C.av_open(path)
     if not c.streams.audio:
         c.close()
         return None
