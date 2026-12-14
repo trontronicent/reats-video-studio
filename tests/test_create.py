@@ -431,8 +431,8 @@ class TestSources(CreateCase):
         with self.assertRaises(Msg) as cm:
             create.source_info("../../etc/passwd")
         self.assertEqual(cm.exception.key, "err.source_unknown")
-        self.put("studio\\clip.mp4")
-        create.LIB["items"] = [{"id": "v1", "file": "studio\\clip.mp4"}]
+        self.put("studio/clip.mp4")
+        create.LIB["items"] = [{"id": "v1", "file": "studio\\clip.mp4"}]           # written on Windows, also found on Linux
         with mock.patch.object(create.joiner, "probe", return_value={"frames": 9, "fps": 24.0}):
             self.assertEqual(create.source_info("v1"), {"frames": 9, "fps": 24.0, "rel": "studio/clip.mp4"})
         with mock.patch.object(create.joiner, "probe", side_effect=RuntimeError("bad")), self.assertRaises(Msg) as cm:

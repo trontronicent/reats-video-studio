@@ -154,7 +154,7 @@ const Manual = (() => {
             },
             {
               h: "RAM-Guard & Advisor",
-              p: "Sinkt der freie Arbeitsspeicher unter das konfigurierte Limit, greift der RAM-Guard und bricht den Lauf rechtzeitig ab, bevor Windows einfriert. Die gemessenen Werte fließen direkt in die Risiko-Einschätzung (Advisor) im Video Studio ein."
+              p: "Sinkt der freie Arbeitsspeicher unter das konfigurierte Limit, greift der RAM-Guard und bricht den Lauf rechtzeitig ab, bevor das System einfriert. Die gemessenen Werte fließen direkt in die Risiko-Einschätzung (Advisor) im Video Studio ein."
             },
             {
               h: "Export",
@@ -171,15 +171,19 @@ const Manual = (() => {
           sections: [
             {
               h: "Aufräumregeln & Papierkorb",
-              p: "Lege fest, nach wie vielen Tagen (1 bis 365) ungenutzte Uploads, Hilfsdateien in ComfyUI\\input, Editor-Proxys und der Studio-Papierkorb bereinigt werden und wie viele Verlaufseinträge bleiben. Mit „Nicht automatisch löschen“ bzw. „Alle behalten“ schaltest du eine Regel ganz ab. Gelöschte Medien landen je nach Einstellung zunächst im Papierkorb und können wiederhergestellt oder endgültig entfernt werden."
+              p: "Lege fest, nach wie vielen Tagen (1 bis 365) ungenutzte Uploads, Hilfsdateien in ComfyUI/input, Editor-Proxys und der Studio-Papierkorb bereinigt werden und wie viele Verlaufseinträge bleiben. Mit „Nicht automatisch löschen“ bzw. „Alle behalten“ schaltest du eine Regel ganz ab. Gelöschte Medien landen je nach Einstellung zunächst im Papierkorb und können wiederhergestellt oder endgültig entfernt werden."
             },
             {
               h: "Umgebung (.env) bearbeiten",
               p: "Pfade (ComfyUI, Python, FFmpeg, Modell-Suchpfade) und Ports lassen sich direkt in der Oberfläche anpassen. Echte System-Umgebungsvariablen haben Vorrang und werden entsprechend markiert."
             },
             {
+              h: "Installer öffnen (Windows & Linux)",
+              p: "„Installer öffnen“ startet install.bat (Windows) bzw. install.sh (Linux) in einem neuen Fenster, etwa um die Venv zu reparieren, Modelle nachzuladen oder Pfade zu ändern. Für Änderungen an Python das Studio vorher schließen, der Installer verweigert sonst die Neuanlage der Venv. Unter Linux braucht der Knopf einen Desktop mit Terminal; ohne Desktop (SSH, WSL ohne Fenster) startest du ./install.sh selbst im Studio-Ordner und öffnest die angezeigte Adresse im Browser."
+            },
+            {
               h: "Diagnose speichern",
-              p: "Erzeugt ein lokales ZIP-Archiv mit Studio- und ComfyUI-Logs, Paketversionen, Systeminfos und Einstellungen. HuggingFace-Tokens, Prompts, Bilder und Videos sind nicht enthalten, und dein Windows-Benutzername wird anonymisiert."
+              p: "Erzeugt ein lokales ZIP-Archiv mit Studio- und ComfyUI-Logs, Paketversionen, Systeminfos und Einstellungen. HuggingFace-Tokens, Prompts, Bilder und Videos sind nicht enthalten, und dein Benutzername wird anonymisiert."
             }
           ]
         }
@@ -336,7 +340,7 @@ const Manual = (() => {
             },
             {
               h: "RAM Guard & Advisor",
-              p: "If free system RAM drops below the configured threshold, the RAM guard interrupts the job before Windows locks up. Measured limits feed directly into the Video Studio Advisor risk assessment."
+              p: "If free system RAM drops below the configured threshold, the RAM guard interrupts the job before the system locks up. Measured limits feed directly into the Video Studio Advisor risk assessment."
             },
             {
               h: "Export",
@@ -353,15 +357,19 @@ const Manual = (() => {
           sections: [
             {
               h: "Cleanup Rules & Trash",
-              p: "Set after how many days (1 to 365) unused uploads, helper files in ComfyUI\\input, editor proxies and the studio trash are cleaned up, and how many history entries are kept. \"Don't delete automatically\" or \"Keep all\" switches a rule off completely. Deleted media can go to the trash first so you can restore or purge items later."
+              p: "Set after how many days (1 to 365) unused uploads, helper files in ComfyUI/input, editor proxies and the studio trash are cleaned up, and how many history entries are kept. \"Don't delete automatically\" or \"Keep all\" switches a rule off completely. Deleted media can go to the trash first so you can restore or purge items later."
             },
             {
               h: "Environment (.env) Editor",
               p: "Adjust paths (ComfyUI, Python, FFmpeg, model search paths) and ports directly in the UI. Active OS environment variables take precedence and are clearly marked."
             },
             {
+              h: "Open the Installer (Windows & Linux)",
+              p: "\"Open installer\" starts install.bat (Windows) or install.sh (Linux) in a new window, for example to repair the venv, add models or change paths. Close the studio first when you change Python, otherwise the installer refuses to rebuild the venv. On Linux the button needs a desktop with a terminal; without one (SSH, WSL without windows) run ./install.sh yourself in the studio folder and open the address it prints in your browser."
+            },
+            {
               h: "Save Diagnostics",
-              p: "Creates a local ZIP with studio and ComfyUI logs, package versions, system info, and settings. HuggingFace tokens, prompts, images, and videos are excluded, and your Windows username is anonymized."
+              p: "Creates a local ZIP with studio and ComfyUI logs, package versions, system info, and settings. HuggingFace tokens, prompts, images, and videos are excluded, and your username is anonymized."
             }
           ]
         }

@@ -7,6 +7,7 @@ codecs) -> make it browser-playable (keep / remux / re-encode audio / full re-en
 import hashlib, json, os, re, shutil, subprocess, threading, time, uuid
 
 import common as C
+import platform_compat as PC
 from common import LK, Msg, log
 
 SUB = "studio/uploads"
@@ -180,7 +181,7 @@ def state():
 
 
 def submit(tmp, name):
-    name = os.path.basename(name or "video")[:120]
+    name = (PC.client_name(name) or "video")[:120]
     if os.path.splitext(name)[1].lower() not in EXTS:
         _rm(tmp)
         raise Msg("err.vu_type", "Unsupported video type: {name}", name=name)

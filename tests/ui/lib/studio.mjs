@@ -37,11 +37,15 @@ export function readEnv(file) {
 /** Python, ffmpeg and ffprobe of this machine, from the studio's real .env (written by the installer) */
 export function tools() {
   const env = readEnv(path.join(REPO, ".env"));
-  const pick = (key, ...fallbacks) => [env[key], ...fallbacks].find(p => p && fs.existsSync(p)) || "";
-  const python = pick("STUDIO_PYTHON", path.join(REPO, "..", "venv", "Scripts", "python.exe"), path.join(REPO, "venv", "Scripts", "python.exe"));
+  const win = process.platform === "win32";
+  const inVenv = dir => win ? path.join(dir, "Scripts", "python.exe") : path.join(dir, "bin", "python");
+  // STUDIO_PYTHON may also name the venv folder
+  const exe = p => p && fs.existsSync(p) && fs.statSync(p).isDirectory() ? inVenv(p) : p;
+  const pick = (key, ...fallbacks) => [exe(env[key]), ...fallbacks].find(p => p && fs.existsSync(p)) || "";
+  const python = pick("STUDIO_PYTHON", inVenv(path.join(REPO, "..", "venv")), inVenv(path.join(REPO, "venv")));
   const ffmpeg = pick("FFMPEG_PATH") || "ffmpeg";
-  const ffprobe = pick("FFPROBE_PATH") || (ffmpeg !== "ffmpeg" ? path.join(path.dirname(ffmpeg), "ffprobe.exe") : "ffprobe");
-  if (!python) throw new Error("No studio Python found. Run install.bat once (it writes STUDIO_PYTHON into .env).");
+  const ffprobe = pick("FFPROBE_PATH") || (ffmpeg !== "ffmpeg" ? path.join(path.dirname(ffmpeg), win ? "ffprobe.exe" : "ffprobe") : "ffprobe");
+  if (!python) throw new Error(`No studio Python found. Run ${win ? "install.bat" : "./install.sh"} once (it writes STUDIO_PYTHON into .env).`);
   return { python, ffmpeg, ffprobe };
 }
 
@@ -53,7 +57,7 @@ function alive(pid) {
 function killTree(pid) {
   if (!pid) return;
   if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" });
-  else try { process.kill(pid, "SIGKILL"); } catch (e) { }
+  else try { process.kill(-pid, "SIGKILL"); } catch (e) { try { process.kill(pid, "SIGKILL"); } catch (e2) { } }   // the group (detached)
 }
 
 function rmrf(dir) {
@@ -130,7 +134,7 @@ export async function launchStudio({ lib = "fixtures", tag = "w" } = {}) {
   delete procEnv.HF_TOKEN;
   const logOut = path.join(dir, "server.out.log"), logErr = path.join(dir, "server.err.log");
   const child = spawn(t.python, ["server.py"], {
-    cwd: app, env: procEnv, windowsHide: true,
+    cwd: app, env: procEnv, windowsHide: true, detached: process.platform !== "win32",   // Linux: own process group
     stdio: ["ignore", fs.openSync(logOut, "a"), fs.openSync(logErr, "a")],
   });
   fs.writeFileSync(path.join(dir, MARKER), JSON.stringify({ pid: child.pid, created: Date.now() }));

@@ -552,7 +552,7 @@ def source_info(src):
     if not src:
         raise Msg("err.source_missing", "Choose the video to continue")
     rel = next((i["file"] for i in LIB["items"] if i["id"] == src), src)
-    f = os.path.realpath(os.path.join(C.OUT, rel))
+    f = os.path.realpath(os.path.join(C.OUT, rel.replace("\\", "/")))     # a library written on Windows works on Linux too
     if not (f.startswith(C.OUT + os.sep) and os.path.isfile(f)):
         raise Msg("err.source_unknown", "Source video not found: {name}", name=str(src)[:60])
     try:

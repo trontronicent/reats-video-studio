@@ -12,6 +12,7 @@ import mimetypes
 import os
 import queue
 import secrets
+import shutil
 import subprocess
 import sys
 import threading
@@ -27,6 +28,7 @@ STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
+import platform_compat as PC  # noqa: E402
 from installer import actions, cleanup_settings as CS, diagnostics as DG, envfile, launch, lifecycle, models as M, probes as P  # noqa: E402
 
 STATIC_DIR = os.path.join(INSTALLER_DIR, "static")
@@ -35,12 +37,11 @@ RUNNER = actions.JobRunner()
 LIFE = lifecycle.Lifecycle()
 MANIFEST = P.load_manifest()
 VERSIONS = P.read_versions()
-NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NOWIN = PC.NOWIN
 
 
-def _browse_folder_windows(title: str = "Select Folder", initial: str = "") -> str:
-    """Open a native Windows folder picker dialog (tkinter first, PowerShell fallback)."""
-    # Try tkinter in a short-lived thread/call (fastest, cleanest native dialog on Windows)
+def _browse_tk(title: str, initial: str) -> str | None:
+    """tkinter folder dialog: the chosen folder, "" when cancelled, None when tkinter cannot open a window."""
     try:
         import tkinter as tk
         from tkinter import filedialog
@@ -55,7 +56,15 @@ def _browse_folder_windows(title: str = "Select Folder", initial: str = "") -> s
         root.destroy()
         return os.path.normpath(chosen) if chosen else ""
     except Exception:
-        pass
+        return None
+
+
+def _browse_folder_windows(title: str = "Select Folder", initial: str = "") -> str:
+    """Open a native Windows folder picker dialog (tkinter first, PowerShell fallback)."""
+    # Try tkinter in a short-lived thread/call (fastest, cleanest native dialog on Windows)
+    chosen = _browse_tk(title, initial)
+    if chosen is not None:
+        return chosen
 
     # Fallback: PowerShell Shell.Application BrowseForFolder
     ps = (
@@ -76,6 +85,34 @@ def _browse_folder_windows(title: str = "Select Folder", initial: str = "") -> s
         return os.path.normpath(out) if out else ""
     except Exception:
         return ""
+
+
+def browse_folder(title: str, initial: str) -> dict[str, Any]:
+    """{"path": chosen or ""}; {"path": "", "no_dialog": True} when no dialog can be shown, so the page asks the user to
+    type the path. Linux tries zenity (GNOME and most others), kdialog (KDE), then tkinter."""
+    if PC.IS_WIN:
+        return {"path": _browse_folder_windows(title, initial)}
+    if not PC.has_desktop():
+        return {"path": "", "no_dialog": True}
+    start = initial if initial and os.path.isdir(initial) else os.path.expanduser("~")
+    for name, argv in (("zenity", ["--file-selection", "--directory", f"--title={title}", f"--filename={start.rstrip('/')}/"]),
+                       ("kdialog", ["--getexistingdirectory", start, "--title", title])):
+        exe = shutil.which(name)
+        if not exe:
+            continue
+        try:
+            r = subprocess.run([exe, *argv], capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0:
+            out = (r.stdout or "").strip()
+            return {"path": os.path.normpath(out) if out else ""}
+        if r.returncode == 1:                       # the user cancelled
+            return {"path": ""}
+    chosen = _browse_tk(title, initial)
+    if chosen is None:
+        return {"path": "", "no_dialog": True}
+    return {"path": chosen}
 
 
 def _saved_token(env: dict[str, str]) -> str:
@@ -200,7 +237,7 @@ def _launch_video_studio() -> dict[str, Any]:
             proc = subprocess.Popen(
                 [py, os.path.join(STUDIO_DIR, "server.py")], cwd=STUDIO_DIR, env=env,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                **PC.detach_kwargs(),
             )
     except OSError as e:
         return {"ok": False, "error": "python_broken", "detail": f"{py}\n{e}"}
@@ -402,8 +439,7 @@ class InstallerHandler(BaseHTTPRequestHandler):
                 self._send_json(200, P.test_hf_token(_text(body, "token")))
                 return
             if path == "/api/browse_folder":
-                chosen = _browse_folder_windows(_text(body, "title", "Select Folder"), _text(body, "initial"))
-                self._send_json(200, {"path": chosen})
+                self._send_json(200, browse_folder(_text(body, "title", "Select Folder"), _text(body, "initial")))
                 return
             if path == "/api/cuda/download":
                 self._send_json(200, RUNNER.start_cuda_download(MANIFEST))
@@ -460,7 +496,7 @@ class InstallerHandler(BaseHTTPRequestHandler):
 
 
 class InstallerHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = False
+    allow_reuse_address = PC.reuse_address()
     daemon_threads = True
 
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -509,11 +545,13 @@ def main() -> None:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
 
     threading.Thread(target=_stop_with_page, args=(srv,), daemon=True).start()
+    PC.exit_on_term_signals()           # Linux: kill or a closed terminal ends like Ctrl+C
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nInstaller stopped.")
     finally:
+        RUNNER.kill_active()            # uv, pip and git run in their own process group and would keep going
         srv.server_close()
 
 

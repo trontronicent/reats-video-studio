@@ -17,6 +17,7 @@ screenshots/
 installer/installer.log
 installer/__pycache__/
 start_video_studio.bat
+start_video_studio.sh
 venv/
 ComfyUI/
 poses.json

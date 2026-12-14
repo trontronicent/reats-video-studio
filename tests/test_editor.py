@@ -511,7 +511,8 @@ class ComposeRender(unittest.TestCase):
         gf = os.path.join(self.tmp, "g.txt")
         with open(gf, "w", encoding="utf8") as fh:
             fh.write(graph)
-        r = subprocess.run([C.find_bin("ffmpeg"), "-v", "error"] + args + ["-/filter_complex", gf, "-map", "[vout]", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        ff = C.find_bin("ffmpeg")
+        r = subprocess.run([ff, "-v", "error"] + args + [C.filter_script_opt(ff), gf, "-map", "[vout]", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                            capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf8", "replace")[-1500:])
         a = np.frombuffer(r.stdout, dtype=np.uint8).reshape(-1, 240, 320, 3)

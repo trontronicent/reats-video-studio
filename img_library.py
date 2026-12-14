@@ -17,6 +17,7 @@ import uuid
 from PIL import Image, ImageOps
 
 import common as C
+import platform_compat as PC
 from common import LK, Msg, log
 
 LIB_FILE = os.path.join(C.HERE, "image_library.json")
@@ -256,7 +257,7 @@ def add_upload(name, data_url, category="characters", tags=None, source="upload"
         fh.write(raw)
 
     thumb = _make_thumb(dest, item_id)
-    base_name = os.path.splitext(os.path.basename(name or "image"))[0][:60] or "Image"
+    base_name = os.path.splitext(PC.client_name(name) or "image")[0][:60] or "Image"
     with LK:
         entry = {
             "id": item_id,
@@ -270,7 +271,7 @@ def add_upload(name, data_url, category="characters", tags=None, source="upload"
             "w": w,
             "h": h,
             "created": time.time(),
-            "meta": {"original_name": os.path.basename(name or "")[:80]},
+            "meta": {"original_name": PC.client_name(name)[:80]},
         }
         STATE["items"].append(entry)
         _save()

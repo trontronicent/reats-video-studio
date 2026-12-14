@@ -2,9 +2,12 @@
 import base64
 import io
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 import wave
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
@@ -26,6 +29,16 @@ def _make_wav_data_url(duration_s=2.0, sr=24000):
 
 
 class TestAudioToVideo(unittest.TestCase):
+    def setUp(self):
+        # uploads and trimmed audio go to temporary folders, never into the real drafts/ or ComfyUI/input
+        td = tempfile.mkdtemp(prefix="vs_a2v_")
+        self.addCleanup(shutil.rmtree, td, ignore_errors=True)
+        for obj, attr, sub in ((C, "INP", "input"), (C, "OUT", "output"), (drafts, "AUD", "audio")):
+            os.makedirs(os.path.join(td, sub))
+            patcher = mock.patch.object(obj, attr, os.path.join(td, sub))
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_upload_probe_and_trim(self):
         info = drafts.save_audio_upload("test_tone.wav", _make_wav_data_url(2.0, 24000))
         self.assertTrue(info["file"].startswith("a_") and info["file"].endswith(".wav"))
@@ -44,10 +57,6 @@ class TestAudioToVideo(unittest.TestCase):
         self.assertEqual(t_info["sample_rate"], 48000)
         self.assertEqual(t_info["channels"], 2)
 
-        # Clean up test artifacts
-        for p in (os.path.join(drafts.AUD, info["file"]), out_path):
-            if os.path.isfile(p):
-                os.remove(p)
 
     def test_normalize_a2v(self):
         with self.assertRaises(C.Msg):

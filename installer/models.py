@@ -10,6 +10,7 @@ import time
 from typing import Any
 
 import modelpaths
+import platform_compat as PC
 from installer import envfile
 
 SKIP_DIRS = {".git", "__pycache__", "venv", ".venv", "node_modules", ".installer_runtime", "$recycle.bin", "system volume information"}
@@ -133,8 +134,8 @@ def _find_hf_repo_in_roots(repo_id: str, roots: list[str]) -> list[str]:
         for cand in (os.path.join(r, sub), os.path.join(r, "hub", sub)):
             if _hf_snapshot_complete(cand):
                 norm = os.path.normpath(cand)
-                if norm.lower() not in seen:
-                    seen.add(norm.lower())
+                if os.path.normcase(norm) not in seen:
+                    seen.add(os.path.normcase(norm))
                     matches.append(norm)
     return matches
 
@@ -187,10 +188,11 @@ def scan_models(
         if not isinstance(p, str):
             return
         raw = p.strip().strip('"').strip("'")
-        if not os.path.splitdrive(raw)[0]:      # "\\" or "." would silently mean a whole drive or the current folder
+        # "\\" or "." would silently mean a whole drive or the current folder: Windows needs a drive, Linux a leading /
+        if not (os.path.splitdrive(raw)[0] if PC.IS_WIN else os.path.isabs(raw)):
             return
         norm = os.path.normpath(os.path.abspath(raw))
-        k = norm.lower()
+        k = os.path.normcase(norm)
         if k not in seen_roots and os.path.isdir(norm):
             seen_roots.add(k)
             ordered_roots.append(norm)
@@ -242,7 +244,7 @@ def scan_models(
                     for fp, sz in hit_map.get(fn.lower(), []):
                         if model_file_problem(fp, min_bytes):
                             continue
-                        fk = os.path.normpath(fp).lower()
+                        fk = os.path.normcase(os.path.normpath(fp))
                         if fk not in seen_files:
                             seen_files.add(fk)
                             matches.append({
@@ -291,14 +293,14 @@ def _yaml_quote(p: str) -> str:
 
 def build_extra_model_paths_block(comfy_dir: str, search_paths: list[str]) -> str:
     """Build the managed YAML section for ComfyUI's extra_model_paths.yaml."""
-    comfy_models = os.path.normpath(os.path.abspath(os.path.join(comfy_dir, "models"))).lower() if comfy_dir else ""
+    comfy_models = os.path.normcase(os.path.normpath(os.path.abspath(os.path.join(comfy_dir, "models")))) if comfy_dir else ""
     external_roots: list[str] = []
     seen: set[str] = set()
     for p in search_paths or []:
         if not p:
             continue
         norm = os.path.normpath(os.path.abspath(p.strip().strip('"').strip("'")))
-        low = norm.lower()
+        low = os.path.normcase(norm)
         if low == comfy_models or low in seen or not os.path.isdir(norm):
             continue
         seen.add(low)

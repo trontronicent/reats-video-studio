@@ -47,10 +47,16 @@ for (const width of [1024, 1280]) {
 
 test("the export runs through and lands in the library", async ({ app, page }) => {
   test.setTimeout(90_000);
+  const ids = () => page.evaluate(() => App.getLib().map(i => i.id));
+  const known = new Set(await ids());
   const before = await page.evaluate(() => App.getLib().filter(i => i.mode === "edit").length);
   await page.locator("#ed_export").click();
   await expect(page.locator("#ed_exp .tag.ok")).toBeVisible({ timeout: 60_000 });
   await expect.poll(() => page.evaluate(() => App.getLib().filter(i => i.mode === "edit").length), { timeout: 10_000 }).toBe(before + 1);
+  // the worker's studio is shared with other spec files: leave the library as seeded (the media tests count it)
+  const added = (await ids()).filter(id => !known.has(id));
+  const resp = await page.request.post("/api/library/delete", { data: { ids: added } });
+  expect(resp.ok()).toBe(true);
 });
 
 test("an export with a missing song names the file", async ({ page, studio }) => {

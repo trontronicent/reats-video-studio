@@ -20,9 +20,10 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+import platform_compat as PC
 from installer import envfile
 
-NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NOWIN = PC.NOWIN
 INSTALLER_DIR = os.path.dirname(os.path.abspath(__file__))
 STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
 PARENT_DIR = os.path.dirname(STUDIO_DIR)
@@ -54,7 +55,7 @@ def _run(cmd: list[str], timeout: int = 12, cwd: str | None = None) -> tuple[int
     # the pipe open, and reading it would then block long after the probed program has ended.
     try:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, creationflags=NOWIN)
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=cwd, **PC.tree_kwargs())
 
             def text(f: Any) -> str:
                 f.seek(0)
@@ -63,11 +64,7 @@ def _run(cmd: list[str], timeout: int = 12, cwd: str | None = None) -> tuple[int
             try:
                 rc = proc.wait(timeout)
             except subprocess.TimeoutExpired:
-                try:
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15, creationflags=NOWIN)
-                except Exception:
-                    pass
-                proc.kill()
+                PC.kill_tree(proc)
                 proc.wait(15)
                 return -2, text(out), "timeout"
             return rc, text(out), text(err)
@@ -92,8 +89,96 @@ class _MEMORYSTATUSEX(ctypes.Structure):
     ]
 
 
+def _read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def _linux_cpu(cpuinfo: str) -> tuple[str, int]:
+    """(model name, physical cores) from /proc/cpuinfo; cores 0 when the file names no core ids (VMs, many ARM boards)."""
+    name, cores = "", set()
+    phys = ""
+    for line in cpuinfo.splitlines():
+        key, _, val = line.partition(":")
+        key, val = key.strip(), val.strip()
+        if key == "model name" and not name:
+            name = val
+        elif key == "physical id":
+            phys = val
+        elif key == "core id":
+            cores.add((phys, val))
+    return name, len(cores)
+
+
+def _linux_mem(meminfo: str) -> tuple[float, float]:
+    """(total GB, available GB) from /proc/meminfo; kernels before 3.14 have no MemAvailable, then MemFree."""
+    kb: dict[str, int] = {}
+    for line in meminfo.splitlines():
+        m = re.match(r"(\w+):\s+(\d+)", line)
+        if m:
+            kb[m.group(1)] = int(m.group(2))
+    g = 1024 ** 2
+    return round(kb.get("MemTotal", 0) / g, 1), round(kb.get("MemAvailable", kb.get("MemFree", 0)) / g, 1)
+
+
+def _linux_os_name(os_release: str) -> str:
+    vals = {}
+    for line in os_release.splitlines():
+        k, _, v = line.partition("=")
+        vals[k.strip()] = v.strip().strip('"')
+    return vals.get("PRETTY_NAME") or vals.get("NAME") or "Linux"
+
+
+def _linux_nvidia_pci(lspci: str) -> str:
+    """The NVIDIA display device lspci lists (a card without a working driver), or ""."""
+    for line in lspci.splitlines():
+        if "NVIDIA" in line and ("VGA" in line or "3D controller" in line):
+            return line.split(": ", 1)[-1].strip()
+    return ""
+
+
+def package_install_cmd(pkg: str) -> str:
+    """The command that installs a system package with the distribution's package manager, or "" if unknown."""
+    for tool, cmd in (("apt-get", "sudo apt install"), ("dnf", "sudo dnf install"), ("pacman", "sudo pacman -S"),
+                      ("zypper", "sudo zypper install")):
+        if shutil.which(tool):
+            return f"{cmd} {pkg}"
+    return ""
+
+
+def build_tools_cmd() -> str:
+    """The command that installs a C compiler and the Python headers on this distribution, or "" if unknown."""
+    for tool, cmd in (("apt-get", "sudo apt install build-essential python3-dev"), ("dnf", "sudo dnf install gcc python3-devel"),
+                      ("pacman", "sudo pacman -S base-devel"), ("zypper", "sudo zypper install gcc python3-devel")):
+        if shutil.which(tool):
+            return cmd
+    return ""
+
+
+def missing_build_tools(py_exe: str = "") -> list[str]:
+    """Linux only: what Triton (it comes with PyTorch) lacks to compile its module on the first GPU run:
+    "compiler" and/or "headers" (Python.h of the venv's Python). Empty on Windows and when all is there."""
+    if PC.IS_WIN:
+        return []
+    out = [] if PC.c_compiler() else ["compiler"]
+    if py_exe:
+        code = "import os,sysconfig;print(os.path.isfile(os.path.join(sysconfig.get_paths()['include'],'Python.h')))"
+        rc, o, _ = _run([py_exe, "-I", "-c", code], timeout=20)
+        if rc == 0 and o.strip() == "False":
+            out.append("headers")
+    return out
+
+
 def probe_cpu() -> dict[str, Any]:
     """Probe CPU model name, logical threads, physical cores, and 64-bit capability."""
+    if not PC.IS_WIN:
+        name, physical = _linux_cpu(_read_text("/proc/cpuinfo"))
+        logical = os.cpu_count() or 0
+        return {"name": name or platform.processor() or "Unknown CPU", "physical_cores": physical or max(1, logical // 2),
+                "logical_threads": logical, "is_64bit": platform.machine().endswith("64") or sys.maxsize > 2 ** 32}
     name = ""
     try:
         import winreg
@@ -200,7 +285,9 @@ def evaluate_requirements(
         recs.append({"level": "warn", "key": "rec.cpu_low", "params": {"threads": threads}})
 
     # 5. VC++ & Tools
-    if not sys_info.get("vcpp_ok", True):
+    if not sys_info.get("vcpp_needed", True):
+        pass                                     # Linux has no Visual C++ runtime to check
+    elif not sys_info.get("vcpp_ok", True):
         checks["vcpp"] = {"level": "warn", "key": "req.vcpp_missing"}
         recs.append({"level": "warn", "key": "rec.vcpp_missing", "params": {}})
     else:
@@ -210,6 +297,11 @@ def evaluate_requirements(
         recs.append({"level": "info", "key": "rec.git_missing", "params": {}})
     if not tools.get("ffmpeg", {}).get("installed"):
         recs.append({"level": "info", "key": "rec.ffmpeg_missing", "params": {}})
+    # imageio-ffmpeg has no ffprobe; on Linux the distribution package is the simple way to get both
+    if not PC.IS_WIN and not tools.get("ffprobe", {}).get("installed"):
+        recs.append({"level": "warn", "key": "rec.ffprobe_missing", "params": {"cmd": package_install_cmd("ffmpeg") or "ffmpeg"}})
+    if not PC.IS_WIN and nvidia and not PC.c_compiler():
+        recs.append({"level": "warn", "key": "rec.build_tools_missing", "params": {"cmd": build_tools_cmd() or "gcc"}})
 
     # Overall tier
     if not nvidia or not cpu.get("is_64bit", True) or ram < 15.0 or vram < 7.5:
@@ -240,6 +332,12 @@ def evaluate_requirements(
 
 
 def probe_ram_and_os() -> dict[str, Any]:
+    if not PC.IS_WIN:
+        total_gb, avail_gb = _linux_mem(_read_text("/proc/meminfo"))
+        return {"os": platform.system(), "os_version": platform.version(), "os_release": platform.release(),
+                "os_pretty": _linux_os_name(_read_text("/etc/os-release")), "arch": platform.machine(),
+                "ram_total_gb": total_gb, "ram_avail_gb": avail_gb, "vcpp_ok": True, "vcpp_needed": False,
+                "launcher": PC.launcher("install"), "is_windows": False}
     total_gb = 0.0
     avail_gb = 0.0
     try:
@@ -264,6 +362,9 @@ def probe_ram_and_os() -> dict[str, Any]:
         "ram_total_gb": total_gb,
         "ram_avail_gb": avail_gb,
         "vcpp_ok": vcpp_ok,
+        "vcpp_needed": True,
+        "launcher": PC.launcher("install"),
+        "is_windows": True,
     }
 
 
@@ -294,8 +395,9 @@ def probe_gpu_and_cuda(manifest: dict[str, Any] | None = None) -> dict[str, Any]
     }
 
     # 1. Try nvidia-smi query
+    smi = PC.nvidia_smi()
     rc, out, _ = _run([
-        "nvidia-smi",
+        smi,
         "--query-gpu=name,memory.total,driver_version",
         "--format=csv,noheader,nounits",
     ], timeout=10)
@@ -320,14 +422,20 @@ def probe_gpu_and_cuda(manifest: dict[str, Any] | None = None) -> dict[str, Any]
                 res["driver_num"] = float(m.group(1))
 
         # Extract max CUDA version from nvidia-smi header (always English/numeric)
-        rc2, out2, _ = _run(["nvidia-smi"], timeout=10)
+        rc2, out2, _ = _run([smi], timeout=10)
         if rc2 == 0:
             mc = re.search(r"CUDA(?: UMD)? Version:\s*([0-9]+\.[0-9]+)", out2)
             if mc:
                 res["driver_cuda_max"] = mc.group(1)
 
-    # 2. Fallback WMI check if nvidia-smi failed (detects GPU without driver or AMD/Intel GPU)
-    if not res["nvidia_found"]:
+    # 2. Fallback if nvidia-smi failed (detects a GPU without driver): lspci on Linux, WMI on Windows
+    if not res["nvidia_found"] and not PC.IS_WIN:
+        rc_l, out_l, _ = _run(["lspci"], timeout=10)
+        name = _linux_nvidia_pci(out_l) if rc_l == 0 else ""
+        if name:
+            res["gpu_name"] = name
+            res["needs_driver_update"] = True
+    elif not res["nvidia_found"]:
         rc_w, out_w, _ = _run([
             "powershell", "-NoProfile", "-Command",
             "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion | ConvertTo-Json -Compress",
@@ -350,7 +458,8 @@ def probe_gpu_and_cuda(manifest: dict[str, Any] | None = None) -> dict[str, Any]
     # 3. Check optional CUDA Toolkit (nvcc)
     nvcc = shutil.which("nvcc")
     if not nvcc:
-        cands = sorted(glob.glob(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*\bin\nvcc.exe"), reverse=True)
+        pat = r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*\bin\nvcc.exe" if PC.IS_WIN else "/usr/local/cuda*/bin/nvcc"
+        cands = sorted(glob.glob(pat), reverse=True)
         nvcc = cands[0] if cands else None
     if nvcc:
         rc_n, out_n, _ = _run([nvcc, "--version"], timeout=8)
@@ -382,18 +491,9 @@ def _find_bin(name: str) -> str:
     hit = shutil.which(name)
     if hit:
         return hit
-    user = os.path.expanduser("~")
-    pats = [
-        os.path.join(STUDIO_DIR, ".installer_runtime", f"{name}.exe"),
-        os.path.join(STUDIO_DIR, ".installer_runtime", "**", f"{name}.exe"),
-        os.path.join(user, "AppData", "Local", "Microsoft", "WinGet", "Links", f"{name}.exe"),
-        os.path.join(user, "AppData", "Local", "Microsoft", "WinGet", "Packages", "**", f"{name}.exe"),
-        os.path.join(os.environ.get("ProgramFiles", SYS_DRIVE + "Program Files"), "Git", "cmd", f"{name}.exe"),
-        os.path.join(SYS_DRIVE, "ffmpeg", "bin", f"{name}.exe"),
-    ]
-    for pat in pats:
+    for pat in PC.tool_patterns(name, os.path.join(STUDIO_DIR, ".installer_runtime")):
         for p in glob.glob(pat, recursive=("**" in pat)):
-            if os.path.isfile(p):
+            if os.path.isfile(p) and (PC.IS_WIN or os.access(p, os.X_OK)):
                 return p
     return ""
 
@@ -427,9 +527,9 @@ def probe_path(path: str, *, warn_non_ascii: bool = False) -> dict[str, Any]:
             warnings.append("non_ascii_path")
 
     exists = os.path.isdir(norm)
-    if any(c in os.path.splitdrive(norm)[1] for c in '<>:"|?*'):
+    if PC.IS_WIN and any(c in os.path.splitdrive(norm)[1] for c in '<>:"|?*'):
         return {"valid": False, "path": norm, "exists": False, "writable": False, "free_gb": 0.0, "total_gb": 0.0,
-                "drive": os.path.splitdrive(norm)[0].upper(), "warnings": warnings + ["invalid_chars"]}
+                "drive": PC.volume_name(norm), "warnings": warnings + ["invalid_chars"]}
     # Find nearest existing ancestor for disk usage & write test
     anc = norm
     while anc and not os.path.exists(anc):
@@ -469,7 +569,7 @@ def probe_path(path: str, *, warn_non_ascii: bool = False) -> dict[str, Any]:
         "writable": writable,
         "free_gb": free_gb,
         "total_gb": total_gb,
-        "drive": os.path.splitdrive(norm)[0].upper(),
+        "drive": PC.volume_name(norm),
         "warnings": warnings,
     }
 
@@ -908,17 +1008,10 @@ def _resolve_python_exe(path: str) -> str:
     raw = (path or "").strip().strip('"').strip("'")
     if not raw:
         return ""
-    if os.path.isfile(raw) and raw.lower().endswith(".exe"):
+    if PC.is_python_file(raw):
         return os.path.normpath(os.path.abspath(raw))
     if os.path.isdir(raw):
-        for rel in (
-            os.path.join("Scripts", "python.exe"),
-            "python.exe",
-            os.path.join("python_embeded", "python.exe"),
-            os.path.join("venv", "Scripts", "python.exe"),
-            os.path.join(".venv", "Scripts", "python.exe"),
-        ):
-            cand = os.path.join(raw, rel)
+        for cand in PC.python_candidates(raw):
             if os.path.isfile(cand):
                 return os.path.normpath(os.path.abspath(cand))
     return ""
@@ -1039,10 +1132,10 @@ def discover_venvs(existing_env: dict[str, str] | None = None) -> list[dict[str,
     if existing_env and existing_env.get("STUDIO_PYTHON"):
         candidates.append(existing_env["STUDIO_PYTHON"])
     candidates.extend([
-        os.path.join(STUDIO_DIR, "venv", "Scripts", "python.exe"),
-        os.path.join(PARENT_DIR, "venv", "Scripts", "python.exe"),
+        PC.venv_python(os.path.join(STUDIO_DIR, "venv")),
+        PC.venv_python(os.path.join(PARENT_DIR, "venv")),
         os.path.join(PARENT_DIR, "python_embeded", "python.exe"),
-        os.path.join(STUDIO_DIR, ".venv", "Scripts", "python.exe"),
+        PC.venv_python(os.path.join(STUDIO_DIR, ".venv")),
     ])
     seen: set[str] = set()
     found = []
@@ -1050,7 +1143,7 @@ def discover_venvs(existing_env: dict[str, str] | None = None) -> list[dict[str,
         exe = _resolve_python_exe(c)
         if not exe:
             continue
-        k = exe.lower()
+        k = os.path.normcase(exe)
         if k in seen:
             continue
         seen.add(k)
@@ -1064,7 +1157,7 @@ def venv_root(python_exe: str) -> str:
     exe = os.path.abspath(python_exe) if python_exe else ""
     scripts = os.path.dirname(exe)
     root = os.path.dirname(scripts)
-    if os.path.basename(scripts).lower() == "scripts" and os.path.isfile(os.path.join(root, "pyvenv.cfg")):
+    if os.path.normcase(os.path.basename(scripts)) == os.path.normcase(PC.venv_bin()) and os.path.isfile(os.path.join(root, "pyvenv.cfg")):
         return root
     return ""
 

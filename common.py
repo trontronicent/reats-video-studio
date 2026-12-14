@@ -8,11 +8,12 @@ import asyncio, collections, glob, json, os, subprocess, threading, time, urllib
 import psutil
 
 import config as CFG
+import platform_compat as PC
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 COMFY = CFG.get_str("COMFYUI_DIR", os.path.join(ROOT, "ComfyUI"))
-PY = CFG.get_str("STUDIO_PYTHON", os.path.join(ROOT, "venv", "Scripts", "python.exe"))
+PY = CFG.get_str("STUDIO_PYTHON", PC.venv_python(os.path.join(ROOT, "venv")))
 OUT = os.path.realpath(CFG.get_str("STUDIO_OUTPUT_DIR", os.path.join(COMFY, "output")))
 INP = os.path.realpath(os.path.join(COMFY, "input"))
 RESULTS = os.path.join(HERE, "results")
@@ -23,7 +24,7 @@ try:
 except OSError:
     VERSION = ""                             # a missing label must not keep the studio from starting
 G = 2 ** 30
-NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NOWIN = PC.NOWIN
 CLIENT_ID = uuid.uuid4().hex
 
 LK = threading.RLock()
@@ -91,7 +92,7 @@ def touch(*paths):
 
 
 def find_bin(name):
-    """Locate ffmpeg/ffprobe via .env override, PATH, imageio-ffmpeg, or common Windows paths."""
+    """Locate ffmpeg/ffprobe via .env override, PATH, imageio-ffmpeg, or the usual install folders outside PATH."""
     import glob, shutil
     env_key = "FFMPEG_PATH" if name == "ffmpeg" else ("FFPROBE_PATH" if name == "ffprobe" else "")
     if env_key:
@@ -109,17 +110,32 @@ def find_bin(name):
                 return p
         except Exception:
             pass
-    pats = [os.path.join(os.environ.get("SystemDrive", "C:") + os.sep, "ffmpeg", "bin", name + ".exe")]
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    if local_app:                            # winget installs ffmpeg per user, outside PATH until the next login
-        winget = os.path.join(glob.escape(local_app), "Microsoft", "WinGet")
-        pats[:0] = [os.path.join(winget, "Links", name + ".exe"),
-                    os.path.join(winget, "Packages", "Gyan.FFmpeg*", "**", "bin", name + ".exe")]
-    for pat in pats:
+    for pat in PC.ffmpeg_patterns(name):
         for p in glob.glob(pat, recursive=True):
             if os.path.isfile(p):
                 return p
     return name
+
+
+_FILTER_OPT = {}
+
+
+def filter_script_opt(ffmpeg):
+    """The option that reads a filter graph from a file. FFmpeg 7 and newer take "-/filter_complex"; 6.x and older
+    (Ubuntu 24.04 and Debian 12 ship 6.1 and 5.1) only know -filter_complex_script. Git builds without a version
+    number are taken as new."""
+    opt = _FILTER_OPT.get(ffmpeg)
+    if opt is None:
+        import re
+        try:
+            r = subprocess.run([ffmpeg, "-hide_banner", "-version"], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=20, creationflags=NOWIN)
+            m = re.search(r"version\s+n?(\d+)\.", r.stdout)
+            opt = "-filter_complex_script" if m and int(m.group(1)) < 7 else "-/filter_complex"
+        except (OSError, subprocess.SubprocessError):
+            opt = "-/filter_complex"
+        _FILTER_OPT[ffmpeg] = opt
+    return opt
 
 
 def record_error(source, info):
@@ -159,6 +175,13 @@ def classify_error(err, context=""):
             "key": "err.ram_oom", "params": {}, "text": "System RAM exhausted or native memory crash",
             "hint_key": "err.hint_ram_oom", "hint_params": {},
             "detail": raw[:1000], "category": "ram_oom",
+        }
+    # Linux: Triton (part of PyTorch) compiles a module on the first GPU run; "Python.h: No such file" is not a model
+    if "failed to find c compiler" in low or "python.h" in low:
+        return {
+            "key": "err.build_tools", "params": {}, "text": "C compiler or Python headers missing",
+            "hint_key": "err.hint_build_tools", "hint_params": {},
+            "detail": raw[:1000], "category": "setup",
         }
     if any(k in low for k in ("filenotfounderror", "no such file", "model not found", "does not exist", "value_not_in_list")):
         return {
@@ -204,7 +227,7 @@ def release(owner):
 def gpu():
     try:
         res = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
+            [PC.nvidia_smi(), "--query-gpu=memory.used,memory.total,utilization.gpu", "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=10, creationflags=NOWIN,
         )
         if res.returncode != 0 or not res.stdout.strip():
@@ -468,7 +491,12 @@ def _is_ours(p):
 
 
 def _listeners(port):
-    return [c for c in psutil.net_connections(kind="tcp") if c.laddr and c.laddr.port == port and c.status == "LISTEN" and c.pid]
+    """Listening sockets on port. Linux shows no pid for sockets of other users, those stay in the list (pid None)."""
+    try:
+        conns = psutil.net_connections(kind="tcp")
+    except psutil.AccessDenied:            # not allowed to look: ComfyUI's own bind error will tell
+        return []
+    return [c for c in conns if c.laddr and c.laddr.port == port and c.status == "LISTEN"]
 
 
 def free_port(port):
@@ -479,6 +507,8 @@ def free_port(port):
         if not ls:
             return
         for c in ls:
+            if not c.pid:                  # another user's program (Linux hides its pid)
+                raise Msg("err.port_foreign", "Port {port} is used by a foreign process ({exe}) - choose another port", port=port, exe="?")
             p = psutil.Process(c.pid)
             if not _is_ours(p):
                 raise Msg("err.port_foreign", "Port {port} is used by a foreign process ({exe}) - choose another port", port=port, exe=(p.exe() or "?"))
@@ -540,7 +570,7 @@ def start_server(port, args=""):
     while True:
         if not server_alive():
             tail = tail_server_log(15)
-            raise Msg("err.start_failed", "ComfyUI failed to start (see results\\server_*.log)",
+            raise Msg("err.start_failed", "ComfyUI failed to start (see results/server_*.log)",
                       hint_key="err.hint_start_failed", detail=tail)
         try:
             api("/system_stats", timeout=3)

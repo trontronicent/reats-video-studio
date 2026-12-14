@@ -8,6 +8,7 @@ import hashlib, os, re, subprocess, threading
 import common as C
 import editor
 import editor_export
+import platform_compat as PC
 from common import Msg, log
 
 MIN_H, MAX_H = 144, 1440
@@ -133,8 +134,8 @@ def run(j):
         if j["drop"]:
             return
         j["status"] = "running"
-        p = j["proc"] = subprocess.Popen(command(j["src"], part, j["h"]), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+        cmd, low = PC.low_priority(command(j["src"], part, j["h"]))
+        p = j["proc"] = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **low)
     err = []
     t = threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True)
     t.start()

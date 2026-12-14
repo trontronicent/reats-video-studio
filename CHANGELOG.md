@@ -34,6 +34,28 @@ Everything since 0.8.0.
   ComfyUI folder shows where it goes instead of an error, models without a download source say which folder they belong
   in, the summary shows translated values, long paths wrap, and the remaining English labels and dialogs are translated.
 
+### Linux (preview)
+
+- **New:** the studio and the installer also run on Linux x86_64. `./install.sh` does what `install.bat` does: it
+  fetches its own Python when needed, never uses `sudo`, and opens the wizard in the browser, or only prints the address
+  when there is no desktop. The installer writes `start_video_studio.sh`, and releases also come as `.tar.gz`, which
+  keeps the executable bits. So far this is tested on Ubuntu 24.04 under WSL2 with an RTX 4090: installation and venv
+  repair to CUDA PyTorch, video generation with LTX 2.3, the editor with export, the media library, cleanup and the
+  trash, diagnostics and all tests. The Image Studio, face swap and SeedVR2 are not yet tried on Linux.
+- **Platform details:** venvs use `bin/python`, the studio and ComfyUI run in their own process group and stop together,
+  the folder picker uses zenity or kdialog, the installer shows Linux hints for missing tools and the NVIDIA driver,
+  and the disk space note names the mount point. Diagnostics hide the user name under `/home` as well. The GPU is also
+  found under WSL when `nvidia-smi` is not on the PATH (`su -`, services). PyTorch on Linux needs a C compiler and the
+  Python headers on the first GPU run: the installer checks for them, and the error in the studio now says what to
+  install instead of a raw message.
+- **Fixes found on the way, which help on Windows too:** on a slow connection large packages such as the CUDA
+  libraries no longer time out and start again from zero (fewer parallel downloads, more patience), exports work with FFmpeg 6 (older FFmpeg needs a different
+  option for long filter scripts), uploads named with a full Windows path keep only the file name, library entries
+  with backslashes are found again, and texts no longer speak of "Windows" or show `\` paths where they mean any system.
+- **Tests:** `tests/run_tests.sh` with `--ui` and `--only-ui` runs the same suite on Linux, the browser tests use
+  Chromium there. A test that wrote into the real studio folder and a hidden order dependency between two browser tests
+  are fixed.
+
 ### Start, configuration and security
 
 - **Sturdier start:** `.env` is read correctly however it was saved (UTF-16, spaces around `=`, inline comments), a second

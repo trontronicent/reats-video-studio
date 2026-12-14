@@ -14,6 +14,7 @@ import time
 import zipfile
 from typing import Any
 
+import platform_compat as PC
 from installer import envfile
 
 TAIL_BYTES = 256 * 1024
@@ -33,7 +34,7 @@ What is inside:
 What is NOT inside:
 - the HuggingFace token or any other secret (only whether one is set)
 - prompts, pictures, videos or your library
-- your Windows user name: the home folder is written as %USERPROFILE%
+- your user name: the home folder is written as {home}
 
 Log lines can still contain file names. Open the files and check them
 before you share the ZIP if that matters to you.
@@ -48,13 +49,18 @@ def _home_variants() -> list[str]:
     return sorted(out, key=len, reverse=True)
 
 
+def home_mark() -> str:
+    """What the home folder becomes: the Windows variable, or ~ as on a Linux shell."""
+    return "%USERPROFILE%" if PC.IS_WIN else "~"
+
+
 def anonymize(text: str) -> str:
     """The user's home folder (in every spelling a path can take) becomes %USERPROFILE%, case-insensitively."""
     for h in _home_variants():
-        text = re.sub(re.escape(h), "%USERPROFILE%", text, flags=re.I)
-    user = os.environ.get("USERNAME") or ""
-    if len(user) >= 3:            # leftovers such as C:/Users/<name> in a log line written by another tool
-        text = re.sub(r"(?i)([\\/]Users[\\/]+)" + re.escape(user) + r"(?=[\\/\"'\s]|$)", r"\1%USERNAME%", text)
+        text = re.sub(re.escape(h), home_mark(), text, flags=re.I)
+    user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    if len(user) >= 3:            # leftovers such as C:/Users/<name> or /home/<name> in a log line written by another tool
+        text = re.sub(r"(?i)([\\/](?:Users|home)[\\/]+)" + re.escape(user) + r"(?=[\\/\"'\s]|$)", r"\1%USERNAME%", text)
     return text
 
 
@@ -104,7 +110,7 @@ def build(parts: dict[str, Any], source: str) -> bytes:
     contents = "\n".join("- " + n for n in sorted(files))
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("README.txt", README.format(created=created, source=source, contents=contents))
+        z.writestr("README.txt", README.format(created=created, source=source, contents=contents, home=home_mark()))
         for name, text in sorted(files.items()):
             z.writestr(name, text)
     return buf.getvalue()

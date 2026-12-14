@@ -3,6 +3,7 @@ history, named drafts, preferences, uploaded source images and the image fitting
 import base64, glob, hashlib, io, json, os, re, shutil, subprocess, time, uuid
 
 import common as C
+import platform_compat as PC
 from common import LK, Msg, log
 
 DIR = os.path.join(C.HERE, "drafts")
@@ -255,7 +256,7 @@ def save_image_bytes(name, raw, ext):
     grabbed = lineage.frame_origin(name)
     if grabbed:
         lineage.record_origin(fn, grabbed)
-    return {"file": fn, "w": w, "h": h, "name": os.path.basename(name or "image")[:60]}
+    return {"file": fn, "w": w, "h": h, "name": (PC.client_name(name) or "image")[:60]}
 
 
 def image_info(name):
@@ -427,7 +428,7 @@ def save_audio_upload(name, data_url):
         if os.path.exists(f):
             os.remove(f)
         raise Msg("err.audio_type", "Only WAV / MP3 / FLAC / OGG audio files are accepted")
-    return {"file": fn, "name": os.path.basename(name or "audio")[:60], **info}
+    return {"file": fn, "name": (PC.client_name(name) or "audio")[:60], **info}
 
 
 def audio_info(name):

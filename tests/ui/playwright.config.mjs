@@ -3,7 +3,8 @@
 // so two tests switching languages on one shared studio would disturb each other.
 import { defineConfig } from "@playwright/test";
 
-const browser = process.env.UI_BROWSER === "chromium" ? {} : { channel: "msedge" };   // Edge is on every Windows PC
+// Edge is on every Windows PC; elsewhere Playwright's own Chromium (npx playwright install chromium)
+const browser = process.env.UI_BROWSER === "chromium" || process.platform !== "win32" ? {} : { channel: "msedge" };
 const at = (width, height) => ({ viewport: { width, height } });
 // UI_LIB=real: a copy of the real library lists (800+ entries, no media files). The flows expect the fixed test media,
 // so only the smoke checks run in that mode.

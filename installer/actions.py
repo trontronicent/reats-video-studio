@@ -22,9 +22,10 @@ import zipfile
 from typing import Any, Callable
 
 import modelpaths
+import platform_compat as PC
 from installer import cleanup_settings as CS, envfile, models as M, probes as P
 
-NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NOWIN = PC.NOWIN
 INSTALLER_DIR = P.INSTALLER_DIR
 STUDIO_DIR = P.STUDIO_DIR
 KLEIN_CONVERTER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "klein_convert.py")
@@ -125,9 +126,7 @@ def parse_port(value: Any, default: int) -> int | None:
 
 
 def is_full_path(path: str) -> bool:
-    p = (path or "").strip().strip('"').strip("'")
-    drive, rest = os.path.splitdrive(p)
-    return bool(drive) and rest.startswith(("\\", "/")) and not any(c in rest for c in '<>:"|?*')
+    return PC.is_full_path(path)
 
 
 def _non_empty_dir(path: str) -> bool:
@@ -272,9 +271,9 @@ def validate_install_request(cfg: dict[str, Any], manifest: dict[str, Any], has_
                 elif _non_empty_dir(raw):
                     if not os.path.isfile(os.path.join(raw, "pyvenv.cfg")):
                         err("val.venv_dir_not_empty", path=vp["path"])
-                    elif not _runs(os.path.join(raw, "Scripts", "python.exe")):
+                    elif not _runs(PC.venv_python(raw)):
                         err("val.venv_broken", path=vp["path"])
-                    elif (wrong := _wrong_python(os.path.join(raw, "Scripts", "python.exe"), manifest)):
+                    elif (wrong := _wrong_python(PC.venv_python(raw), manifest)):
                         err("val.venv_wrong_python", path=vp["path"], ver=wrong)
                     else:
                         warn("val.venv_reuse", path=vp["path"])
@@ -457,18 +456,48 @@ def _force_rmtree(path: str) -> None:
         shutil.rmtree(path, onerror=_writable)
 
 
+def _process_iter() -> list[Any] | None:
+    """Running processes as objects with .info {pid, exe, cmdline}, or None when this system cannot tell. The installer
+    has no psutil, so Linux is read from /proc; Windows needs nothing, there the rename of a venv in use fails."""
+    if PC.IS_WIN or not os.path.isdir("/proc"):
+        return None
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            exe = os.readlink(f"/proc/{d}/exe")
+        except OSError:
+            exe = ""
+        try:
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                cmd = [c.decode("utf-8", "replace") for c in f.read().split(b"\0") if c]
+        except OSError:
+            cmd = []
+        out.append(type("Proc", (), {"info": {"pid": int(d), "exe": exe, "cmdline": cmd}})())
+    return out
+
+
+def venv_users(root: str) -> list[int]:
+    """Pids of processes running from the venv in root. On Linux the venv python is a link to the system one, so the
+    process shows the system exe; the command line still names the venv. [] when nothing runs or nobody can tell."""
+    procs = _process_iter()
+    if not procs:
+        return []
+    base = os.path.normcase(os.path.abspath(root)) + os.sep
+    me = os.getpid()
+    hits = []
+    for p in procs:
+        info = getattr(p, "info", None) or {}
+        cands = [info.get("exe") or ""] + list((info.get("cmdline") or [])[:1])
+        if info.get("pid") != me and any(c and os.path.normcase(os.path.abspath(c)).startswith(base) for c in cands):
+            hits.append(info["pid"])
+    return hits
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     """uv and git start child processes; terminating only the parent leaves them running and holding the output pipe."""
-    if proc.poll() is None:
-        try:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, timeout=15, creationflags=NOWIN)
-        except Exception:
-            pass
-    if proc.poll() is None:
-        try:
-            proc.kill()
-        except OSError:
-            pass
+    PC.kill_tree(proc)
 
 
 class JobRunner:
@@ -566,6 +595,13 @@ class JobRunner:
             _kill_tree(proc)
         return True
 
+    def kill_active(self) -> None:
+        """End the running command's process tree (the installer itself is ending)."""
+        with self.lock:
+            proc = self._active_proc
+        if proc:
+            _kill_tree(proc)
+
     def check_cancelled(self) -> None:
         if self._cancel.is_set():
             raise CancelledError("Cancelled by user")
@@ -575,10 +611,14 @@ class JobRunner:
         self.log("$ " + " ".join("***" if c.startswith("hf_") else c for c in cmd))
         proc_env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONPATH", "PYTHONHOME")}
         proc_env["PYTHONIOENCODING"] = "utf-8:replace"
+        # On a slow line uv's defaults (50 parallel downloads, 30 s without data) make large wheels such as the CUDA
+        # libraries time out and start again from zero, over and over. Fewer streams and more patience; own values win.
+        for k, v in (("UV_CONCURRENT_DOWNLOADS", "4"), ("UV_HTTP_TIMEOUT", "300"), ("PIP_DEFAULT_TIMEOUT", "120")):
+            proc_env.setdefault(k, v)
         if env:
             proc_env.update(env)
         proc = subprocess.Popen(cmd, cwd=cwd, env=proc_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
+                                stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **PC.tree_kwargs())
         self._tail.clear()
         with self.lock:
             self._active_proc = proc
@@ -757,6 +797,8 @@ class JobRunner:
 
     # ------------------------------------------------------------------ CUDA Download & Launch
     def start_cuda_download(self, manifest: dict[str, Any]) -> dict[str, Any]:
+        if not PC.IS_WIN:                       # Linux: the driver comes from the distribution, PyTorch brings its CUDA
+            return {"ok": False, "error": "windows_only"}
         url = (manifest.get("cuda_downloads") or {}).get("toolkit_direct_win11", "")
         if not url:
             return {"ok": False, "error": "no_cuda_url"}
@@ -795,6 +837,8 @@ class JobRunner:
 
     def launch_cuda_installer(self) -> dict[str, Any]:
         p = self.cuda_download_path
+        if not PC.IS_WIN:
+            return {"ok": False, "error": "windows_only"}
         if not p or not os.path.isfile(p):
             return {"ok": False, "error": "installer_not_downloaded"}
         try:
@@ -918,6 +962,9 @@ class JobRunner:
             if key:
                 raise make_error("venv_unsafe", {"path": venv_dir}, key)
             self._set_step("venv", detail=root)
+            users = venv_users(root)            # Linux renames a venv in use without complaint: ask first
+            if users:
+                raise make_error("venv_in_use", {"path": root}, f"still used by process {', '.join(map(str, users))}")
             old = f"{root}.old-{int(time.time())}"
             if os.path.isdir(root):
                 self.log(f"Moving old venv aside for a clean recreate: {root}")
@@ -930,9 +977,9 @@ class JobRunner:
                     os.rename(old, root)
                 raise
             _force_rmtree(old)
-            return os.path.join(root, "Scripts", "python.exe")
+            return PC.venv_python(root)
         if cfg.get("venv_action", "create") == "create":
-            exe = os.path.join(venv_dir, "Scripts", "python.exe")
+            exe = PC.venv_python(venv_dir)
             if os.path.isfile(os.path.join(venv_dir, "pyvenv.cfg")) and _runs(exe):
                 self.log(f"Reusing the existing venv: {venv_dir}")
                 return exe
@@ -1279,6 +1326,8 @@ class JobRunner:
                 issues.append(("verify.no_torch", {}))
             elif not torch.get("cuda_available"):
                 issues.append(("verify.no_cuda", {"ver": torch.get("version", "?")}))
+            elif P.missing_build_tools(py_exe):
+                issues.append(("verify.build_tools", {"cmd": P.build_tools_cmd() or "gcc"}))
         comfy = P.probe_comfyui(comfy_dir, port=comfy_port, manifest=manifest) if comfy_dir else {"ok": False, "error": "empty"}
         if not comfy.get("exists") or comfy.get("error"):
             issues.append(("verify.no_comfy", {"path": comfy_dir or "-"}))
@@ -1426,11 +1475,12 @@ class JobRunner:
         settings_res = _write_cleanup_settings(cfg, mode)
         self._set_step("config", pct=65, detail="Syncing extra_model_paths.yaml")
         yaml_res = M.sync_extra_model_paths(comfy_dir, search_paths)
-        self._set_step("config", pct=90, detail="Generating start_video_studio.bat")
+        start_name = PC.launcher("start_video_studio")
+        self._set_step("config", pct=90, detail=f"Generating {start_name}")
         launcher = _write_studio_launcher(STUDIO_DIR)
         self._set_step("config", status="done", pct=100, detail=".env & launcher updated")
-        self.milestone("done", "ms.config_done", detail=".env · extra_model_paths.yaml · start_video_studio.bat",
-                       log_text="✓ Configuration & launcher done (.env, extra_model_paths.yaml, start_video_studio.bat)")
+        self.milestone("done", "ms.config_done", detail=f".env · extra_model_paths.yaml · {start_name}",
+                       log_text=f"✓ Configuration & launcher done (.env, extra_model_paths.yaml, {start_name})")
 
         # 7. Final health check: report what is still missing instead of always claiming success
         self._set_step("verify", status="running", pct=50, detail="Verifying installation...")
@@ -1544,9 +1594,58 @@ exit /b %errorlevel%
 """
 
 
+LAUNCHER_SH = r"""#!/usr/bin/env bash
+# Starts Reat's Video Studio (written by the installer; it reads .env on every start, so it never goes stale).
+set -u
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$DIR" || exit 1
+export LC_ALL="${LC_ALL:-C.UTF-8}"
+. "$DIR/installer/read_env.sh" || exit 1
+
+# Without a desktop (SSH, systemd, autostart) nobody sees a browser or answers the repair installer.
+INTERACTIVE=""
+if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || [ -t 0 ]; then INTERACTIVE=1; fi
+
+repair() {
+    echo "[Reat's Video Studio] Cannot start: $1."
+    [ -n "${STUDIO_PYTHON:-}" ] && echo "    "$STUDIO_PYTHON""
+    [ -n "$INTERACTIVE" ] || exit 1
+    echo "[Reat's Video Studio] Opening the visual installer to repair it..."
+    exec bash "$DIR/install.sh"
+}
+
+ENV_FILE="$DIR/.env"
+[ -f "$ENV_FILE" ] || ENV_FILE="$DIR/../.env"
+STUDIO_PYTHON="$(env_value "$ENV_FILE" STUDIO_PYTHON)"
+if [ -z "$STUDIO_PYTHON" ]; then
+    for c in "$DIR/venv/bin/python" "$DIR/../venv/bin/python"; do
+        if [ -e "$c" ]; then STUDIO_PYTHON="$c"; break; fi
+    done
+fi
+[ -n "$STUDIO_PYTHON" ] || repair "no Python environment is configured"
+# STUDIO_PYTHON may also name the venv folder
+[ -d "$STUDIO_PYTHON" ] && [ -e "$STUDIO_PYTHON/bin/python" ] && STUDIO_PYTHON="$STUDIO_PYTHON/bin/python"
+[ -e "$STUDIO_PYTHON" ] || repair "this Python does not exist"
+[ -f "$STUDIO_PYTHON" ] && [ -x "$STUDIO_PYTHON" ] || repair "this is not a working Python"
+"$STUDIO_PYTHON" -I -c "pass" >/dev/null 2>&1 || repair "this is not a working Python"
+
+ARGS=()
+# without a display Python's webbrowser would start a text browser (lynx, w3m) inside this terminal
+[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || ARGS+=(--no-browser)
+exec "$STUDIO_PYTHON" -I "$DIR/installer/launch.py" "${ARGS[@]}"
+"""
+
+
 def _write_studio_launcher(studio_dir: str) -> str:
-    """Generate a portable start_video_studio.bat inside video_studio/ that reads .env dynamically."""
-    bat_path = os.path.join(studio_dir, "start_video_studio.bat")
-    with open(bat_path, "w", encoding="utf-8", newline="\r\n") as f:
-        f.write(LAUNCHER)
-    return bat_path
+    """Generate a portable start_video_studio.bat (Windows) or start_video_studio.sh (Linux, executable) inside
+    video_studio/ that reads .env dynamically."""
+    if PC.IS_WIN:
+        bat_path = os.path.join(studio_dir, "start_video_studio.bat")
+        with open(bat_path, "w", encoding="utf-8", newline="\r\n") as f:
+            f.write(LAUNCHER)
+        return bat_path
+    sh_path = os.path.join(studio_dir, "start_video_studio.sh")
+    with open(sh_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(LAUNCHER_SH)
+    os.chmod(sh_path, 0o755)
+    return sh_path

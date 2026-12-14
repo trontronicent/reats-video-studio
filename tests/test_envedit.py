@@ -5,6 +5,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
@@ -219,16 +220,34 @@ class TestEnvEndpoints(EnvSandbox):
         self.assertEqual(self.base(), base)
 
     def test_open_installer_refuses_without_desktop(self):
-        saved = os.environ.get("USERPROFILE")
-        os.environ["USERPROFILE"] = r"C:\Windows\system32\config\systemprofile"
-        try:
+        import platform_compat as PC
+        with mock.patch.object(PC, "has_desktop", return_value=False), mock.patch("subprocess.Popen") as popen:
             code, err = self.call("POST", "/api/settings/open_installer", {})
-        finally:
-            if saved is None:
-                os.environ.pop("USERPROFILE", None)
-            else:
-                os.environ["USERPROFILE"] = saved
         self.assertEqual((code, err["key"]), (400, "err.installer_no_desktop"))
+        self.assertEqual(err["params"]["launcher"], PC.launcher("install"))
+        popen.assert_not_called()
+
+    def test_open_installer_on_linux(self):
+        import platform_compat as PC
+        with mock.patch.object(PC, "IS_WIN", False), mock.patch.object(PC, "has_desktop", return_value=True), \
+                mock.patch.object(PC, "terminal_command", return_value=None), mock.patch("subprocess.Popen") as popen:
+            code, err = self.call("POST", "/api/settings/open_installer", {})
+        self.assertEqual((code, err["key"], err["params"]["launcher"]), (400, "err.installer_no_terminal", "install.sh"))
+        popen.assert_not_called()
+        with mock.patch.object(PC, "IS_WIN", False), mock.patch.object(PC, "has_desktop", return_value=True), \
+                mock.patch.object(PC, "terminal_command", side_effect=lambda argv: ["term", "-e", *argv]), \
+                mock.patch("subprocess.Popen") as popen:
+            code, body = self.call("POST", "/api/settings/open_installer", {})
+        self.assertEqual((code, body), (200, {"ok": True}))
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[:3], ["term", "-e", "bash"])
+        self.assertTrue(argv[3].endswith("install.sh"))
+        self.assertTrue(popen.call_args.kwargs.get("start_new_session"))
+
+    def test_platform_route(self):
+        import platform_compat as PC
+        code, body = self.call("GET", "/api/platform")
+        self.assertEqual((code, body["launcher"]), (200, PC.launcher("install")))
 
 
 if __name__ == "__main__":

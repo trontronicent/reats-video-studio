@@ -56,7 +56,7 @@ class TestStudioZip(unittest.TestCase):
         blob = "\n".join(files.values())
         self.assertNotIn("hf_supersecretvalue", blob)
         self.assertNotIn(os.path.expanduser("~"), blob)
-        self.assertIn("%USERPROFILE%", files["comfyui_log.txt"])
+        self.assertIn(DG.home_mark(), files["comfyui_log.txt"])
         self.assertIn("HF_TOKEN=<set, hidden>", files["env.txt"])
         system = json.loads(files["system.json"])
         self.assertEqual((system["ram_gb"], system["gpu"]["name"]), (64, "RTX"))
@@ -137,7 +137,7 @@ class TestInstallerZip(unittest.TestCase):
         self.assertRegex(name, r"^reats-video-studio-installer-diagnostics-")
         choices = json.loads(files["wizard_choices.json"])
         self.assertEqual(list(choices), ["comfy_dir"])
-        self.assertTrue(choices["comfy_dir"].startswith("%USERPROFILE%"))
+        self.assertTrue(choices["comfy_dir"].startswith(DG.home_mark()))
         probes = json.loads(files["installer.json"])["probes"]
         self.assertNotIn("existing_env", probes)
         self.assertNotIn("manifest", probes)

@@ -2,7 +2,7 @@
 
 [Deutsch](README.de.md)
 
-A local web app for AI video and images on Windows, built on ComfyUI and LTX 2.3.
+A local web app for AI video and images on Windows (Linux is new, see [Linux](#linux)), built on ComfyUI and LTX 2.3.
 Everything runs on your own computer: no account, no cloud, no upload.
 
 **Status: beta (0.8.5).** Things can still break. Please report what you run into
@@ -23,7 +23,7 @@ Everything runs on your own computer: no account, no cloud, no upload.
 
 | | Minimum | Recommended |
 |---|---|---|
-| System | Windows 10 or 11, 64 bit | Windows 11 |
+| System | Windows 10 or 11, 64 bit, or Linux x86_64 (see [Linux](#linux)) | Windows 11 |
 | GPU | NVIDIA with 12 GB VRAM (8 GB works, but tight) | 24 GB VRAM (16 GB is good) |
 | Driver | NVIDIA 550 or newer | 580 or newer |
 | RAM | 32 GB | 64 GB (RAM is the real limit for long videos) |
@@ -57,13 +57,49 @@ Measured on an RTX 4090 (24 GB) with 64 GB RAM: 1280x704 up to 16 seconds per cl
 4. At the end, start the studio with the launcher the installer created. It opens at
    `http://127.0.0.1:8190`. ComfyUI runs in the background on port 8189.
 
+### Linux
+
+Linux support is new. So far it has been tested on Ubuntu 24.04 under WSL2 with an RTX 4090: the
+installer, video generation with LTX 2.3, the editor with export, the media library, cleanup and the
+tests run there. The Image Studio, face swap and SeedVR2 have not been tried on Linux yet. The steps
+are the same, only the scripts differ:
+
+1. Get the studio as **`reats-video-studio-<version>.tar.gz`** (keeps the executable bit) or with
+   `git clone`.
+2. Install the system tools once: `sudo apt install git ffmpeg curl build-essential python3-dev`
+   (Fedora: `sudo dnf install git ffmpeg curl gcc python3-devel`). The compiler and the Python headers
+   are needed because PyTorch on Linux builds a small module on the first GPU run; without them every
+   generation stops with "Failed to find C compiler". The NVIDIA driver must already be working (`nvidia-smi`).
+3. Run **`./install.sh`** in the studio folder. Like `install.bat` it fetches its own Python into
+   `.installer_runtime/` when needed and never uses `sudo`. Without a desktop (SSH) it only prints
+   the address, open it in a browser on the same machine or through an SSH tunnel.
+4. Start the studio with **`./start_video_studio.sh`**, which the installer creates.
+
+Good to know:
+
+- **Folder picker:** the installer's **Browse** button uses `zenity` (GNOME and most desktops) or
+  `kdialog` (KDE). Without them, or without a desktop, type the path into the field.
+- **FFmpeg** from the distribution is fine, version 6 (Ubuntu 24.04) works as well as newer ones.
+- **WSL2:** run the studio inside WSL and open `http://127.0.0.1:8190` in your Windows browser.
+  Keep the studio, the venv and ComfyUI in the Linux file system (`~`), not under `/mnt/c`. Models
+  that already live on a Windows drive can be added as a model search path (for example
+  `/mnt/d/AI/models`), then nothing is downloaded twice, but the first job after a ComfyUI start reads
+  the weights through that slow bridge and takes several minutes; later jobs run at full speed. WSL only
+  gets half of the RAM by default, raise `memory=` in `%UserProfile%\.wslconfig` if jobs run out of memory.
+- **Updating and repairing** works as on Windows, with `./install.sh` in place of `install.bat`.
+
+The CUDA Toolkit download in the installer is Windows only. On Linux the studio relies on the
+CUDA libraries that come with the PyTorch wheels; whether that is enough everywhere is still
+part of the pending GPU test.
+
 ## Which download?
 
 | | ZIP from the releases | Git clone |
 |---|---|---|
 | For whom | everyone who simply wants to **use** the studio | everyone who wants to **develop** or **run the tests** |
 | Contains | the studio and the installer | all of that, plus the `tests\` folder and the helper scripts in `tools\` |
-| Needs | nothing extra | [Git for Windows](https://git-scm.com/download/win) |
+| Needs | nothing extra | [Git for Windows](https://git-scm.com/download/win), on Linux `git` from the package manager |
+| Linux | take the `.tar.gz` | as on Windows |
 | Updating | unpack the new ZIP over it | `git pull` |
 
 The green **Code → Download ZIP** button on GitHub also gives you the version **without** tests.
@@ -96,7 +132,7 @@ Your own files (library, drafts, `.env`, settings, output, models) are never par
 - **ZIP:** unpack the new ZIP over your existing folder and allow overwriting.
 - **Git:** run `git pull` in the studio folder.
 
-Then start `install.bat` again and choose **Check & Repair Venv**. That installs new
+Then start `install.bat` (Linux: `./install.sh`) again and choose **Check & Repair Venv**. That installs new
 requirements and refreshes the launcher. Read [CHANGELOG.md](CHANGELOG.md) to see what changed.
 
 ## Running the tests (optional)
@@ -111,7 +147,7 @@ are not touched, and nothing is generated.
 
 **Once, before the first run:**
 
-1. The studio must have been set up once with `install.bat` (the tests use its Python).
+1. The studio must have been set up once with `install.bat` or `./install.sh` (the tests use its Python).
 2. For the JavaScript and browser tests: install [Node.js](https://nodejs.org)
    (the "LTS" version, just keep clicking "Next").
 
@@ -131,9 +167,19 @@ press Enter and type one of these commands:
   powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 -OnlyUi
   ```
 
+**On Linux** the same in a terminal in the studio folder:
+```bash
+bash tests/run_tests.sh            # basic tests
+bash tests/run_tests.sh --ui       # plus the browser tests
+bash tests/run_tests.sh --only-ui
+```
+The browser tests use Playwright's own Chromium there, which the script downloads once
+(about 150 MB). If Chromium cannot start because system libraries are missing, install them once
+with `sudo npx playwright install-deps chromium` in the `tests/ui` folder.
+
 At the end it says **All tests passed.** in green, or in red which part failed.
 
-**What the browser tests do:** they open the studio invisibly in Microsoft Edge, click through
+**What the browser tests do:** they open the studio invisibly in Microsoft Edge (on Linux in Chromium), click through
 every part, in English and German and at three window sizes, and check for example that nothing
 sticks out of the window, that every text is translated and that filters, settings, the editor
 and the export work. Sound always stays muted. The first time, the script downloads the test tool
@@ -153,7 +199,7 @@ More options (watching along, single tests, a run against a copy of your real li
 1. In the studio: **Settings**, section **Bug report & info**, button **Save diagnostics**.
    In the installer: the **Save diagnostics** link at the bottom left (also shown next to errors).
 2. The ZIP stays on your computer. It contains logs, versions and system info, but no
-   HuggingFace token, no prompts, no pictures or videos, and your Windows user name is replaced.
+   HuggingFace token, no prompts, no pictures or videos, and your user name is replaced.
    Open it and check it before you share it if that matters to you.
 3. Open an issue at
    [github.com/trontronicent/reats-video-studio/issues](https://github.com/trontronicent/reats-video-studio/issues),

@@ -6,7 +6,7 @@ export function rawKeys(sel) {
   const root = document.querySelector(sel);
   if (!root) return ["root not found: " + sel];
   const KEY = /^[a-z][a-z0-9_]*\.[a-z0-9_]+(\.[a-z0-9_]+)*$/;
-  const FILE = /\.(mp4|mp3|wav|flac|ogg|m4a|png|jpe?g|webp|gif|json|safetensors|gguf|py|env|bat|exe|ckpt|pth|onnx|bin|mov|zip|txt|md|log|yaml)$/i;
+  const FILE = /\.(mp4|mp3|wav|flac|ogg|m4a|png|jpe?g|webp|gif|json|safetensors|gguf|py|env|bat|exe|ckpt|pth|onnx|bin|mov|zip|txt|md|log|yaml|sh)$/i;
   const isKey = s => KEY.test(s) && !FILE.test(s) && !/^v\d/.test(s);
   const seen = (el) => el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden";
   const hits = new Set();

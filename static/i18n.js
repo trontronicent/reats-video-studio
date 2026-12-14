@@ -4,10 +4,13 @@
    Placeholders in texts: {name}. */
 const I18N = (() => {
   let lang = "en", dict = {}, base = {}, langs = [{ code: "en", name: "English" }];
+  // placeholders every text may use, filled from /api/platform: {launcher} is install.bat or install.sh
+  const globals = { launcher: "install.bat" };
   const t = (k, p) => {
     let s = dict[k] ?? base[k];
     if (s == null) return k;
-    return p ? s.replace(/\{(\w+)\}/g, (m, n) => (n in p ? p[n] : m)) : s;
+    const q = p ? { ...globals, ...p } : globals;
+    return s.replace(/\{(\w+)\}/g, (m, n) => (n in q ? q[n] : m));
   };
   // Server messages arrive as {key, params, error}: translate when the key is known, otherwise show the English text.
   const msg = e => {
@@ -23,6 +26,7 @@ const I18N = (() => {
   }
   async function init() {
     try { langs = await fetchJson("/static/i18n/languages.json"); } catch (e) { }
+    try { const pf = await fetchJson("/api/platform"); if (pf.launcher) globals.launcher = pf.launcher; } catch (e) { }
     let want = "en";
     try { want = localStorage.getItem("vs_lang") || "en"; } catch (e) { }
     try { const pr = await fetchJson("/api/prefs"); if (pr.lang) want = pr.lang; } catch (e) { }

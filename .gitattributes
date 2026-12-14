@@ -1,4 +1,6 @@
 *.bat text eol=crlf
+# bash refuses CRLF scripts ("$'\r': command not found")
+*.sh text eol=lf
 # left out of the release ZIP (tools/make_release.ps1)
 tests/ export-ignore
 tools/ export-ignore

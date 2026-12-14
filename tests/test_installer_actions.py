@@ -21,6 +21,7 @@ import urllib.request
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import platform_compat as PC  # noqa: E402
 from installer import actions as A, probes as P  # noqa: E402
 
 MANIFEST = {
@@ -89,8 +90,12 @@ class TestHelpers(Case):
 
     def test_ports_paths(self):
         self.assertEqual([A.parse_port(v, 8190) for v in (None, "", True, "abc", "80", " 8300 ")], [8190, 8190, None, None, None, 8300])
-        self.assertTrue(A.is_full_path('"C:\\x"'))
-        self.assertFalse(A.is_full_path("x\\y"))
+        with mock.patch.object(PC, "IS_WIN", True):
+            self.assertTrue(A.is_full_path('"C:\\x"'))
+            self.assertFalse(A.is_full_path("x\\y"))
+        with mock.patch.object(PC, "IS_WIN", False):
+            self.assertTrue(A.is_full_path('"/home/x"'))
+            self.assertFalse(A.is_full_path("x/y"))
         with mock.patch.object(A.os, "scandir", side_effect=OSError("denied")):
             self.assertTrue(A._non_empty_dir(self.td))          # unreadable counts as "has something in it"
 
@@ -130,7 +135,7 @@ class TestHelpers(Case):
         proc = mock.MagicMock(pid=5)
         proc.poll.return_value = None
         proc.kill.side_effect = OSError("gone")
-        with mock.patch.object(A.subprocess, "run", side_effect=OSError("no taskkill")) as run:
+        with mock.patch.object(PC, "IS_WIN", True), mock.patch.object(A.subprocess, "run", side_effect=OSError("no taskkill")) as run:
             A._kill_tree(proc)
         run.assert_called_once()
         proc.kill.assert_called_once()
@@ -174,6 +179,13 @@ class TestRunner(Case):
         with self.assertRaises(A.InstallerError) as cm:
             self.r.run_checked([sys.executable, "-c", "import sys; print('No space left on device'); sys.exit(3)"], "pip_failed", "thing")
         self.assertEqual((cm.exception.code, cm.exception.params["exit"]), ("disk_full", 3))
+
+    def test_run_cmd_sets_patient_download_defaults_but_keeps_own_values(self):
+        code = "import os; print('ENV', os.environ['UV_CONCURRENT_DOWNLOADS'], os.environ['UV_HTTP_TIMEOUT'], os.environ['PIP_DEFAULT_TIMEOUT'])"
+        with mock.patch.dict(os.environ, {"UV_HTTP_TIMEOUT": "900"}):
+            os.environ.pop("UV_CONCURRENT_DOWNLOADS", None); os.environ.pop("PIP_DEFAULT_TIMEOUT", None)
+            self.assertEqual(self.r.run_cmd([sys.executable, "-c", code]), 0)
+        self.assertTrue(any(l.endswith("ENV 4 900 120") for l in self.r.logs), list(self.r.logs)[-3:])
 
     def test_run_cmd_closes_the_pipe(self):
         procs = []
@@ -318,6 +330,7 @@ class TestJobs(Case):
         self.r._thread.join(10)
         self.assertFalse(self.r._thread.is_alive())
 
+    @mock.patch.object(PC, "IS_WIN", True)             # Linux answers windows_only (test_installer_linux)
     def test_cuda_download(self):
         self.assertEqual(self.r.start_cuda_download({}), {"ok": False, "error": "no_cuda_url"})
 
@@ -339,6 +352,7 @@ class TestJobs(Case):
         self.r.state["status"] = "running"
         self.assertEqual(self.r.start_cuda_download(MANIFEST)["error"], "job_already_running")
 
+    @mock.patch.object(PC, "IS_WIN", True)
     def test_launch_cuda_installer(self):
         self.assertEqual(self.r.launch_cuda_installer()["error"], "installer_not_downloaded")
         self.r.cuda_download_path = self.mkfile("cuda.exe")
@@ -574,7 +588,7 @@ class TestVenvSteps(Case):
             self.r._venv_step(cfg, MANIFEST, "repair_venv", "uv", "")
         self.patch(A, "recreate_target", return_value=(root, ""))
         with mock.patch.object(self.r, "_create_venv", side_effect=lambda uv, d, m: os.makedirs(d)):
-            self.assertEqual(self.r._venv_step(cfg, MANIFEST, "repair_venv", "uv", ""), os.path.join(root, "Scripts", "python.exe"))
+            self.assertEqual(self.r._venv_step(cfg, MANIFEST, "repair_venv", "uv", ""), PC.venv_python(root))
         self.assertEqual(os.listdir(self.td).count("venv"), 1)
         self.assertFalse(any(n.startswith("venv.old-") for n in os.listdir(self.td)))
         self.mkfile("venv", "pyvenv.cfg")
@@ -590,7 +604,7 @@ class TestVenvSteps(Case):
         venv = self.p("v2")
         self.mkfile("v2", "pyvenv.cfg")
         with mock.patch.object(A, "_runs", return_value=True):
-            self.assertEqual(self.r._venv_step({"venv_dir": venv}, MANIFEST, "fresh", "", ""), os.path.join(venv, "Scripts", "python.exe"))
+            self.assertEqual(self.r._venv_step({"venv_dir": venv}, MANIFEST, "fresh", "", ""), PC.venv_python(venv))
         with mock.patch.object(A, "_runs", return_value=False), self.assertRaises(A.InstallerError) as cm:
             self.r._venv_step({"venv_dir": venv}, MANIFEST, "fresh", "", "")
         self.assertEqual(cm.exception.code, "venv_unsafe")
@@ -877,6 +891,11 @@ class TestModels(Case):
                                                   "verify.no_cuda", "verify.comfy_reqs"])
         self.assertEqual(issues[1][1], {"v": 1})
         self.assertTrue(issues[-1][1]["pkgs"].endswith("+2"))
+        self.patch(P, "check_comfy_requirements", return_value={"missing": [], "missing_optional": []})
+        with mock.patch.object(P, "probe_python", return_value={"ok": True, "torch": {"installed": True, "cuda_available": True}}), \
+             mock.patch.object(P, "missing_build_tools", return_value=["compiler"]), mock.patch.object(P, "build_tools_cmd", return_value="x"):
+            _py, _c, issues = self.r._health_check({}, MANIFEST, "py", "c", 8189)
+        self.assertEqual(issues, [("verify.build_tools", {"cmd": "x"})])
         with mock.patch.object(P, "probe_python", return_value={"ok": True, "torch": {}}):
             _py, _c, issues = self.r._health_check({}, MANIFEST, "py", "", 8189)
         self.assertEqual([k for k, _ in issues], ["verify.no_torch", "verify.no_comfy"])

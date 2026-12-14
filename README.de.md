@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Eine lokale Web-App für KI-Videos und Bilder unter Windows, gebaut auf ComfyUI und LTX 2.3.
+Eine lokale Web-App für KI-Videos und Bilder unter Windows (Linux ist neu, siehe [Linux](#linux)), gebaut auf ComfyUI und LTX 2.3.
 Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
 **Status: Beta (0.8.5).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
@@ -23,7 +23,7 @@ Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
 | | Minimum | Empfohlen |
 |---|---|---|
-| System | Windows 10 oder 11, 64 Bit | Windows 11 |
+| System | Windows 10 oder 11, 64 Bit, oder Linux x86_64 (siehe [Linux](#linux)) | Windows 11 |
 | GPU | NVIDIA mit 12 GB VRAM (8 GB geht, aber knapp) | 24 GB VRAM (16 GB ist gut) |
 | Treiber | NVIDIA 550 oder neuer | 580 oder neuer |
 | RAM | 32 GB | 64 GB (RAM ist bei langen Videos die eigentliche Grenze) |
@@ -57,13 +57,50 @@ Gemessen auf einer RTX 4090 (24 GB) mit 64 GB RAM: 1280x704 bis 16 Sekunden pro 
 4. Zum Schluss das Studio mit dem Starter öffnen, den der Installer angelegt hat. Es läuft unter
    `http://127.0.0.1:8190`. ComfyUI läuft im Hintergrund auf Port 8189.
 
+### Linux
+
+Die Linux-Unterstützung ist neu. Bisher ist sie auf Ubuntu 24.04 unter WSL2 mit einer RTX 4090
+getestet: Installer, Videoerzeugung mit LTX 2.3, Editor mit Export, Medienbibliothek, Aufräumen und
+die Tests laufen dort. Bild-Studio, Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
+Die Schritte sind dieselben, nur die Skripte heißen anders:
+
+1. Studio als **`reats-video-studio-<version>.tar.gz`** holen (behält das Ausführrecht) oder per
+   `git clone`.
+2. Einmal die Systemwerkzeuge installieren: `sudo apt install git ffmpeg curl build-essential python3-dev`
+   (Fedora: `sudo dnf install git ffmpeg curl gcc python3-devel`). Compiler und Python-Header braucht es,
+   weil PyTorch unter Linux beim ersten GPU-Lauf ein kleines Modul baut; ohne sie bricht jede Generierung
+   mit „Failed to find C compiler“ ab. Der NVIDIA-Treiber muss schon laufen (`nvidia-smi`).
+3. Im Studio-Ordner **`./install.sh`** starten. Wie `install.bat` holt es bei Bedarf ein eigenes
+   Python nach `.installer_runtime/` und braucht nie `sudo`. Ohne Desktop (SSH) zeigt es nur die
+   Adresse an, die du im Browser auf demselben Rechner oder über einen SSH-Tunnel öffnest.
+4. Das Studio mit **`./start_video_studio.sh`** starten, das der Installer anlegt.
+
+Gut zu wissen:
+
+- **Ordnerauswahl:** Der Knopf **Durchsuchen** im Installer nutzt `zenity` (GNOME und die meisten
+  Desktops) oder `kdialog` (KDE). Fehlen beide oder gibt es keinen Desktop, tippst du den Pfad ins Feld.
+- **FFmpeg** aus der Distribution reicht, Version 6 (Ubuntu 24.04) geht genauso wie neuere.
+- **WSL2:** Das Studio in WSL starten und `http://127.0.0.1:8190` im Windows-Browser öffnen.
+  Studio, Venv und ComfyUI gehören ins Linux-Dateisystem (`~`), nicht nach `/mnt/c`. Modelle, die
+  schon auf einem Windows-Laufwerk liegen, lassen sich als Modell-Suchpfad einbinden (zum Beispiel
+  `/mnt/d/AI/models`), dann wird nichts doppelt geladen. Der erste Job nach einem ComfyUI-Start liest
+  die Gewichte aber über diese langsame Brücke und braucht einige Minuten, danach läuft es in voller
+  Geschwindigkeit. WSL bekommt standardmäßig nur die Hälfte des RAM, bei Speichermangel `memory=` in
+  `%UserProfile%\.wslconfig` erhöhen.
+- **Aktualisieren und Reparieren** geht wie unter Windows, mit `./install.sh` statt `install.bat`.
+
+Den CUDA-Toolkit-Download im Installer gibt es nur unter Windows. Unter Linux verlässt sich das
+Studio auf die CUDA-Bibliotheken, die mit den PyTorch-Wheels kommen; ob das überall reicht, klärt
+der noch ausstehende GPU-Test.
+
 ## Welcher Download?
 
 | | ZIP aus den Releases | Git-Klon |
 |---|---|---|
 | Für wen | alle, die das Studio einfach **benutzen** wollen | alle, die **mitentwickeln** oder selbst **testen** wollen |
 | Enthält | das Studio und den Installer | alles davon, dazu den Ordner `tests\` und die Hilfsskripte in `tools\` |
-| Braucht | nichts extra | [Git für Windows](https://git-scm.com/download/win) |
+| Braucht | nichts extra | [Git für Windows](https://git-scm.com/download/win), unter Linux `git` aus der Paketverwaltung |
+| Linux | das `.tar.gz` nehmen | wie unter Windows |
 | Aktualisieren | neues ZIP drüber entpacken | `git pull` |
 
 Auch der grüne Knopf **Code → Download ZIP** auf GitHub liefert die Version **ohne** Tests.
@@ -97,7 +134,7 @@ Teil eines Updates.
 - **ZIP:** das neue ZIP über den bestehenden Ordner entpacken und Überschreiben erlauben.
 - **Git:** im Studio-Ordner `git pull` ausführen.
 
-Danach `install.bat` erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
+Danach `install.bat` (Linux: `./install.sh`) erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
 Abhängigkeiten und erneuert den Starter. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests ausführen (optional)
@@ -112,7 +149,7 @@ Einstellungen und dein laufendes Studio werden nicht angefasst, und es wird nich
 
 **Einmalig vorbereiten:**
 
-1. Das Studio muss einmal mit `install.bat` eingerichtet sein (die Tests nutzen dessen Python).
+1. Das Studio muss einmal mit `install.bat` oder `./install.sh` eingerichtet sein (die Tests nutzen dessen Python).
 2. Für die JavaScript- und Browser-Tests: [Node.js](https://nodejs.org) installieren
    (die „LTS“-Version, einfach immer „Next“ klicken).
 
@@ -132,9 +169,19 @@ drücken und dann einen dieser Befehle eingeben:
   powershell -ExecutionPolicy Bypass -File tests\run_tests.ps1 -OnlyUi
   ```
 
+**Unter Linux** dasselbe im Terminal im Studio-Ordner:
+```bash
+bash tests/run_tests.sh            # Grundtests
+bash tests/run_tests.sh --ui       # dazu die Browser-Tests
+bash tests/run_tests.sh --only-ui
+```
+Die Browser-Tests nutzen dort das eigene Chromium von Playwright, das das Skript einmalig lädt
+(etwa 150 MB). Startet Chromium nicht, weil Systembibliotheken fehlen, installierst du sie einmal
+mit `sudo npx playwright install-deps chromium` im Ordner `tests/ui`.
+
 Am Ende steht grün **All tests passed.** oder rot, welcher Teil fehlgeschlagen ist.
 
-**Was die Browser-Tests machen:** Sie öffnen das Studio unsichtbar in Microsoft Edge, klicken sich
+**Was die Browser-Tests machen:** Sie öffnen das Studio unsichtbar in Microsoft Edge (unter Linux in Chromium), klicken sich
 durch alle Bereiche, auf Deutsch und Englisch und in drei Fenstergrößen, und prüfen zum Beispiel,
 ob nichts aus dem Fenster ragt, ob alle Texte übersetzt sind und ob Filter, Einstellungen, Editor
 und Export funktionieren. Ton bleibt dabei immer stumm. Beim ersten Mal lädt das Skript das
@@ -154,7 +201,7 @@ stehen in [tests/ui/README.md](tests/ui/README.md).
 1. Im Studio: **Einstellungen**, Abschnitt **Fehlerbericht & Info**, Knopf **Diagnose speichern**.
    Im Installer: der Link **Diagnose speichern** unten links (erscheint auch neben Fehlermeldungen).
 2. Das ZIP bleibt auf deinem Rechner. Es enthält Protokolle, Versionen und Systeminfos, aber kein
-   HuggingFace-Token, keine Prompts, keine Bilder oder Videos, und dein Windows-Benutzername wird
+   HuggingFace-Token, keine Prompts, keine Bilder oder Videos, und dein Benutzername wird
    ersetzt. Schau es dir vor dem Weitergeben an, wenn dir das wichtig ist.
 3. Ein Issue unter
    [github.com/trontronicent/reats-video-studio/issues](https://github.com/trontronicent/reats-video-studio/issues)

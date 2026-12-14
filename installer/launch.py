@@ -1,4 +1,4 @@
-"""Starts Reat's Video Studio: used by start_video_studio.bat and by the installer's "launch" button.
+"""Starts Reat's Video Studio: used by start_video_studio.bat or .sh and by the installer's "launch" button.
 
 Stdlib only. Reads .env the same way the studio does, never starts a second studio, explains a busy port and
 opens the browser only once the studio really answers.
@@ -21,6 +21,7 @@ STUDIO_DIR = os.path.dirname(INSTALLER_DIR)
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
+import platform_compat as PC  # noqa: E402
 from installer import envfile, probes as P  # noqa: E402
 
 DEFAULT_PORT = 8190
@@ -123,9 +124,12 @@ def main(argv: list[str]) -> int:
             break
         except KeyboardInterrupt:           # Ctrl+C reaches the studio too: let it shut ComfyUI down first
             continue
-    if rc not in (0, 0xC000013A, -1073741510):      # the latter two: closed with Ctrl+C
-        say(f"The studio ended with exit code {rc}. If packages are missing or damaged, run install.bat and choose 'Repair'.")
-        say(f"Das Studio wurde mit Code {rc} beendet. Bei fehlenden oder defekten Paketen: install.bat starten, 'Reparieren' wählen.")
+    # Windows: closed with Ctrl+C. Linux: SIGINT (-2/130) or SIGTERM (-15/143)
+    fine = (0, 0xC000013A, -1073741510) if PC.IS_WIN else (0, -2, 130, -15, 143)
+    if rc not in fine:
+        name = PC.launcher("install")
+        say(f"The studio ended with exit code {rc}. If packages are missing or damaged, run {name} and choose 'Repair'.")
+        say(f"Das Studio wurde mit Code {rc} beendet. Bei fehlenden oder defekten Paketen: {name} starten, 'Reparieren' wählen.")
     return rc
 
 

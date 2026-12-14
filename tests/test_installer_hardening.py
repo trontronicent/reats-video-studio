@@ -21,6 +21,7 @@ STUDIO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
+import platform_compat as PC  # noqa: E402
 from installer import actions as A, envfile, models as M, probes as P  # noqa: E402
 
 
@@ -460,6 +461,7 @@ class TestInstallerServer(Tmp):                                 # B04, B23, B24,
         except urllib.error.HTTPError as e:
             return e.code, e.read()
 
+    @unittest.skipUnless(os.name == "nt", "only Windows serves INDEX.HTML for index.html; Linux answers 404")
     def test_uppercase_index_still_gets_the_token(self):
         for path in ("/INDEX.HTML", "/Index.html"):
             code, body = self.req(path)
@@ -507,18 +509,31 @@ class Studio(Tmp):
         self.studio = self.p("Bär & Söhne", "video_studio")
         shutil.copytree(os.path.join(STUDIO_DIR, "installer"), os.path.join(self.studio, "installer"),
                         ignore=shutil.ignore_patterns("__pycache__", "*.log"))
+        shutil.copy2(os.path.join(STUDIO_DIR, "platform_compat.py"), self.studio)   # the installer imports it
         write(os.path.join(self.studio, "server.py"), FAKE_SERVER)
         write(os.path.join(self.studio, "install.bat"), "@echo off\r\necho REPAIR-STARTED\r\n")
+        write(os.path.join(self.studio, "install.sh"), "#!/usr/bin/env bash\necho REPAIR-STARTED\n")
         A._write_studio_launcher(self.studio)
+
+    @staticmethod
+    def desktop():
+        """Environment of someone sitting at the machine (the repair installer may open)."""
+        return {"USERPROFILE": os.environ["USERPROFILE"]} if os.name == "nt" else {"DISPLAY": ":99"}
 
     def env_file(self, text, encoding="utf-8"):
         write(os.path.join(self.studio, ".env"), text, encoding)
 
     def launch(self, **extra):
+        """Run the generated launcher without a desktop (autostart), unless extra says otherwise."""
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("STUDIO_", "PYTHON"))}
-        env.update({"USERPROFILE": r"C:\Windows\system32\config\systemprofile", **extra})
-        p = subprocess.run(["cmd.exe", "/d", "/c", ".\\start_video_studio.bat"], cwd=self.studio, env=env, capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=60)
+        if os.name == "nt":
+            env.update({"USERPROFILE": r"C:\Windows\system32\config\systemprofile", **extra})
+            argv = ["cmd.exe", "/d", "/c", ".\\start_video_studio.bat"]
+        else:
+            env = {k: v for k, v in env.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+            env.update(extra)
+            argv = ["bash", "start_video_studio.sh"]
+        p = subprocess.run(argv, cwd=self.studio, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
         return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
 
     def launched(self):
@@ -551,7 +566,7 @@ class TestLauncher(Studio):                                     # B15, B20
             exe = write(os.path.join(self.studio, "broken", "python.exe"), bad) if not bad else \
                 write(os.path.join(self.studio, "gone", "python.txt"), bad)
             self.env_file(f"STUDIO_PYTHON={exe}\n")
-            rc, out = self.launch(USERPROFILE=os.environ["USERPROFILE"])
+            rc, out = self.launch(**self.desktop())
             self.assertIn("REPAIR-STARTED", out)
 
     def test_autostart_without_desktop_fails_instead_of_waiting_in_the_installer(self):
@@ -602,7 +617,7 @@ class TestLauncher(Studio):                                     # B15, B20
         self.env_file(f"STUDIO_PYTHON={sys.executable}\nSTUDIO_PORT={free_port()}\n")
         rc, out = self.launch(FAKE_RC="7")
         self.assertEqual(rc, 7, out)
-        self.assertIn("install.bat", out)
+        self.assertIn(PC.launcher("install"), out)
 
 
 class TestStudioLaunchApi(Studio):                              # B26
@@ -622,6 +637,58 @@ class TestStudioLaunchApi(Studio):                              # B26
             self.env_file(f"STUDIO_PYTHON={exe}\nSTUDIO_PORT={free_port()}\n")
             res = self._launch()
             self.assertEqual((res["ok"], res["error"]), (False, "python_broken"), res)
+
+
+class TestInstallSh(unittest.TestCase):
+    """The Linux scripts: LF only, plain ASCII, nothing from .env is ever executed."""
+    def read(self, *parts):
+        with open(os.path.join(STUDIO_DIR, *parts), "rb") as f:
+            return f.read()
+
+    def test_files(self):
+        for parts in (("install.sh",), ("installer", "read_env.sh")):
+            raw = self.read(*parts)
+            raw.decode("ascii")
+            self.assertNotIn(b"\r", raw, parts)
+        A.LAUNCHER_SH.encode("ascii")
+        sh = self.read("install.sh").decode()
+        self.assertTrue(sh.startswith("#!/usr/bin/env bash\n"))
+        self.assertIn('. "$DIR/installer/read_env.sh"', sh)
+        for text in (sh, A.LAUNCHER_SH, self.read("installer", "read_env.sh").decode()):
+            self.assertNotIn("eval ", text)
+            self.assertNotIn('source "$ENV_FILE"', text)
+            self.assertNotIn('. "$ENV_FILE"', text)
+
+    def test_generated_launcher_on_linux(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(PC, "IS_WIN", False):
+            path = A._write_studio_launcher(td)
+            with open(path, "rb") as f:
+                raw = f.read()
+        self.assertEqual(os.path.basename(path), "start_video_studio.sh")
+        self.assertNotIn(b"\r", raw)
+        self.assertIn(b'"$DIR/installer/launch.py"', raw)
+
+    @unittest.skipIf(os.name == "nt", "bash on Windows may be WSL's or Git's; the Linux run covers this")
+    def test_env_value_rules(self):
+        cases = [("K=plain\n", "plain"), ("export K = 'a b' # c\n", "'a b'"), ("export K = 'a b'\n", "a b"), ('K="x # y"\n', "x # y"),
+                 ("K=1\nK=2\n", "2"), ("K=v # note\n", "v"), ("\ufeffK=bom\n", "bom"), ("KX=no\n", ""),
+                 ("K=$(touch pwned)\n", "$(touch pwned)"), ("K=a\r\n", "a")]
+        with tempfile.TemporaryDirectory() as td:
+            for i, (text, want) in enumerate(cases):
+                f = os.path.join(td, f"{i}.env")
+                with open(f, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(text)
+                out = subprocess.run(["bash", "-c", '. "$1"; env_value "$2" K', "x", os.path.join(STUDIO_DIR, "installer", "read_env.sh"), f],
+                                     capture_output=True, text=True, cwd=td, timeout=20).stdout
+                self.assertEqual(out, want, text)
+                self.assertEqual(out, envfile.read_env_file(f)[0].get("K", ""), text)     # the same rule as envfile.py
+            f = os.path.join(td, "u16.env")
+            with open(f, "w", encoding="utf-16") as fh:
+                fh.write("K=wide\n")
+            out = subprocess.run(["bash", "-c", '. "$1"; env_value "$2" K', "x", os.path.join(STUDIO_DIR, "installer", "read_env.sh"), f],
+                                 capture_output=True, text=True, timeout=20).stdout
+            self.assertEqual(out, "wide")
+            self.assertFalse(os.path.exists(os.path.join(td, "pwned")))
 
 
 class TestInstallBat(unittest.TestCase):                        # B02, B15

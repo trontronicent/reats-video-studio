@@ -3,7 +3,8 @@
 Video: one ffmpeg input per clip, each normalised in the filter graph (fps -> trim -> scale/pad -> sar/format); every video
 track becomes a full-length concat of clips and gaps (black on the base track, transparent above) and the tracks are
 overlaid bottom to top. Audio: mixed in numpy (same maths as the browser preview) and fed to ffmpeg as raw float32.
-The graph goes to ffmpeg as a file (-/filter_complex) so long projects never hit the Windows command-line limit."""
+The graph goes to ffmpeg as a file (-/filter_complex, or -filter_complex_script before FFmpeg 7) so long projects
+never hit the Windows command-line limit."""
 import math, os, subprocess, threading, time, uuid
 
 import common as C
@@ -864,7 +865,8 @@ def _still(p, assets, f):
         args, graph, _ = build(p, assets, editor.end_frame(p), [f, f + 1])
         with open(gfile, "w", encoding="utf8") as fh:
             fh.write(graph)
-        r = subprocess.run([C.find_bin("ffmpeg"), "-y", "-v", "error"] + args + ["-/filter_complex", gfile, "-map", "[vout]", "-frames:v", "1", out],
+        ff = C.find_bin("ffmpeg")
+        r = subprocess.run([ff, "-y", "-v", "error"] + args + [C.filter_script_opt(ff), gfile, "-map", "[vout]", "-frames:v", "1", out],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, creationflags=C.NOWIN)
         if r.returncode != 0 or not os.path.isfile(out):
             raise Msg("err.ed_render", "Render failed: {m}", m=(r.stderr or "ffmpeg %d" % r.returncode)[-300:])
@@ -926,8 +928,9 @@ def run(j):
         with open(gfile, "w", encoding="utf8") as fh:
             fh.write(graph)
         na = _count_inputs(args)
-        cmd = [C.find_bin("ffmpeg"), "-y", "-v", "error", "-nostats", "-progress", "pipe:1"] + args + \
-              ["-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", raw, "-/filter_complex", gfile,
+        ff = C.find_bin("ffmpeg")
+        cmd = [ff, "-y", "-v", "error", "-nostats", "-progress", "pipe:1"] + args + \
+              ["-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", raw, C.filter_script_opt(ff), gfile,
                "-map", vmap, "-map", "%d:a" % na, "-frames:v", str(n_out), "-r", fps_expr(F),
                "-c:v", "libx264", "-crf", str(crf), "-preset", preset, "-pix_fmt", "yuv420p",
                "-c:a", "aac", "-b:a", "256k", "-t", "%.6f" % (n_out / F), "-movflags", "+faststart", out]

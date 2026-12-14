@@ -155,7 +155,7 @@ class TestMain(unittest.TestCase):
         self.assertEqual(threads, [])
 
     def test_exit_codes(self):
-        for rc in (0xC000013A, -1073741510):
+        for rc in ((0xC000013A, -1073741510) if L.PC.IS_WIN else (130, 143)):      # Ctrl+C / closed window, SIGINT / SIGTERM
             self.said.clear()
             self.assertEqual(self.run_main(rc)[0], rc)
             self.assertEqual(len(self.said), 1)

@@ -574,8 +574,18 @@ class TestDiagnostics(unittest.TestCase):
         home = os.path.expanduser("~")
         text = "a " + home + "\\x b " + home.replace("\\", "/") + "/y c " + home.upper() + "\\z"
         out = DG.anonymize(text)
-        self.assertNotIn(os.path.basename(home), out.replace("%USERPROFILE%", ""))
-        self.assertEqual(out.count("%USERPROFILE%"), 3)
+        self.assertNotIn(os.path.basename(home), out.replace(DG.home_mark(), ""))
+        self.assertEqual(out.count(DG.home_mark()), 3)
+
+    def test_user_name_in_foreign_home_paths_is_hidden(self):
+        from unittest import mock
+        from installer import diagnostics as DG
+        for var in ("USERNAME", "USER"):
+            env = {k: v for k, v in os.environ.items() if k not in ("USERNAME", "USER")}
+            env[var] = "kasimir"
+            with mock.patch.dict(os.environ, env, clear=True):
+                out = DG.anonymize("C:/Users/kasimir/x and /home/kasimir/.cache and /home/kasimirx/y")
+            self.assertEqual(out, "C:/Users/%USERNAME%/x and /home/%USERNAME%/.cache and /home/kasimirx/y", var)
 
     def test_env_secrets_are_hidden(self):
         from installer import diagnostics as DG

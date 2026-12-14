@@ -17,6 +17,7 @@ import config as CFG
 import drafts
 import img_library
 import modelpaths
+import platform_compat as PC
 import pose
 from common import LK, Msg, log
 from PIL import Image, ImageOps
@@ -98,8 +99,7 @@ def _faceswap_python():
         if not p:
             continue
         if os.path.isdir(p):                    # a venv folder instead of the exe
-            p = next((c for c in (os.path.join(p, "Scripts", "python.exe"), os.path.join(p, "python.exe"))
-                      if os.path.isfile(c)), "")
+            p = next((c for c in PC.python_candidates(p)[:2] if os.path.isfile(c)), "")
         if p and os.path.isfile(p):
             return p
     return ""

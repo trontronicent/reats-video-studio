@@ -70,6 +70,8 @@
   function t(key, params = {}) {
     // the server cannot name an unknown program in the user's language
     if (params.service === "") params = { ...params, service: t("s5.port_other") };
+    // {launcher} is install.bat or install.sh, as the probes report it
+    params = { launcher: (S.boot && S.boot.system && S.boot.system.launcher) || "install.bat", ...params };
     let txt = S.dict[key] || key;
     for (const [k, v] of Object.entries(params)) {
       txt = txt.replaceAll(`{${k}}`, String(v));
@@ -80,12 +82,20 @@
   const validPort = (v) => Number.isInteger(Number(v)) && Number(v) >= 1024 && Number(v) <= 65535;
   const portValue = (raw) => (raw.trim() === "" ? "" : Number(raw));
 
+  // paths for the machine the installer runs on (the page may be open in a Windows browser while it runs on Linux)
+  const onWindows = () => !(S.boot && S.boot.system && S.boot.system.is_windows === false);
+  function pjoin(base, ...parts) {
+    const sep = onWindows() ? "\\" : "/";
+    return [String(base).replace(/[\\/]+$/, ""), ...parts.map((p) => p.replace(/[\\/]/g, sep))].join(sep);
+  }
+  const samePath = (a, b) => onWindows() ? a.toLowerCase() === b.toLowerCase() : a === b;
+
   // the output folder follows the ComfyUI folder until the user picks their own
   function setComfyDir(dir) {
     S.cfg.comfy_dir = dir;
     S.probes.comfy = null;
     if (!S.outEdited) {
-      S.cfg.output_dir = dir ? dir.replace(/[\\/]+$/, "") + "\\output" : "";
+      S.cfg.output_dir = dir ? pjoin(dir, "output") : "";
       S.probes.output = null;
     }
   }
@@ -164,6 +174,7 @@
 
   async function browseFolder(title, initial = "") {
     const res = await api("/api/browse_folder", { title, initial });
+    if (res.no_dialog) alert(t("ui.no_dialog"));      // no desktop (SSH) or no dialog program: the field takes typed paths
     return res.path || "";
   }
 
@@ -594,7 +605,7 @@
         </div>
         <div class="card">
           <h3>${esc(t("s1.ram"))} ${pill(sys.ram_total_gb >= 32, sys.ram_total_gb >= 16)}</h3>
-          <div><b>${esc(t("ui.ram_line", { total: sys.ram_total_gb, free: sys.ram_avail_gb }))}</b> · Windows ${esc(sys.os_release)} (${esc(sys.arch)})</div>
+          <div><b>${esc(t("ui.ram_line", { total: sys.ram_total_gb, free: sys.ram_avail_gb }))}</b> · ${esc(sys.os_pretty || `Windows ${sys.os_release}`)} (${esc(sys.arch)})</div>
           ${sys.ram_total_gb < 32 ? `<div class="hint" style="color:var(--warn)">${esc(t("s1.ram_warn"))}</div>` : ""}
         </div>
       </div>
@@ -602,7 +613,7 @@
       <div class="card">
         <h3>${esc(t("s1.tools"))} ${pill(tools.git.installed && tools.ffmpeg.installed && sys.vcpp_ok, true)}</h3>
         <div style="font:12px var(--mono);color:var(--mut)">
-          Git: ${tools.git.installed ? "✓" : "✕"} · FFmpeg: ${tools.ffmpeg.installed ? "✓" : "✕"} · uv: ${tools.uv.installed ? "✓" : "-"} · VC++ Runtime: ${sys.vcpp_ok ? "✓" : "✕"}
+          Git: ${tools.git.installed ? "✓" : "✕"} · FFmpeg: ${tools.ffmpeg.installed ? "✓" : "✕"} · uv: ${tools.uv.installed ? "✓" : "-"}${sys.vcpp_needed === false ? ` · FFprobe: ${tools.ffprobe && tools.ffprobe.installed ? "✓" : "✕"}` : ` · VC++ Runtime: ${sys.vcpp_ok ? "✓" : "✕"}`}
         </div>
       </div>
 
@@ -620,10 +631,10 @@
 
       <div class="card">
         <h3>⚡ ${esc(t("s1.cuda_box_title"))}</h3>
-        <div class="hint" style="margin-bottom:10px">${esc(t("s1.cuda_box_desc"))}</div>
+        <div class="hint" style="margin-bottom:10px">${esc(t(sys.is_windows === false ? "s1.cuda_box_desc_linux" : "s1.cuda_box_desc"))}</div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-          <button class="btn sm" id="b_cuda_dl" type="button" ${cudaJob && cudaJob.status === "running" ? "disabled" : ""}>⬇ ${esc(t("btn.cuda_download"))}</button>
-          ${cudaDlPath ? `<button class="btn sm pri" id="b_cuda_run" type="button">▶ ${esc(t("btn.cuda_launch"))}</button>` : ""}
+          ${sys.is_windows === false ? "" : `<button class="btn sm" id="b_cuda_dl" type="button" ${cudaJob && cudaJob.status === "running" ? "disabled" : ""}>⬇ ${esc(t("btn.cuda_download"))}</button>`}
+          ${cudaDlPath && sys.is_windows !== false ? `<button class="btn sm pri" id="b_cuda_run" type="button">▶ ${esc(t("btn.cuda_launch"))}</button>` : ""}
           <a class="btn sm" href="${esc(S.boot.manifest.cuda_downloads.driver_url)}" target="_blank" rel="noopener">${esc(t("btn.cuda_driver_page"))} ↗</a>
         </div>
         ${cudaJob ? `<div style="margin-top:10px">${renderJobSteps(cudaJob)}${cudaJob.error_info ? renderErrorBanner(cudaJob.error_info, false) : ""}</div>` : ""}
@@ -843,7 +854,7 @@
         <div class="hint" style="margin-bottom:10px">${esc(t("s4.paths_hint"))}</div>
         ${paths.map((p, i) => `
           <div class="path-row">
-            <input type="text" data-sp-idx="${i}" value="${esc(p)}" placeholder="D:\\AI\\Models">
+            <input type="text" data-sp-idx="${i}" value="${esc(p)}" placeholder="${onWindows() ? "D:\\AI\\Models" : "/home/me/models"}">
             <button class="btn sm" data-sp-browse="${i}" type="button">${esc(t("btn.browse"))}</button>
             <button class="btn sm" data-sp-up="${i}" type="button" ${i === 0 ? "disabled" : ""}>↑</button>
             <button class="btn sm" data-sp-rm="${i}" type="button">✕</button>
@@ -889,7 +900,7 @@
                         ${!m.found && m.convert_source ? `<div class="model-meta" style="color:var(--ok)">↻ ${esc(t("s4.convert_hint"))}: ${esc(m.convert_source)}</div>` : ""}
                         ${!m.found && !canDl && m.comfy_subdir ? `<div class="model-meta">${esc(t("s4.manual_place", {
                           files: (m.filenames || []).slice(0, 1).join(""),
-                          dir: `${(S.cfg.comfy_dir || "ComfyUI").replace(/[\\/]+$/, "")}\\models\\${m.comfy_subdir.replace(/\//g, "\\")}` }))}</div>` : ""}
+                          dir: pjoin(S.cfg.comfy_dir || "ComfyUI", "models", m.comfy_subdir) }))}</div>` : ""}
                       </div>
                       <div>
                         ${m.found
@@ -950,9 +961,11 @@
     return `<span class="pill ${cls}">Port ${sp.port}: ${esc(t(key))}</span>`;
   }
 
-  // the same rule the server applies: drive letter plus slash, or a network share
+  // the same rule the server applies: Windows needs a drive letter plus slash or a network share, Linux a path from /
   const isFullPath = (p) => {
-    const m = /^(?:[^\\/]:|[\\/]{2}[^\\/]+[\\/][^\\/]+)([\\/].*)$/.exec(String(p || "").trim().replace(/^["']+|["']+$/g, ""));
+    const s = String(p || "").trim().replace(/^["']+|["']+$/g, "");
+    if (!onWindows()) return s.startsWith("/") && !s.includes("\0");
+    const m = /^(?:[^\\/]:|[\\/]{2}[^\\/]+[\\/][^\\/]+)([\\/].*)$/.exec(s);
     return !!m && !/[<>:"|?*]/.test(m[1]);
   };
 
@@ -1558,7 +1571,7 @@
     // Initialize defaults from existing .env or discovered paths
     const ex = boot.existing_env || {};
     S.cfg.cuda_wheel = (boot.gpu.recommended_wheel && boot.gpu.recommended_wheel.id) || "cu128";
-    S.cfg.venv_dir = boot.studio_dir + "\\venv";
+    S.cfg.venv_dir = pjoin(boot.studio_dir, "venv");
     if (ex.STUDIO_PYTHON) {
       S.cfg.venv_action = "existing";
       S.cfg.python_path = ex.STUDIO_PYTHON;
@@ -1582,12 +1595,12 @@
       S.probes.comfy = boot.discovered_comfyui[0];
     } else {
       S.cfg.comfy_action = "install";
-      S.cfg.comfy_dir = boot.studio_dir + "\\ComfyUI";
+      S.cfg.comfy_dir = pjoin(boot.studio_dir, "ComfyUI");
     }
 
-    const comfyOutput = S.cfg.comfy_dir.replace(/[\\/]+$/, "") + "\\output";
+    const comfyOutput = pjoin(S.cfg.comfy_dir, "output");
     S.cfg.output_dir = ex.STUDIO_OUTPUT_DIR || comfyOutput;
-    S.outEdited = S.cfg.output_dir.toLowerCase() !== comfyOutput.toLowerCase();
+    S.outEdited = !samePath(S.cfg.output_dir, comfyOutput);
     if (ex.MODEL_SEARCH_PATHS) {
       S.cfg.model_search_paths = ex.MODEL_SEARCH_PATHS.split(";").map((s) => s.trim()).filter(Boolean);
     }

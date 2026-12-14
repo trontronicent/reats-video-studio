@@ -110,6 +110,8 @@ class TestMessagesAndErrors(StateCase):
             "CUDA out of memory. Tried to allocate": "err.vram_oom",
             "Exception 0xC0000005 in torch_cpu.dll": "err.ram_oom",
             "FileNotFoundError: x": "err.model_missing",
+            "RuntimeError: Failed to find C compiler. Please specify via CC": "err.build_tools",
+            "fatal error: Python.h: No such file or directory": "err.build_tools",     # not a missing model
             "[WinError 10061] actively refused": "err.comfy_unreachable",
             "read timed out": "err.conn_timeout",
             "something else": "err.generic",
@@ -169,6 +171,7 @@ class TestFindBin(StateCase):
                 mock.patch.dict(sys.modules, {"imageio_ffmpeg": fake_iio}):
             self.assertEqual(C.find_bin("ffmpeg"), exe)
 
+    @unittest.skipUnless(os.name == "nt", "winget folders exist only on Windows; Linux patterns: test_platform_compat")
     def test_winget_folder_and_fallback(self):
         pkg = os.path.join(self.td, "Microsoft", "WinGet", "Packages", "Gyan.FFmpeg_1", "ffmpeg-7", "bin")
         os.makedirs(pkg)
@@ -183,6 +186,22 @@ class TestFindBin(StateCase):
         with mock.patch.object(C.CFG, "get_str", return_value=""), mock.patch("shutil.which", return_value=None), \
                 mock.patch.dict(sys.modules, {"imageio_ffmpeg": broken}), mock.patch.dict(os.environ, {"LOCALAPPDATA": "", "SystemDrive": "Q:"}):
             self.assertEqual(C.find_bin("ffmpeg"), "ffmpeg")
+
+
+class TestFilterScriptOpt(unittest.TestCase):
+    def test_by_ffmpeg_version(self):
+        for banner, want in (("ffmpeg version 6.1.1-3ubuntu5 Copyright", "-filter_complex_script"),
+                             ("ffmpeg version 5.1.6-0+deb12u1", "-filter_complex_script"),
+                             ("ffmpeg version n7.1 Copyright", "-/filter_complex"),
+                             ("ffmpeg version 8.0-full_build-www.gyan.dev", "-/filter_complex"),
+                             ("ffmpeg version N-118000-g1234abcd", "-/filter_complex"), ("", "-/filter_complex")):
+            with mock.patch.dict(C._FILTER_OPT, clear=True), \
+                    mock.patch.object(C.subprocess, "run", return_value=mock.Mock(stdout=banner)):
+                self.assertEqual(C.filter_script_opt("ff"), want, banner)
+        with mock.patch.dict(C._FILTER_OPT, clear=True), mock.patch.object(C.subprocess, "run", side_effect=OSError("gone")) as run:
+            self.assertEqual(C.filter_script_opt("ff"), "-/filter_complex")
+            C.filter_script_opt("ff")
+        run.assert_called_once()                                  # asked once per ffmpeg, then remembered
 
 
 class TestApi(StateCase):
@@ -476,6 +495,19 @@ class TestProcessControl(StateCase):
             with self.assertRaises(C.Msg) as cm:
                 C.free_port(8189)
         self.assertEqual(cm.exception.key, "err.port_busy")
+
+    def test_listener_of_another_user_is_foreign(self):
+        """Linux hides the pid of sockets owned by other users: such a port must not look free or ours."""
+        hidden = mock.Mock(pid=None, laddr=mock.Mock(port=8189), status="LISTEN")
+        with mock.patch.object(C.psutil, "net_connections", return_value=[hidden]):
+            self.assertEqual(C._listeners(8189), [hidden])
+        with mock.patch.object(C, "_listeners", return_value=[hidden]), mock.patch.object(C.psutil, "Process") as proc:
+            with self.assertRaises(C.Msg) as cm:
+                C.free_port(8189)
+        self.assertEqual(cm.exception.key, "err.port_foreign")
+        proc.assert_not_called()
+        with mock.patch.object(C.psutil, "net_connections", side_effect=C.psutil.AccessDenied()):
+            self.assertEqual(C._listeners(8189), [])                # no right to look: ComfyUI reports a busy port itself
 
     def fake_comfy_dir(self):
         d = os.path.join(self.td, "ComfyUI")

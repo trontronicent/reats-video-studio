@@ -3,8 +3,9 @@ very same PNG, so preview and export show identical glyphs."""
 import hashlib, io, json, os
 
 import editor
+import platform_compat as PC
 
-FONTS = (r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf")
+FONTS = tuple(PC.title_fonts())
 
 
 def _font(px):

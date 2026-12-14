@@ -11,6 +11,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import common as C
+import platform_compat as PC
 import image_gen as IG
 import img_library
 import pose
@@ -62,12 +63,12 @@ class TestLookups(TmpCase):
     def test_faceswap_python(self):
         exe = touch(self.p("python.exe"))
         venv = self.p("venv")
-        touch(os.path.join(venv, "Scripts", "python.exe"))
+        touch(PC.venv_python(venv))
         env = {"STUDIO_FLUX_PYTHON": "", "VIDEO_STUDIO_FLUX_PYTHON": ""}
         with mock.patch.dict(os.environ, env), mock.patch.object(C, "PY", exe):
             self.assertEqual(IG._faceswap_python(), exe)                  # default: the studio venv
         with mock.patch.dict(os.environ, {**env, "STUDIO_FLUX_PYTHON": '"%s"' % venv}), mock.patch.object(C, "PY", exe):
-            self.assertEqual(IG._faceswap_python(), os.path.join(venv, "Scripts", "python.exe"))   # old key still overrides
+            self.assertEqual(IG._faceswap_python(), PC.venv_python(venv))   # old key still overrides
         os.makedirs(self.p("empty"))
         with mock.patch.dict(os.environ, {**env, "VIDEO_STUDIO_FLUX_PYTHON": self.p("empty")}), mock.patch.object(C, "PY", self.p("none.exe")):
             self.assertEqual(IG._faceswap_python(), "")

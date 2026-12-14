@@ -180,7 +180,7 @@ def read_env_file(path: str) -> tuple[dict[str, str], list[str], bool]:
 
 
 def parse_search_paths(raw: str) -> list[str]:
-    """Split semicolon-separated Windows model search paths, deduplicating while preserving order."""
+    """Split semicolon-separated model search paths (Windows and Linux), deduplicating while preserving order."""
     if not raw:
         return []
     out: list[str] = []

@@ -244,6 +244,7 @@ class TestPostRoutes(ServerCase):
         sv.assert_called_once_with("b", {})
         self.assertEqual(self.json("POST", "/api/settings/env/save", {"changes": [1]})[0], 400)
 
+    @unittest.skipUnless(os.name == "nt", "Windows desktop detection and cmd start; Linux is covered in test_envedit")
     def test_open_installer(self):
         with mock.patch.dict(os.environ, {"USERPROFILE": r"C:\Windows\system32\config\systemprofile"}):
             self.assertEqual(self.json("POST", "/api/settings/open_installer", {})[1]["key"], "err.installer_no_desktop")

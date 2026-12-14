@@ -10,6 +10,7 @@ import advisor
 import audio_library
 import cleanup
 import diag
+import platform_compat as PC
 import common as C
 import create
 import drafts
@@ -410,6 +411,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, envedit.load())
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_get())
+            elif p == "/api/platform":                     # the page names the right launcher (install.bat or install.sh)
+                self.send(200, {"os": "windows" if PC.IS_WIN else "linux", "launcher": PC.launcher("install")})
             elif p == "/api/ui_state":
                 self.send(200, drafts.ui_state_get())
             elif p == "/api/diagnostics":                  # a download the user passes on, or not
@@ -644,10 +647,18 @@ class H(BaseHTTPRequestHandler):
                 fn = envedit.preview if p.endswith("/preview") else envedit.save
                 self.send(200, fn(base if isinstance(base, str) else "", changes))
             elif p == "/api/settings/open_installer":
-                if "systemprofile" in os.environ.get("USERPROFILE", "").lower():
-                    raise C.Msg("err.installer_no_desktop", "The studio runs without a desktop: start install.bat yourself")
-                subprocess.Popen(["cmd", "/c", "start", "", os.path.join(C.HERE, "install.bat")], cwd=C.HERE,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                name = PC.launcher("install")
+                if not PC.has_desktop():
+                    raise C.Msg("err.installer_no_desktop", "The studio runs without a desktop: start {launcher} yourself", launcher=name)
+                if PC.IS_WIN:
+                    subprocess.Popen(["cmd", "/c", "start", "", os.path.join(C.HERE, name)], cwd=C.HERE,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                else:
+                    cmd = PC.terminal_command(["bash", os.path.join(C.HERE, name)])
+                    if not cmd:
+                        raise C.Msg("err.installer_no_terminal", "No terminal program found: start {launcher} yourself", launcher=name)
+                    subprocess.Popen(cmd, cwd=C.HERE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, **PC.detach_kwargs())
                 self.send(200, {"ok": True})
             elif p == "/api/trash/restore":
                 self.send(200, cleanup.restore(trash_ids(b.get("ids"))))
@@ -728,12 +739,14 @@ class H(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     # HTTPServer sets SO_REUSEADDR, which on Windows lets a second studio bind the same port: both then answer requests,
     # and the stale one overwrites library.json with its old list on the next write. Without it the second start fails.
-    allow_reuse_address = False
+    # On Linux SO_REUSEADDR never allows a second listener, it only avoids "address in use" for a minute after a restart.
+    allow_reuse_address = PC.reuse_address()
 
 
 if __name__ == "__main__":
     srv = Server(("127.0.0.1", UI_PORT), H)            # bind first: a second instance stops here, before its workers run
     atexit.register(C.stop_server)
+    PC.exit_on_term_signals()                          # Linux: kill/closing the terminal must still stop ComfyUI
     tester.restore_latest()
     img_library.load()
     threading.Thread(target=drafts.gc, daemon=True).start()

@@ -76,12 +76,13 @@ class TestGuards(Base):
             code, _, _ = self.call("POST", "/api/probe/port", raw=b"", headers={})
         self.assertEqual(code, 200)
         c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
-        c.putrequest("POST", "/api/probe/port", skip_host=True)
-        c.putheader("Host", "127.0.0.1:%d" % self.port)
-        c.putheader("X-Installer-Token", S.SESSION_TOKEN)
-        c.putheader("Content-Length", str(3 * 1024 * 1024))
-        c.endheaders()
+        # patched before the headers go out: the server may answer before getresponse() is even called
         with mock.patch.object(P, "probe_port", return_value={"free": True}) as pp:
+            c.putrequest("POST", "/api/probe/port", skip_host=True)
+            c.putheader("Host", "127.0.0.1:%d" % self.port)
+            c.putheader("X-Installer-Token", S.SESSION_TOKEN)
+            c.putheader("Content-Length", str(3 * 1024 * 1024))
+            c.endheaders()
             r = c.getresponse()
             self.assertEqual(r.status, 200)
             r.read()
@@ -107,7 +108,7 @@ class TestPostRoutes(Base):
                 self.assertEqual(m.call_args.args, args)
 
     def test_browse_and_cuda(self):
-        with mock.patch.object(S, "_browse_folder_windows", return_value="D:\\picked") as b:
+        with mock.patch.object(S.PC, "IS_WIN", True), mock.patch.object(S, "_browse_folder_windows", return_value="D:\\picked") as b:
             self.assertEqual(self.call("POST", "/api/browse_folder", {"initial": "D:\\"})[1], {"path": "D:\\picked"})
         b.assert_called_once_with("Select Folder", "D:\\")
         with mock.patch.object(S.RUNNER, "start_cuda_download", return_value={"ok": True}) as d, \
