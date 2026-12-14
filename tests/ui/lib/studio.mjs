@@ -125,7 +125,7 @@ export async function launchStudio({ lib = "fixtures", tag = "w" } = {}) {
     STUDIO_PYTHON: t.python, FFMPEG_PATH: t.ffmpeg, FFPROBE_PATH: t.ffprobe,
     STUDIO_PORT: port, COMFYUI_PORT: comfyPort, COMFYUI_DIR: comfy, COMFYUI_MANAGED: "false", COMFYUI_EXTRA_ARGS: "",
     STUDIO_OUTPUT_DIR: out, STUDIO_LANG: "en", MODEL_SEARCH_PATHS: "", FACESWAP_MODEL_DIRS: "",
-    MUSIC_STUDIO_DB: path.join(dir, "no-music.db"), STUDIO_FLUX_PYTHON: "",
+    STUDIO_FLUX_PYTHON: "",
   };
   fs.writeFileSync(path.join(app, ".env"), Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
   // values of the real environment would win over the .env (the studio lets OS variables override it)

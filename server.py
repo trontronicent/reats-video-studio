@@ -334,7 +334,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/music/list":
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 g = lambda k, d="": (q.get(k) or [d])[0]
-                self.send(200, music_import.listing(g("source", "all"), g("q"), editor._int(g("offset"), 0, 10 ** 6, 0), editor._int(g("limit"), 1, 100, 40), g("force") == "1"))
+                self.send(200, music_import.listing(g("q"), editor._int(g("offset"), 0, 10 ** 6, 0), editor._int(g("limit"), 1, 100, 40), g("force") == "1"))
             elif p == "/api/music/file":
                 f = music_import.file_path((urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("key") or [""])[0])
                 self.send_file(f) if f else self.send(404, {"error": "not found"})

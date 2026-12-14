@@ -2,10 +2,10 @@
 
 [English](README.md)
 
-Eine lokale Web-App für KI-Videos und Bilder unter Windows (Linux ist neu, siehe [Linux](#linux)), gebaut auf ComfyUI und LTX 2.3.
+Eine lokale Web-App für KI-Videos und Bilder unter Windows und Linux, gebaut auf ComfyUI und LTX 2.3.
 Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
-**Status: Beta (0.8.5).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
+**Status: Beta (0.9.0).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
 (siehe [Fehler melden](#fehler-melden)).
 
 ## Was es kann
@@ -23,63 +23,64 @@ Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
 | | Minimum | Empfohlen |
 |---|---|---|
-| System | Windows 10 oder 11, 64 Bit, oder Linux x86_64 (siehe [Linux](#linux)) | Windows 11 |
+| System | Windows 10 oder 11, 64 Bit, oder Linux x86_64 | Windows 11 oder Ubuntu 24.04 |
 | GPU | NVIDIA mit 12 GB VRAM (8 GB geht, aber knapp) | 24 GB VRAM (16 GB ist gut) |
 | Treiber | NVIDIA 550 oder neuer | 580 oder neuer |
 | RAM | 32 GB | 64 GB (RAM ist bei langen Videos die eigentliche Grenze) |
 | Speicher | etwa 60 GB (Pflichtmodelle, ComfyUI, Python) | etwa 104 GB mehr für alle optionalen Modelle |
 
-Außerdem brauchst du:
+Außerdem brauchst du eine Internetverbindung für die Installation (Modelle kommen von HuggingFace)
+und ein paar Systemwerkzeuge:
 
-- eine Internetverbindung für die Installation (Modelle kommen von HuggingFace),
-- **Git für Windows**, wenn der Installer ComfyUI oder Custom Nodes für dich einrichtet
-  ([git-scm.com](https://git-scm.com/download/win)),
-- **FFmpeg** wird empfohlen (`winget install Gyan.FFmpeg`). Ohne nutzt das Studio ein
-  mitgeliefertes FFmpeg, das bei manchen Exporten langsamer ist.
+- **Windows:** [Git für Windows](https://git-scm.com/download/win), wenn der Installer ComfyUI oder
+  Custom Nodes für dich einrichtet. **FFmpeg** wird empfohlen (`winget install Gyan.FFmpeg`); ohne nutzt
+  das Studio ein mitgeliefertes FFmpeg, das bei manchen Exporten langsamer ist.
+- **Linux:** einmal mit der Paketverwaltung installieren, der NVIDIA-Treiber muss schon laufen (`nvidia-smi`):
+  ```bash
+  sudo apt install git ffmpeg curl build-essential python3-dev      # Ubuntu, Debian
+  sudo dnf install git ffmpeg curl gcc python3-devel                # Fedora
+  ```
+  Compiler und Python-Header braucht es, weil PyTorch unter Linux beim ersten GPU-Lauf ein kleines
+  Modul baut. Ohne sie bricht jede Generierung mit „Failed to find C compiler“ ab.
 
 Gemessen auf einer RTX 4090 (24 GB) mit 64 GB RAM: 1280x704 bis 16 Sekunden pro Clip,
 768x448 und 960x544 bis 20 Sekunden.
 
+Die Linux-Unterstützung ist neu. Getestet ist sie auf Ubuntu 24.04 unter WSL2 mit einer RTX 4090:
+Installer, Videoerzeugung, Editor mit Export, Medienbibliothek, Aufräumen und die Tests. Bild-Studio,
+Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
+
 ## Installation
 
-1. Studio besorgen. Es gibt zwei Wege, siehe auch [Welcher Download?](#welcher-download):
-   - **ZIP (ohne Tests, für die meisten richtig):** `reats-video-studio-<version>.zip` bei den
-     [Releases](https://github.com/trontronicent/reats-video-studio/releases) herunterladen und
-     entpacken, zum Beispiel nach `C:\AI\reats-video-studio`. Ordner, die Adminrechte brauchen
-     (etwa `C:\Program Files`), besser meiden.
-   - **Git (mit Tests):** `git clone https://github.com/trontronicent/reats-video-studio.git`
-2. **`install.bat`** doppelklicken. Der Installer öffnet sich im Browser
-   (`http://127.0.0.1:8199`). Findet er kein passendes Python, holt er sich eine eigene Kopie
-   nach `.installer_runtime\`, ohne dein System anzufassen.
-3. Den Schritten folgen: Systemprüfung, Python-Umgebung, ComfyUI, Modelle, Ausgabeordner und Ports.
+1. **Studio besorgen** (siehe auch [Welcher Download?](#welcher-download)):
+   - **Windows:** `reats-video-studio-<version>.zip` bei den
+     [Releases](https://github.com/trontronicent/reats-video-studio/releases) herunterladen und entpacken,
+     zum Beispiel nach `C:\AI\reats-video-studio`. Ordner, die Adminrechte brauchen (etwa `C:\Program Files`), besser meiden.
+   - **Linux:** `reats-video-studio-<version>.tar.gz` von derselben Seite laden und im Home-Ordner mit
+     `tar -xzf reats-video-studio-<version>.tar.gz` entpacken (das behält die Ausführrechte).
+   - **Mit Tests, auf beiden Systemen:** `git clone https://github.com/trontronicent/reats-video-studio.git`
+2. **Installer starten:**
+   - **Windows:** **`install.bat`** doppelklicken.
+   - **Linux:** im Studio-Ordner ein Terminal öffnen und **`./install.sh`** ausführen.
+
+   Der Installer öffnet sich im Browser (`http://127.0.0.1:8199`). Findet er kein passendes Python,
+   holt er sich eine eigene Kopie nach `.installer_runtime`, ohne dein System anzufassen und ohne `sudo`.
+   Ohne Desktop (SSH) zeigt er nur die Adresse an; die öffnest du im Browser auf demselben Rechner oder
+   über einen SSH-Tunnel.
+3. **Den Schritten folgen:** Systemprüfung, Python-Umgebung, ComfyUI, Modelle, Ausgabeordner und Ports.
    Der Installer kann ein vorhandenes ComfyUI nutzen und findet Modelle, die schon auf deiner
    Platte liegen. Für jedes Modell zeigt er Herkunft und Lizenz.
-4. Zum Schluss das Studio mit dem Starter öffnen, den der Installer angelegt hat. Es läuft unter
-   `http://127.0.0.1:8190`. ComfyUI läuft im Hintergrund auf Port 8189.
+4. **Studio starten** mit dem Starter, den der Installer angelegt hat: **`start_video_studio.bat`** unter
+   Windows, **`./start_video_studio.sh`** unter Linux. Es läuft unter `http://127.0.0.1:8190`.
+   ComfyUI läuft im Hintergrund auf Port 8189.
 
-### Linux
-
-Die Linux-Unterstützung ist neu. Bisher ist sie auf Ubuntu 24.04 unter WSL2 mit einer RTX 4090
-getestet: Installer, Videoerzeugung mit LTX 2.3, Editor mit Export, Medienbibliothek, Aufräumen und
-die Tests laufen dort. Bild-Studio, Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
-Die Schritte sind dieselben, nur die Skripte heißen anders:
-
-1. Studio als **`reats-video-studio-<version>.tar.gz`** holen (behält das Ausführrecht) oder per
-   `git clone`.
-2. Einmal die Systemwerkzeuge installieren: `sudo apt install git ffmpeg curl build-essential python3-dev`
-   (Fedora: `sudo dnf install git ffmpeg curl gcc python3-devel`). Compiler und Python-Header braucht es,
-   weil PyTorch unter Linux beim ersten GPU-Lauf ein kleines Modul baut; ohne sie bricht jede Generierung
-   mit „Failed to find C compiler“ ab. Der NVIDIA-Treiber muss schon laufen (`nvidia-smi`).
-3. Im Studio-Ordner **`./install.sh`** starten. Wie `install.bat` holt es bei Bedarf ein eigenes
-   Python nach `.installer_runtime/` und braucht nie `sudo`. Ohne Desktop (SSH) zeigt es nur die
-   Adresse an, die du im Browser auf demselben Rechner oder über einen SSH-Tunnel öffnest.
-4. Das Studio mit **`./start_video_studio.sh`** starten, das der Installer anlegt.
-
-Gut zu wissen:
+### Hinweise für Linux
 
 - **Ordnerauswahl:** Der Knopf **Durchsuchen** im Installer nutzt `zenity` (GNOME und die meisten
   Desktops) oder `kdialog` (KDE). Fehlen beide oder gibt es keinen Desktop, tippst du den Pfad ins Feld.
 - **FFmpeg** aus der Distribution reicht, Version 6 (Ubuntu 24.04) geht genauso wie neuere.
+- **CUDA:** Den CUDA-Toolkit-Download im Installer gibt es nur unter Windows. Unter Linux nutzt das
+  Studio die CUDA-Bibliotheken, die mit den PyTorch-Wheels kommen; im Test hat das gereicht.
 - **WSL2:** Das Studio in WSL starten und `http://127.0.0.1:8190` im Windows-Browser öffnen.
   Studio, Venv und ComfyUI gehören ins Linux-Dateisystem (`~`), nicht nach `/mnt/c`. Modelle, die
   schon auf einem Windows-Laufwerk liegen, lassen sich als Modell-Suchpfad einbinden (zum Beispiel
@@ -87,35 +88,35 @@ Gut zu wissen:
   die Gewichte aber über diese langsame Brücke und braucht einige Minuten, danach läuft es in voller
   Geschwindigkeit. WSL bekommt standardmäßig nur die Hälfte des RAM, bei Speichermangel `memory=` in
   `%UserProfile%\.wslconfig` erhöhen.
-- **Aktualisieren und Reparieren** geht wie unter Windows, mit `./install.sh` statt `install.bat`.
-
-Den CUDA-Toolkit-Download im Installer gibt es nur unter Windows. Unter Linux verlässt sich das
-Studio auf die CUDA-Bibliotheken, die mit den PyTorch-Wheels kommen; ob das überall reicht, klärt
-der noch ausstehende GPU-Test.
 
 ## Welcher Download?
 
-| | ZIP aus den Releases | Git-Klon |
+| | Release-Archiv | Git-Klon |
 |---|---|---|
 | Für wen | alle, die das Studio einfach **benutzen** wollen | alle, die **mitentwickeln** oder selbst **testen** wollen |
-| Enthält | das Studio und den Installer | alles davon, dazu den Ordner `tests\` und die Hilfsskripte in `tools\` |
-| Braucht | nichts extra | [Git für Windows](https://git-scm.com/download/win), unter Linux `git` aus der Paketverwaltung |
-| Linux | das `.tar.gz` nehmen | wie unter Windows |
-| Aktualisieren | neues ZIP drüber entpacken | `git pull` |
+| Datei | Windows: `.zip`, Linux: `.tar.gz` | das ganze Repository |
+| Enthält | das Studio und den Installer | alles davon, dazu den Ordner `tests` und die Hilfsskripte in `tools` |
+| Braucht | nichts extra | Git ([Git für Windows](https://git-scm.com/download/win), unter Linux aus der Paketverwaltung) |
+| Aktualisieren | neues Archiv drüber entpacken | `git pull` |
 
 Auch der grüne Knopf **Code → Download ZIP** auf GitHub liefert die Version **ohne** Tests.
-Die Tests bekommst du nur über `git clone`.
+Die Tests bekommst du nur über `git clone`. Meldet `./install.sh` unter Linux „Permission denied“,
+startest du es mit `bash install.sh`.
 
 So klonst du das Projekt mit Tests:
 
-1. [Git für Windows](https://git-scm.com/download/win) installieren (einfach immer „Next“ klicken).
-2. Den Ordner öffnen, in dem das Studio liegen soll, zum Beispiel `C:\AI`. In die Adresszeile des
-   Explorers `powershell` tippen und Enter drücken. Es öffnet sich ein blaues Fenster in diesem Ordner.
-3. Dort eingeben und Enter drücken:
-   ```powershell
-   git clone https://github.com/trontronicent/reats-video-studio.git
-   ```
-4. Weiter wie bei der [Installation](#installation) ab Schritt 2 (`install.bat`).
+- **Windows:** [Git für Windows](https://git-scm.com/download/win) installieren (einfach immer „Next“ klicken).
+  Den Ordner öffnen, in dem das Studio liegen soll, zum Beispiel `C:\AI`, in die Adresszeile des
+  Explorers `powershell` tippen und Enter drücken. Im blauen Fenster eingeben:
+  ```powershell
+  git clone https://github.com/trontronicent/reats-video-studio.git
+  ```
+- **Linux:** im Terminal, im Ordner, in dem das Studio liegen soll:
+  ```bash
+  git clone https://github.com/trontronicent/reats-video-studio.git
+  ```
+
+Danach weiter wie bei der [Installation](#installation) ab Schritt 2.
 
 ## Erste Schritte
 
@@ -131,10 +132,10 @@ So klonst du das Projekt mit Tests:
 Deine eigenen Dateien (Bibliothek, Entwürfe, `.env`, Einstellungen, Ausgabe, Modelle) sind nie
 Teil eines Updates.
 
-- **ZIP:** das neue ZIP über den bestehenden Ordner entpacken und Überschreiben erlauben.
+- **Release-Archiv:** das neue `.zip` (Windows) oder `.tar.gz` (Linux) über den bestehenden Ordner entpacken und Überschreiben erlauben.
 - **Git:** im Studio-Ordner `git pull` ausführen.
 
-Danach `install.bat` (Linux: `./install.sh`) erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
+Danach `install.bat` oder `./install.sh` erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
 Abhängigkeiten und erneuert den Starter. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
 
 ## Tests ausführen (optional)

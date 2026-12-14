@@ -6,7 +6,7 @@ const Settings = (() => {
                   ["proxy_days", "set.days"], ["trash_days", "set.days"]];
   const ENV_GROUPS = [
     ["env.g_ports", ["STUDIO_PORT", "COMFYUI_PORT", "COMFYUI_EXTRA_ARGS", "COMFYUI_MANAGED"]],
-    ["env.g_dirs", ["STUDIO_OUTPUT_DIR", "MODEL_SEARCH_PATHS", "FACESWAP_MODEL_DIRS", "MUSIC_STUDIO_DB"]],
+    ["env.g_dirs", ["STUDIO_OUTPUT_DIR", "MODEL_SEARCH_PATHS", "FACESWAP_MODEL_DIRS"]],
     ["env.g_programs", ["FFMPEG_PATH", "FFPROBE_PATH"]],
     ["env.g_hf", ["HF_HOME", "HF_TOKEN"]],
   ];

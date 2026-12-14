@@ -34,7 +34,6 @@ SCHEMA_SECTIONS: list[tuple[str, list[str]]] = [
     ]),
     ("Storage & Output", [
         "STUDIO_OUTPUT_DIR",
-        "MUSIC_STUDIO_DB",
     ]),
     ("Model Discovery & HuggingFace", [
         "MODEL_SEARCH_PATHS",
@@ -64,7 +63,6 @@ DEFAULTS: dict[str, str] = {
     "COMFYUI_PORT": "8189",
     "COMFYUI_EXTRA_ARGS": "",
     "STUDIO_OUTPUT_DIR": "",
-    "MUSIC_STUDIO_DB": "",
     "MODEL_SEARCH_PATHS": "",
     "FACESWAP_MODEL_DIRS": "",
     "HF_HOME": "",

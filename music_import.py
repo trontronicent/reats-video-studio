@@ -1,19 +1,15 @@
-"""Import songs from the local music generators into the audio library:
+"""Import songs from the music generators in ComfyUI (MiniMax Music 3, YuE2, ...) into the audio library: the audio
+files below ComfyUI/output/audio.
 
-* the ACE-Step Music Studio (MUSIC_STUDIO_DB in .env, else its default per-user location): its history database, opened strictly read-only, with titles, captions and BPM;
-* ComfyUI (MiniMax Music 3, YuE2, ...): the audio files below ComfyUI/output/audio.
-
-Nothing in the sources is ever written, moved or deleted: importing copies a file into the audio library
+Nothing there is ever written, moved or deleted: importing copies a file into the audio library
 (source "generated"; the same file twice gives the same item)."""
-import hashlib, json, os, pathlib, sqlite3, threading, time
+import hashlib, os, threading, time
 
 import audio_library
 import common as C
 from common import Msg, log
 
-MUSIC_DB = C.CFG.get_str("MUSIC_STUDIO_DB") or os.environ.get("VS_MUSIC_DB") or os.path.join(os.path.expanduser("~"), ".reatsmusicstudio", "reatsmusicstudio.db")
 COMFY_AUDIO = os.path.join(C.OUT, "audio")
-SOURCES = ("musicstudio", "comfy")
 SCAN_TTL = 20
 MAX_IMPORT = 100
 LK = threading.RLock()
@@ -25,55 +21,8 @@ def key_of(path):
     return hashlib.sha1(os.path.normcase(path).encode("utf8")).hexdigest()[:16]
 
 
-def _entry(source, path, name, created, **kw):
-    return dict({"key": key_of(path), "source": source, "path": path, "name": name[:80], "created": created, "caption": "", "bpm": None,
-                 "starred": False, "history_id": None}, **kw)
-
-
-def _bpm(params):
-    """the tempo asked for, only when it was set by hand (an "auto" value says nothing about the result)"""
-    try:
-        v = float(params.get("bpm") or 0)
-    except (TypeError, ValueError):
-        return None
-    return round(v, 2) if 20 <= v <= 400 and params.get("bpmAuto") is False else None
-
-
-def _ts(text):
-    from datetime import datetime
-    try:
-        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
-
-
-def scan_music_studio():
-    if not os.path.isfile(MUSIC_DB):
-        return []
-    db = sqlite3.connect(pathlib.Path(MUSIC_DB).as_uri() + "?mode=ro", uri=True, timeout=3)
-    try:
-        rows = db.execute("select id, timestamp, title, custom_name, caption, audio_file_paths, gen_params, starred from history "
-                          "where status = 'completed' and deleted_at is null and coalesce(archived, 0) = 0").fetchall()
-    finally:
-        db.close()
-    out = []
-    for hid, ts, title, custom, caption, paths, params, starred in rows:
-        try:
-            files = [f for f in json.loads(paths or "[]") if isinstance(f, str)]
-        except ValueError:
-            continue
-        try:
-            params = json.loads(params or "{}")
-        except ValueError:
-            params = {}
-        base = str(custom or title or caption or "").strip() or "Song"
-        for n, f in enumerate(files):
-            if os.path.splitext(f)[1].lower() not in audio_library.EXTS or not os.path.isfile(f):
-                continue                       # the history keeps rows whose audio was cleaned up
-            out.append(_entry("musicstudio", os.path.abspath(f), base if len(files) == 1 else "%s (%d)" % (base, n + 1), _ts(ts),
-                              caption=str(caption or "")[:300], bpm=_bpm(params if isinstance(params, dict) else {}),
-                              starred=bool(starred), history_id=str(hid)))
-    return out
+def _entry(path, name, created, caption):
+    return {"key": key_of(path), "path": path, "name": name[:80], "created": created, "caption": caption}
 
 
 def _comfy_label(rel):
@@ -93,22 +42,21 @@ def scan_comfy():
             except OSError:
                 continue
             rel = os.path.relpath(f, COMFY_AUDIO)
-            out.append(_entry("comfy", f, os.path.splitext(n)[0], created, caption=_comfy_label(rel)))
+            out.append(_entry(f, os.path.splitext(n)[0], created, _comfy_label(rel)))
     return out
 
 
 def scan(force=False):
-    """All songs of all sources, newest first. A source that cannot be read is reported, not fatal."""
+    """All songs, newest first. A folder that cannot be read is reported, not fatal."""
     with LK:
         if not force and time.time() - _scan["at"] < SCAN_TTL:
             return _scan
         entries, errors = [], {}
-        for name, fn in (("musicstudio", scan_music_studio), ("comfy", scan_comfy)):
-            try:
-                entries += fn()
-            except (sqlite3.Error, OSError) as e:
-                errors[name] = str(e)
-                log("music import: %s cannot be read: %s" % (name, e))
+        try:
+            entries = scan_comfy()
+        except OSError as e:
+            errors["comfy"] = str(e)
+            log("music import: %s cannot be read: %s" % (COMFY_AUDIO, e))
         entries.sort(key=lambda e: e["created"], reverse=True)
         _scan.update(at=time.time(), entries=entries, errors=errors)
         return _scan
@@ -135,19 +83,16 @@ def _imported():
     return out
 
 
-def listing(source="all", q="", offset=0, limit=40, force=False):
+def listing(q="", offset=0, limit=40, force=False):
     s = scan(force)
     words = str(q or "").lower().split()
-    hit = [e for e in s["entries"] if (source not in SOURCES or e["source"] == source)
-           and all(w in (e["name"] + " " + e["caption"]).lower() for w in words)]
+    hit = [e for e in s["entries"] if all(w in (e["name"] + " " + e["caption"]).lower() for w in words)]
     offset, limit = max(0, int(offset)), max(1, min(100, int(limit)))
     done = _imported()
-    items = [{"key": e["key"], "source": e["source"], "name": e["name"], "caption": e["caption"], "created": e["created"], "bpm": e["bpm"],
-              "starred": e["starred"], "duration": _duration(e["path"]), "imported": done.get(os.path.normcase(e["path"]))}
+    items = [{"key": e["key"], "name": e["name"], "caption": e["caption"], "created": e["created"],
+              "duration": _duration(e["path"]), "imported": done.get(os.path.normcase(e["path"]))}
              for e in hit[offset:offset + limit]]
-    counts = {n: sum(1 for e in s["entries"] if e["source"] == n) for n in SOURCES}
-    return {"items": items, "total": len(hit), "offset": offset, "counts": counts, "errors": s["errors"],
-            "where": {"musicstudio": MUSIC_DB, "comfy": COMFY_AUDIO}}
+    return {"items": items, "total": len(hit), "offset": offset, "errors": s["errors"], "where": COMFY_AUDIO}
 
 
 def _find(key):
@@ -177,11 +122,9 @@ def import_items(keys):
         if not e:
             errors.append({"name": k, "error": "not found"})
             continue
-        origin = {"generator": e["caption"] if e["source"] == "comfy" else "Music Studio (ACE-Step)", "path": e["path"]}
-        if e["history_id"]:
-            origin["history_id"] = e["history_id"]
+        origin = {"generator": e["caption"], "path": e["path"]}
         try:
-            items.append(audio_library.add_from_file(e["path"], name=e["name"], source="generated", bpm=e["bpm"], origin=origin))
+            items.append(audio_library.add_from_file(e["path"], name=e["name"], source="generated", origin=origin))
         except (Msg, OSError) as ex:
             errors.append({"name": e["name"], "error": str(ex)})
     return {"items": items, "errors": errors}

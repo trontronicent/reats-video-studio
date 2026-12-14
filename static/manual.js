@@ -107,7 +107,7 @@ const Manual = (() => {
             },
             {
               h: "Musik-Import",
-              p: "Über den Musik-Import übernimmst du Tracks direkt aus lokalen Musik-Generatoren (z. B. ACE-Step oder ComfyUI-Audio) in deine Audio-Bibliothek und analysierst bei Bedarf sofort BPM und Beat-Raster."
+              p: "Über den Musik-Import übernimmst du Songs der Musikmodelle in ComfyUI (MiniMax, YuE2) in deine Audio-Bibliothek und analysierst bei Bedarf sofort BPM und Beat-Raster."
             }
           ]
         },
@@ -293,7 +293,7 @@ const Manual = (() => {
             },
             {
               h: "Music Import",
-              p: "Import tracks directly from local music generators (such as ACE-Step or ComfyUI audio outputs) into your audio library and analyze BPM and beat grids."
+              p: "Import songs from the music models in ComfyUI (MiniMax, YuE2) into your audio library and analyze BPM and beat grids."
             }
           ]
         },

@@ -117,7 +117,7 @@ GETS = [
     ("/api/editor/project?id=p1", editor, "get", {"id": "p1"}),
     ("/api/video/import/state", video_import, "state", {}),
     ("/api/editor/export/state", editor_export, "state", {}),
-    ("/api/music/list?source=yt&q=x&offset=5&limit=500&force=1", music_import, "listing", {"items": []}),
+    ("/api/music/list?q=x&offset=5&limit=500&force=1", music_import, "listing", {"items": []}),
     ("/api/editor/proxy/info", editor_proxy, "info", {}),
     ("/api/audio_lib/library", audio_library, "list_all", {}),
     ("/api/grid?kind=video&id=v", audio_library, "get_grid", None),
@@ -284,8 +284,8 @@ class TestGetRoutes(ServerCase):
             self.json("GET", "/api/advisor")
         m.assert_called_once_with("16:9", 24)
         with mock.patch.object(music_import, "listing", return_value={}) as m:
-            self.json("GET", "/api/music/list?source=yt&q=x&offset=5&limit=500&force=1")
-        m.assert_called_once_with("yt", "x", 5, 100, True)
+            self.json("GET", "/api/music/list?q=x&offset=5&limit=500&force=1")
+        m.assert_called_once_with("x", 5, 100, True)
 
     def test_status_settings_prefs_ui_state_draft(self):
         for p in ("/api/status", "/api/settings", "/api/prefs", "/api/ui_state", "/api/draft", "/api/errors"):

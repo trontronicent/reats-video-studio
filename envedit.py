@@ -7,7 +7,7 @@ import config
 from common import Msg
 from installer import envfile
 
-EDITABLE = ["STUDIO_PORT", "COMFYUI_PORT", "COMFYUI_EXTRA_ARGS", "COMFYUI_MANAGED", "STUDIO_OUTPUT_DIR", "MUSIC_STUDIO_DB",
+EDITABLE = ["STUDIO_PORT", "COMFYUI_PORT", "COMFYUI_EXTRA_ARGS", "COMFYUI_MANAGED", "STUDIO_OUTPUT_DIR",
             "MODEL_SEARCH_PATHS", "FACESWAP_MODEL_DIRS", "FFMPEG_PATH", "FFPROBE_PATH", "HF_HOME", "HF_TOKEN"]
 INSTALLER_ONLY = ["STUDIO_PYTHON", "STUDIO_FLUX_PYTHON", "COMFYUI_DIR"]
 SECRET = "HF_TOKEN"
@@ -144,8 +144,6 @@ def preview(base, changes):
     for k in ("STUDIO_OUTPUT_DIR", "HF_HOME"):
         if ch.get(k) and not os.path.isdir(ch[k]):
             errors[k] = {"key": "env.err_dir", "params": {}}
-    if ch.get("MUSIC_STUDIO_DB") and not os.path.isfile(ch["MUSIC_STUDIO_DB"]):
-        errors["MUSIC_STUDIO_DB"] = {"key": "env.err_file", "params": {}}
     for k in ("MODEL_SEARCH_PATHS", "FACESWAP_MODEL_DIRS"):
         if ch.get(k):
             bad = [d for d in envfile.parse_search_paths(ch[k]) if not os.path.isdir(d)]
