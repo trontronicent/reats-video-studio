@@ -3,6 +3,14 @@
 The current version is in the `VERSION` file. It stays until the owner asks for a new one; changes made in the meantime are
 added to the entry of the current version.
 
+## 0.9.1 (pre-release)
+
+Portable installer profiles, Google Colab support, and UI polish.
+
+- **Headless installer profiles & Colab:** The installer now exports a secret-free `vs1:...` profile token on the completion screen (`installer/profile.py`) and supports `--apply-profile <token|json|path>` via `install.sh` or `installer/server.py` to repeat setups headlessly. Added `tools/colab.ipynb` with `INSTALL_PROFILE`, `USE_GOOGLE_DRIVE`, and live log streaming, and documented the workflow in `README.md` and `README.de.md`.
+- **Queue, Lineage & Error hints:** Video job queue badges now show the input type and pose status (e.g. `Video <- Image + Pose`). Clicking `Pose (editor)` in the library lineage strip opens the saved keyframe sequence in `PoseEditor`. RAM out of memory hints are split between video and image generation (`err.hint_ram_oom` vs `err.hint_ram_oom_image`).
+- **Installer system check:** The CPU card shows a warning instead of "Missing" when fewer than 4 threads are detected on 64-bit systems, and the unsupported tier banner lists the specific reasons (`no_gpu`, `not_64bit`, `low_vram`, `low_ram`).
+
 ## 0.9.0 (pre-release)
 
 Everything since 0.8.5: the studio now runs on Linux.

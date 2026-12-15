@@ -4,8 +4,11 @@ https://github.com/trontronicent/reats-video-studio
 
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-If you pass this software on, changed or unchanged, keep this NOTICE file with
-it: the credit above, including the link to the original project, has to stay.
+If you pass this software on, changed or unchanged, or host a modified version,
+keep this NOTICE file with it: the credit above, including the origin notice and
+link to the original project (https://github.com/trontronicent/reats-video-studio),
+must stay intact both in this NOTICE file and visibly in the web frontend UI
+(About / license notice and sidebar attribution).
 Changed files have to say that they were changed.
 
 Exception: codeformer_clean.py is a port of CodeFormer and stays under the

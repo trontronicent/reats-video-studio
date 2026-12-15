@@ -113,14 +113,24 @@ fi
 
 # without a desktop Python's webbrowser would start a text browser (lynx, w3m) inside this terminal
 ARGS=()
+HEADLESS=0
+for arg in "$@"; do
+    case "$arg" in
+        --apply-profile|--apply-profile=*) HEADLESS=1 ;;
+    esac
+done
 [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || ARGS+=(--no-browser)
-echo "[Installer] Starting the local web server with: \"$PY_EXE\""
+if [ "$HEADLESS" -eq 1 ]; then
+    echo "[Installer] Running headless installer with: \"$PY_EXE\""
+else
+    echo "[Installer] Starting the local web server with: \"$PY_EXE\""
+fi
 echo
 "$PY_EXE" -I "$DIR/installer/server.py" "${ARGS[@]}" "$@"
 RC=$?
 if [ "$RC" -ne 0 ] && [ "$RC" -ne 130 ] && [ "$RC" -ne 143 ]; then
     echo
     echo "[ERROR] The installer server exited with code $RC."
-    pause_if_tty
+    [ "$HEADLESS" -eq 0 ] && pause_if_tty
 fi
 exit "$RC"

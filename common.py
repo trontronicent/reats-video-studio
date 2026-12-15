@@ -173,7 +173,7 @@ def classify_error(err, context=""):
     if any(k in low for k in ("0xc0000005", "torch_cpu.dll", "defaultcpuallocator: not enough memory", "memoryerror", "not enough memory")):
         return {
             "key": "err.ram_oom", "params": {}, "text": "System RAM exhausted or native memory crash",
-            "hint_key": "err.hint_ram_oom", "hint_params": {},
+            "hint_key": "err.hint_ram_oom_image" if context == "image_gen" else "err.hint_ram_oom", "hint_params": {},
             "detail": raw[:1000], "category": "ram_oom",
         }
     # Linux: Triton (part of PyTorch) compiles a module on the first GPU run; "Python.h: No such file" is not a model

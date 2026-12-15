@@ -304,7 +304,17 @@ def evaluate_requirements(
         recs.append({"level": "warn", "key": "rec.build_tools_missing", "params": {"cmd": build_tools_cmd() or "gcc"}})
 
     # Overall tier
-    if not nvidia or not cpu.get("is_64bit", True) or ram < 15.0 or vram < 7.5:
+    tier_reasons = []
+    if not nvidia:
+        tier_reasons.append("no_gpu")
+    if not cpu.get("is_64bit", True):
+        tier_reasons.append("not_64bit")
+    if nvidia and vram < 7.5:
+        tier_reasons.append("low_vram")
+    if ram < 15.0:
+        tier_reasons.append("low_ram")
+
+    if tier_reasons:
         tier = "unsupported"
     elif vram >= 23.0 and ram >= 60.0 and threads >= 8 and drv_num >= 550.0:
         tier = "optimal"
@@ -325,6 +335,7 @@ def evaluate_requirements(
 
     return {
         "tier": tier,
+        "tier_reasons": tier_reasons,
         "checks": checks,
         "recommendations": recs,
         "preset": preset,

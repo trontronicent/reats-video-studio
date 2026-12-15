@@ -5,7 +5,7 @@
 A local web app for AI video and images on Windows and Linux, built on ComfyUI and LTX 2.3.
 Everything runs on your own computer: no account, no cloud, no upload.
 
-**Status: beta (0.9.0).** Things can still break. Please report what you run into
+**Status: beta (0.9.1).** Things can still break. Please report what you run into
 (see [Reporting a problem](#reporting-a-problem)).
 
 ## What it does
@@ -53,12 +53,10 @@ swap and SeedVR2 have not been tried on Linux yet.
 ## Installation
 
 1. **Get the studio** (see also [Which download?](#which-download)):
-   - **Windows:** download `reats-video-studio-<version>.zip` from the
-     [releases](https://github.com/trontronicent/reats-video-studio/releases) and unpack it, for
-     example to `C:\AI\reats-video-studio`. Avoid folders that need admin rights (such as `C:\Program Files`).
-   - **Linux:** download `reats-video-studio-<version>.tar.gz` from the same page and unpack it in
-     your home folder with `tar -xzf reats-video-studio-<version>.tar.gz` (it keeps the executable bits).
-   - **With tests, on both systems:** `git clone https://github.com/trontronicent/reats-video-studio.git`
+   - **Recommended (`git clone`, includes tests & easy `git pull` updates):**
+     `git clone https://github.com/trontronicent/reats-video-studio.git`
+     (on Windows e.g. in `C:\AI\reats-video-studio`; avoid folders that need admin rights such as `C:\Program Files`).
+   - **Without Git:** use **Code -> Download ZIP** on GitHub and unpack it. On Linux, `git clone` is recommended because ZIP downloads do not preserve the executable bit on `install.sh` (start with `bash install.sh` if needed).
 2. **Start the installer:**
    - **Windows:** double click **`install.bat`**.
    - **Linux:** open a terminal in the studio folder and run **`./install.sh`**.
@@ -87,20 +85,26 @@ swap and SeedVR2 have not been tried on Linux yet.
   `/mnt/d/AI/models`), then nothing is downloaded twice, but the first job after a ComfyUI start reads
   the weights through that slow bridge and takes several minutes; later jobs run at full speed. WSL only
   gets half of the RAM by default, raise `memory=` in `%UserProfile%\.wslconfig` if jobs run out of memory.
+- **Google Colab:** you can also install and run the studio in a Colab GPU runtime using
+  [tools/colab.ipynb](https://colab.research.google.com/github/trontronicent/reats-video-studio/blob/main/tools/colab.ipynb).
+  Use an **L4**, **A100**, or **G4** runtime with high RAM for LTX 2.3 video generation; the free T4
+  runtime (~12.7 GB system RAM) is only enough to test the installer and model downloads.
+  At the end of the installer, do **not** click **Launch Reat's Video Studio** (`127.0.0.1:8190` will
+  not work inside Colab); run the studio cell in the notebook instead. To skip the browser installer on
+  future sessions, click **Copy Colab / CLI profile** on the final installer screen and paste the
+  `vs1:...` token into `INSTALL_PROFILE` in Cell 2 (or run `./install.sh --apply-profile <token|file>`
+  on Linux; `HF_TOKEN` is read from Colab Secrets or the environment, never stored in the profile).
 
 ## Which download?
 
-| | Release archive | Git clone |
+| | Code -> Download ZIP | Git clone |
 |---|---|---|
-| For whom | everyone who simply wants to **use** the studio | everyone who wants to **develop** or **run the tests** |
-| File | Windows: `.zip`, Linux: `.tar.gz` | the whole repository |
-| Contains | the studio and the installer | all of that, plus the `tests` folder and the helper scripts in `tools` |
+| For whom | quick try without Git | everyone who wants easy updates, **develop**, or **run the tests** |
+| Contains | the repository snapshot (without `.git`) | the whole repository including git history |
 | Needs | nothing extra | Git ([Git for Windows](https://git-scm.com/download/win), on Linux from the package manager) |
-| Updating | unpack the new archive over it | `git pull` |
+| Updating | download & unpack the ZIP again | `git pull` |
 
-The green **Code → Download ZIP** button on GitHub also gives you the version **without** tests.
-You only get the tests through `git clone`. On Linux, if `./install.sh` says "Permission denied",
-start it with `bash install.sh`.
+On Linux, if `./install.sh` says "Permission denied" (for example from a ZIP download), start it with `bash install.sh`.
 
 How to clone the project with tests:
 
@@ -130,8 +134,8 @@ Then continue with the [installation](#installation) from step 2.
 
 Your own files (library, drafts, `.env`, settings, output, models) are never part of an update.
 
-- **Release archive:** unpack the new `.zip` (Windows) or `.tar.gz` (Linux) over your existing folder and allow overwriting.
 - **Git:** run `git pull` in the studio folder.
+- **ZIP download:** download the latest ZIP from GitHub and unpack it over your existing folder (allow overwriting).
 
 Then start `install.bat` or `./install.sh` again and choose **Check & Repair Venv**. That installs new
 requirements and refreshes the launcher. Read [CHANGELOG.md](CHANGELOG.md) to see what changed.
@@ -139,8 +143,7 @@ requirements and refreshes the launcher. Read [CHANGELOG.md](CHANGELOG.md) to se
 ## Running the tests (optional)
 
 The tests check automatically that the studio still works, for example after a change of your own
-or an update. You do not need them for normal use. They are only part of the
-[Git clone](#which-download), not of the ZIP.
+or an update. You do not need them for normal use.
 
 **Your data is safe.** The tests work in their own temporary folders, and the browser tests start a
 separate copy of the studio on a free port. Your library, drafts, settings and your running studio
@@ -215,8 +218,8 @@ you pass the file on yourself.
 ## License
 
 Reat's Video Studio is licensed under the [Apache License 2.0](LICENSE). You may use, change and
-pass it on, also commercially, as long as you keep the [NOTICE](NOTICE) file with the original
-credits and the link to this project.
+pass it on, also commercially, as long as you keep the [NOTICE](NOTICE) file and retain the
+original credits, origin notice and project link visibly in the frontend UI as well.
 
 Exception: `codeformer_clean.py` is a port of CodeFormer and stays under the S-Lab License 1.0
 (non-commercial only). Ported code from other projects is listed in

@@ -292,6 +292,19 @@ const Lineage = (() => {
     const go = () => { v.currentTime = Math.max(0, Math.min(v.duration ? v.duration - 0.01 : sec, sec)); };
     if (v.readyState >= 1) go(); else v.addEventListener("loadedmetadata", go, { once: true });
   }
+  function openPoseDoc(key, fallbackUrl) {
+    const id = String(key || "").startsWith("video:") ? key.slice(6) : "";
+    const it = id && typeof App !== "undefined" && App.getLib ? App.getLib().find(x => x.id === id) : null;
+    const pc = it && it.params && it.params.pose;
+    if (pc && pc.doc && typeof PoseEditor !== "undefined" && PoseEditor.open) {
+      PoseEditor.open({
+        doc: pc.doc, W: it.w, H: it.h, video: true, seconds: it.sec || 5,
+        show: { hands: pc.hands, face: pc.face, head: pc.head, legs: pc.legs, anchors: !!pc.anchors },
+      });
+      return;
+    }
+    if (fallbackUrl) zoom(fallbackUrl, t("lin.r_pose_editor"));
+  }
   function strip(el) {
     const key = el.dataset.linStrip, pose = el.dataset.linPose || "";
     const list = parents(key).filter(e => e.role in SLOT);
@@ -316,7 +329,7 @@ const Lineage = (() => {
       b.onclick = ev => {
         if (ev.target.dataset.used) { zoom(e.used, t("lin.used_copy")); return; }
         if (timed(e) && e.sec != null) { el.querySelectorAll(".lin-tile").forEach(x => x.classList.toggle("on", x === b)); seek(el, e.sec); }
-        else if (e.role === "pose_doc") zoom(e.used, t("lin.r_pose_editor"));
+        else if (e.role === "pose_doc") openPoseDoc(key, e.used);
         else open(e.p, { x: ev.clientX, y: ev.clientY });
       };
       b.ondblclick = () => { if (e.p) open(e.p); };

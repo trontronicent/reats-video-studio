@@ -29,9 +29,10 @@ if STUDIO_DIR not in sys.path:
     sys.path.insert(0, STUDIO_DIR)
 
 import platform_compat as PC  # noqa: E402
-from installer import actions, cleanup_settings as CS, diagnostics as DG, envfile, launch, lifecycle, models as M, probes as P  # noqa: E402
+from installer import actions, cleanup_settings as CS, diagnostics as DG, envfile, launch, lifecycle, models as M, probes as P, profile  # noqa: E402
 
 STATIC_DIR = os.path.join(INSTALLER_DIR, "static")
+LAST_PROFILE_PATH = os.path.join(STUDIO_DIR, ".installer_runtime", "last_profile.json")
 SESSION_TOKEN = secrets.token_urlsafe(24)
 RUNNER = actions.JobRunner()
 LIFE = lifecycle.Lifecycle()
@@ -366,6 +367,13 @@ class InstallerHandler(BaseHTTPRequestHandler):
             if path == "/api/install/state":
                 self._send_json(200, RUNNER.snapshot())
                 return
+            if path == "/api/install/profile":
+                saved = profile.load_saved_profile(LAST_PROFILE_PATH)
+                if not saved:
+                    self._send_json(404, {"ok": False, "error": "no_profile"})
+                    return
+                self._send_json(200, {"ok": True, "profile": saved, "token": profile.encode_profile(saved)})
+                return
             if path == "/api/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -474,6 +482,7 @@ class InstallerHandler(BaseHTTPRequestHandler):
                 if not val["ok"]:
                     self._send_json(400, {"ok": False, "validation": val})
                     return
+                profile.save_profile(LAST_PROFILE_PATH, body)
                 self._send_json(200, RUNNER.start_pipeline(body, MANIFEST))
                 return
             if path == "/api/install/cancel":
@@ -522,11 +531,76 @@ def _stop_with_page(srv: ThreadingHTTPServer) -> None:
         return
 
 
+def _print_sse_log(msg: Any) -> None:
+    """Print log lines from a JobRunner SSE event string."""
+    if not isinstance(msg, str) or not msg.startswith("event: log\n"):
+        return
+    for part in msg.splitlines():
+        if part.startswith("data: "):
+            try:
+                obj = json.loads(part[6:])
+                if obj.get("line"):
+                    print(obj["line"], flush=True)
+            except Exception:
+                pass
+
+
+def _run_headless_profile(spec: str) -> int:
+    """Run the installer pipeline non-interactively from a saved/encoded profile."""
+    try:
+        raw_cfg = profile.decode_profile(spec)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+    cfg = profile.prepare_headless_cfg(raw_cfg, os.path.join(STUDIO_DIR, ".env"))
+    val = actions.validate_install_request(cfg, MANIFEST, has_saved_hf_token=bool(cfg.get("hf_token")))
+    for w in val.get("warnings") or []:
+        print(f"[WARN] {w.get('key')}: {w.get('params') or {}}", flush=True)
+    if not val.get("ok"):
+        for err in val.get("errors") or []:
+            print(f"[ERROR] {err.get('key')}: {err.get('params') or {}}", file=sys.stderr)
+        return 1
+
+    q = RUNNER.subscribe()
+    try:
+        res = RUNNER.start_pipeline(cfg, MANIFEST)
+        if not res.get("ok"):
+            print(f"ERROR: Failed to start pipeline: {res.get('error')}", file=sys.stderr)
+            return 1
+        while True:
+            try:
+                _print_sse_log(q.get(timeout=0.3))
+            except queue.Empty:
+                pass
+            snap = RUNNER.snapshot()
+            if snap.get("status") in ("done", "error", "cancelled"):
+                while not q.empty():
+                    _print_sse_log(q.get_nowait())
+                if snap.get("status") == "done":
+                    profile.save_profile(LAST_PROFILE_PATH, cfg)
+                    return 0
+                err_info = snap.get("error_info") or {}
+                print(f"ERROR: Installation ended with status={snap.get('status')} ({err_info.get('error_code', '')})", file=sys.stderr)
+                return 1
+    except KeyboardInterrupt:
+        RUNNER.cancel()
+        RUNNER.kill_active()
+        print("\nHeadless installation cancelled.", file=sys.stderr)
+        return 130
+    finally:
+        RUNNER.unsubscribe(q)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Reat's Video Studio Visual Browser Installer")
     ap.add_argument("--port", type=int, default=int(MANIFEST["ports"]["installer_default"]))
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--apply-profile", default="", help="Run non-interactively from a vs1:... token, JSON string, or profile file path")
     args = ap.parse_args()
+
+    if args.apply_profile:
+        sys.exit(_run_headless_profile(args.apply_profile))
 
     port = args.port
     if not P.probe_port(port).get("free"):

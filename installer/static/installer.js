@@ -60,6 +60,8 @@
     stepGen: 0,
     outEdited: false,
     launchUrl: "",
+    profileToken: "",
+    profileCopied: false,
   };
 
   // identifies this page to the server, which stops itself once the page is closed
@@ -233,6 +235,15 @@
   // the cleanup suggestion only travels with the modes that show step 5
   const installRequest = () => ({ ...S.cfg, cleanup: visibleSteps().includes(5) ? S.cfg.cleanup : null, lang: S.lang });
 
+  function tierText(req) {
+    if (!req || !req.tier) return t("s1.tier_good");
+    if (req.tier === "unsupported" && Array.isArray(req.tier_reasons) && req.tier_reasons.length) {
+      const reasons = req.tier_reasons.map(r => t("s1.tier_reason_" + r)).join(", ");
+      return t("s1.tier_unsupported_reasons", { reasons });
+    }
+    return t(`s1.tier_${req.tier}`);
+  }
+
   function getStepIssues(stepId) {
     const errs = [];
     const warns = [];
@@ -240,7 +251,7 @@
 
     if (stepId === 1) {
       const tier = S.boot.requirements && S.boot.requirements.tier;
-      if (tier === "unsupported") warns.push(t("s1.tier_unsupported"));
+      if (tier === "unsupported") warns.push(tierText(S.boot.requirements));
       else if (tier === "limited") warns.push(t("s1.tier_limited"));
     }
 
@@ -577,7 +588,7 @@
       <div class="tier-banner ${esc(req.tier || "good")}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
           <b>${esc(t("s1.tier_title"))}</b>
-          <span class="pill ${tierBadge}">${esc(t(tierKey))}</span>
+          <span class="pill ${tierBadge}">${esc(tierText(req))}</span>
         </div>
         <div class="preset-bar">
           <span class="lbl" style="align-self:center">${esc(t("s1.preset_label"))}:</span>
@@ -599,7 +610,7 @@
           <div class="hint">CUDA Toolkit (nvcc): ${g.nvcc_installed ? `v${esc(g.nvcc_version)}` : esc(t("ui.nvcc_none"))}</div>
         </div>
         <div class="card">
-          <h3>${esc(t("s1.cpu"))} ${pill(cpu.is_64bit && cpu.logical_threads >= 8, cpu.is_64bit && cpu.logical_threads >= 4)}</h3>
+          <h3>${esc(t("s1.cpu"))} ${pill(cpu.is_64bit && cpu.logical_threads >= 8, cpu.is_64bit && cpu.logical_threads > 0)}</h3>
           <div><b>${esc(cpu.name)}</b></div>
           <div class="hint">${esc(t("ui.cores_threads", { cores: cpu.physical_cores, threads: cpu.logical_threads }))} · ${cpu.is_64bit ? "64-bit" : "32-bit"}</div>
         </div>
@@ -1199,8 +1210,10 @@
         ${renderMilestones(S.job)}
         <div style="margin-top:16px;display:flex;gap:10px;flex-wrap:wrap">
           <button class="btn ok" id="b_launch_studio" type="button">▶ ${esc(t("btn.launch_studio"))}</button>
+          <button class="btn" id="b_copy_profile" type="button">📋 ${esc(t("btn.copy_profile"))}</button>
           <button class="btn" id="b_open_credits" type="button">🛡 ${esc(t("app.privacy_btn"))}</button>
         </div>
+        ${S.profileToken ? `<div style="margin-top:10px;font-size:12px"><div class="hint" style="margin-bottom:4px">${esc(t(S.profileCopied ? "s7.profile_copied" : "s7.profile_ready"))}</div><input id="inp_profile_token" type="text" readonly value="${esc(S.profileToken)}" style="width:100%;font:11px var(--mono)"></div>` : ""}
         ${S.launchUrl ? `<div style="margin-top:10px;font-size:13px">${esc(t("s7.studio_at"))} <a href="${esc(S.launchUrl)}" target="_blank" rel="noopener">${esc(S.launchUrl)}</a></div>` : ""}
       </div>`;
   }
@@ -1459,6 +1472,23 @@
         };
       }
       renderStage();
+    };
+    const bCopyProf = $("b_copy_profile");
+    if (bCopyProf) bCopyProf.onclick = async () => {
+      try {
+        const res = await api("/api/install/profile");
+        if (res && res.token) {
+          S.profileToken = res.token;
+          S.profileCopied = false;
+          try { await navigator.clipboard.writeText(res.token); S.profileCopied = true; } catch (_) {}
+          renderStage();
+          const inp = $("inp_profile_token");
+          if (inp) { inp.focus(); inp.select(); }
+        }
+      } catch (e) {
+        S.uiError = { title: t("err.generic_title"), msg: e.message || String(e), hint: "", detail: "" };
+        renderStage();
+      }
     };
     const bOpenCreds = $("b_open_credits");
     if (bOpenCreds) bOpenCreds.onclick = () => openPrivacyModal();

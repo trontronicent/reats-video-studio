@@ -147,15 +147,16 @@ const PoseEditor = (() => {
     showLegs = show.legs !== false; anchored = !!show.anchors; syncShow();
     root.hidden = false;
     root.classList.toggle("pe-still", !opts.video);
+    $('[data-a="apply"]').hidden = !opts.onApply;
     I18N.apply(root);
     fitView(); ui(); loadSaved(); cv.focus();
     App.refreshKeys();
   }
   async function close(apply) {
-    if (!apply && dirty && !(await App.confirm(t("pose.discard"), t("pose.discard_ok")))) return;
+    if (!apply && dirty && o && o.onApply && !(await App.confirm(t("pose.discard"), t("pose.discard_ok")))) return;
     stopPlay(); cancelDetect(); root.hidden = true;
     App.refreshKeys();
-    if (apply) o.onApply(M.clone(doc), { hands: showHands, face: showFace, head: showHead, legs: showLegs });
+    if (apply && o && o.onApply) o.onApply(M.clone(doc), { hands: showHands, face: showFace, head: showHead, legs: showLegs });
     if (opener && opener.focus) opener.focus();
   }
 
@@ -667,7 +668,7 @@ const PoseEditor = (() => {
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     if (mod && k === "z") { e.preventDefault(); stopPlay(); e.shiftKey ? step(redo, undo) : step(undo, redo); }
     else if (mod && k === "y") { e.preventDefault(); stopPlay(); step(redo, undo); }
-    else if (mod && e.key === "Enter") { e.preventDefault(); close(true); }
+    else if (mod && e.key === "Enter" && o && o.onApply) { e.preventDefault(); close(true); }
     else if (mod) return;
     else if (e.code === "Space") { e.preventDefault(); if (!e.repeat) space = true; if (o.video && !e.repeat && e.target !== cv) togglePlay(); }
     else if (k === "p" && o.video) togglePlay();

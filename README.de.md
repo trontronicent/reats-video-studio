@@ -5,7 +5,7 @@
 Eine lokale Web-App für KI-Videos und Bilder unter Windows und Linux, gebaut auf ComfyUI und LTX 2.3.
 Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
-**Status: Beta (0.9.0).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
+**Status: Beta (0.9.1).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
 (siehe [Fehler melden](#fehler-melden)).
 
 ## Was es kann
@@ -53,12 +53,10 @@ Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
 ## Installation
 
 1. **Studio besorgen** (siehe auch [Welcher Download?](#welcher-download)):
-   - **Windows:** `reats-video-studio-<version>.zip` bei den
-     [Releases](https://github.com/trontronicent/reats-video-studio/releases) herunterladen und entpacken,
-     zum Beispiel nach `C:\AI\reats-video-studio`. Ordner, die Adminrechte brauchen (etwa `C:\Program Files`), besser meiden.
-   - **Linux:** `reats-video-studio-<version>.tar.gz` von derselben Seite laden und im Home-Ordner mit
-     `tar -xzf reats-video-studio-<version>.tar.gz` entpacken (das behält die Ausführrechte).
-   - **Mit Tests, auf beiden Systemen:** `git clone https://github.com/trontronicent/reats-video-studio.git`
+   - **Empfohlen (`git clone`, einfach über `git pull` aktualisierbar):**
+     `git clone https://github.com/trontronicent/reats-video-studio.git`
+     (unter Windows z. B. nach `C:\AI\reats-video-studio`; Ordner mit Adminrechten wie `C:\Program Files` meiden).
+   - **Ohne Git:** auf GitHub **Code -> Download ZIP** nutzen und entpacken. Unter Linux ist `git clone` empfohlen, da ZIP-Downloads die Ausführrechte von `install.sh` nicht erhalten (sonst mit `bash install.sh` starten).
 2. **Installer starten:**
    - **Windows:** **`install.bat`** doppelklicken.
    - **Linux:** im Studio-Ordner ein Terminal öffnen und **`./install.sh`** ausführen.
@@ -88,20 +86,27 @@ Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
   die Gewichte aber über diese langsame Brücke und braucht einige Minuten, danach läuft es in voller
   Geschwindigkeit. WSL bekommt standardmäßig nur die Hälfte des RAM, bei Speichermangel `memory=` in
   `%UserProfile%\.wslconfig` erhöhen.
+- **Google Colab:** Das Studio lässt sich auch in einer Colab-GPU-Laufzeit über
+  [tools/colab.ipynb](https://colab.research.google.com/github/trontronicent/reats-video-studio/blob/main/tools/colab.ipynb)
+  installieren und starten. Für echte LTX-2.3-Videogenerierung empfiehlt sich **L4**, **A100** oder **G4**
+  mit erweitertem RAM; die kostenlose T4 (~12,7 GB RAM) reicht nur zum Testen von Installer und Modell-Downloads.
+  Am Ende des Installers **nicht** auf **Reat's Video Studio starten** klicken (`127.0.0.1:8190` funktioniert
+  in Colab nicht), sondern stattdessen die Studio-Zelle im Notebook ausführen. Um den Browser-Installer
+  bei späteren Sitzungen zu überspringen, am Ende auf **Colab- / CLI-Profil kopieren** klicken und den
+  `vs1:...`-Token in Zelle 2 unter `INSTALL_PROFILE` eintragen (oder unter Linux direkt
+  `./install.sh --apply-profile <token|datei>` starten; `HF_TOKEN` wird aus Colab Secrets bzw. der
+  Umgebung gelesen und nie im Profil gespeichert).
 
 ## Welcher Download?
 
-| | Release-Archiv | Git-Klon |
+| | Code -> Download ZIP | Git-Klon |
 |---|---|---|
-| Für wen | alle, die das Studio einfach **benutzen** wollen | alle, die **mitentwickeln** oder selbst **testen** wollen |
-| Datei | Windows: `.zip`, Linux: `.tar.gz` | das ganze Repository |
-| Enthält | das Studio und den Installer | alles davon, dazu den Ordner `tests` und die Hilfsskripte in `tools` |
+| Für wen | schneller Test ohne Git | alle, die einfach per `git pull` aktualisieren, **mitentwickeln** oder **testen** wollen |
+| Enthält | den aktuellen Stand (ohne `.git`) | das komplette Repository inkl. Git-Historie |
 | Braucht | nichts extra | Git ([Git für Windows](https://git-scm.com/download/win), unter Linux aus der Paketverwaltung) |
-| Aktualisieren | neues Archiv drüber entpacken | `git pull` |
+| Aktualisieren | neues ZIP herunterladen & drüber entpacken | `git pull` |
 
-Auch der grüne Knopf **Code → Download ZIP** auf GitHub liefert die Version **ohne** Tests.
-Die Tests bekommst du nur über `git clone`. Meldet `./install.sh` unter Linux „Permission denied“,
-startest du es mit `bash install.sh`.
+Meldet `./install.sh` unter Linux „Permission denied“ (etwa nach einem ZIP-Download), startest du es mit `bash install.sh`.
 
 So klonst du das Projekt mit Tests:
 
@@ -132,8 +137,8 @@ Danach weiter wie bei der [Installation](#installation) ab Schritt 2.
 Deine eigenen Dateien (Bibliothek, Entwürfe, `.env`, Einstellungen, Ausgabe, Modelle) sind nie
 Teil eines Updates.
 
-- **Release-Archiv:** das neue `.zip` (Windows) oder `.tar.gz` (Linux) über den bestehenden Ordner entpacken und Überschreiben erlauben.
 - **Git:** im Studio-Ordner `git pull` ausführen.
+- **ZIP-Download:** das aktuelle ZIP von GitHub herunterladen und über den bestehenden Ordner entpacken (Überschreiben erlauben).
 
 Danach `install.bat` oder `./install.sh` erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
 Abhängigkeiten und erneuert den Starter. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
@@ -141,8 +146,7 @@ Abhängigkeiten und erneuert den Starter. Was sich geändert hat, steht in [CHAN
 ## Tests ausführen (optional)
 
 Die Tests prüfen automatisch, ob das Studio noch richtig funktioniert, zum Beispiel nach einer
-eigenen Änderung oder einem Update. Für die normale Nutzung brauchst du sie nicht. Sie sind nur im
-[Git-Klon](#welcher-download) dabei, nicht im ZIP.
+eigenen Änderung oder einem Update. Für die normale Nutzung brauchst du sie nicht.
 
 **Deine Daten sind dabei sicher.** Die Tests arbeiten in eigenen, temporären Ordnern und starten für
 die Browser-Tests eine eigene Kopie des Studios auf einem freien Port. Deine Bibliothek, Entwürfe,
@@ -217,8 +221,8 @@ wenn du die Datei selbst weitergibst.
 ## Lizenz
 
 Reat's Video Studio steht unter der [Apache License 2.0](LICENSE). Du darfst es nutzen, verändern
-und weitergeben, auch kommerziell, solange die Datei [NOTICE](NOTICE) mit den Original-Credits und
-dem Link auf dieses Projekt dabei bleibt.
+und weitergeben, auch kommerziell, solange die Datei [NOTICE](NOTICE) erhalten bleibt und die
+Original-Credits, der Herkunftshinweis sowie der Projekt-Link auch im Frontend sichtbar bleiben.
 
 Ausnahme: `codeformer_clean.py` ist eine Portierung von CodeFormer und bleibt unter der
 S-Lab License 1.0 (nur nicht kommerziell). Portierter Code aus anderen Projekten steht in

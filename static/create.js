@@ -941,6 +941,12 @@ const Create = (() => {
   /* ------------------------------------------------ job box (progress, queue, recent) */
   const jobTag = s => `<span class="tag ${s}">${t("job.s_" + s)}</span>`;
   const jobErr = j => I18N.msg({ key: j.error_key, params: j.error_params, error: j.error });
+  function jobBadge(j) {
+    if (j.kind === "preview") return "Gemma";
+    const key = "qmode." + j.mode, lbl = t(key);
+    const base = lbl !== key ? lbl : (MODE[j.mode] || j.mode);
+    return base + (j.posed ? " + Pose" : "");
+  }
   function renderJobs() {
     const box = $("jobbox"); if (!st) return;
     const run = st.jobs.find(j => j.status === "running"), queued = st.jobs.filter(j => j.status === "queued");
@@ -963,7 +969,7 @@ const Create = (() => {
       const step = run.max ? ` · ${t("job.step")} <b>${run.value}/${run.max}</b>` : "";
       const est = estimate(run), left = est != null ? est - el : null;
       const eta = left == null ? "" : left >= 1 ? ` · <b>${t("eta.left", { s: dur(left) })}</b>` : ` · ${t("eta.over")}`;
-      $("j_kv").innerHTML = `<i class="jn">${esc(run.prompt.slice(0, 50))}</i> · ${queued.length ? t("job.n_waiting", { n: queued.length }) + " · " : ""}<b>${run.w}×${run.h}</b> · ${fmt(run.sec)} s · ${run.kind === "preview" ? "Gemma" : MODE[run.mode]}${run.upscale ? " · " + t("job.two_stage") : ""}${step} · ${t("job.elapsed")} <b>${fmt(el, 0)} s</b>${eta} · ${t("job.peak")} VRAM <b>${fmt(run.vram_peak)}</b> / RAM <b>${fmt(run.ram_peak)}</b> GiB`;
+      $("j_kv").innerHTML = `<i class="jn">${esc(run.prompt.slice(0, 50))}</i> · ${queued.length ? t("job.n_waiting", { n: queued.length }) + " · " : ""}<b>${run.w}×${run.h}</b> · ${fmt(run.sec)} s · ${esc(jobBadge(run))}${run.upscale ? " · " + t("job.two_stage") : ""}${step} · ${t("job.elapsed")} <b>${fmt(el, 0)} s</b>${eta} · ${t("job.peak")} VRAM <b>${fmt(run.vram_peak)}</b> / RAM <b>${fmt(run.ram_peak)}</b> GiB`;
       $("j_cancel").hidden = false;
     } else { $("j_title").textContent = queued.length ? t("job.queue") : t("job.recent"); $("j_tag").innerHTML = ""; $("j_prog").firstElementChild.style.width = "0"; $("j_prog").classList.remove("ind"); $("j_kv").textContent = ""; $("j_cancel").hidden = true; }
     const gem = run && run.final_prompt ? run.final_prompt : "";
@@ -975,7 +981,7 @@ const Create = (() => {
     const sig = JSON.stringify(recent.map(j => [j.id, j.status, j.error, j.hint_key, j.detail, j.final_prompt]));
     if ($("j_recent").dataset.sig !== sig) {
       $("j_recent").dataset.sig = sig;
-      $("j_recent").innerHTML = recent.map(j => `<div class="kv" style="padding:3px 0">${jobTag(j.status)} <span class="tag qmode">${esc(j.kind === "preview" ? "Gemma" : MODE[j.mode])}</span> ${esc(j.prompt.slice(0, 60))} · ${j.w}×${j.h}${j.kind === "upscale" && j.up_target_res ? ` → ${j.up_target_res}p` : ""} · ${fmt(j.sec)} s · ${fmt(j.wall_s, 0)} s${j.error && j.status !== "ok" ? ` · <span style="color:var(--err)">${esc(jobErr(j))}</span>` : ""}
+      $("j_recent").innerHTML = recent.map(j => `<div class="kv" style="padding:3px 0">${jobTag(j.status)} <span class="tag qmode">${esc(jobBadge(j))}</span> ${esc(j.prompt.slice(0, 60))} · ${j.w}×${j.h}${j.kind === "upscale" && j.up_target_res ? ` → ${j.up_target_res}p` : ""} · ${fmt(j.sec)} s · ${fmt(j.wall_s, 0)} s${j.error && j.status !== "ok" ? ` · <span style="color:var(--err)">${esc(jobErr(j))}</span>` : ""}
         ${j.hint_key && j.status === "error" ? `<div class="errhint">${esc(I18N.msg({ key: j.hint_key, params: j.hint_params || {}, error: "" }))}</div>` : ""}
         ${j.detail && j.status === "error" ? `<details class="errdet"><summary>${t("err.details")}</summary><pre>${esc(j.detail)}</pre></details>` : ""}
         ${j.final_prompt && j.status !== "ok" ? `<details><summary>${t("job.gemma_kept")}</summary><div class="ptext">${esc(j.final_prompt)}</div></details>` : ""}</div>`).join("");
@@ -987,7 +993,7 @@ const Create = (() => {
     const rows = order.map((j, k) => {
       const e = estimate(j), start = known ? clock(Date.now() + at * 1000) : "";
       if (e == null) known = false; else at += e;
-      const kind = j.kind === "preview" ? "Gemma" : MODE[j.mode];
+      const kind = jobBadge(j);
       const res = j.kind === "upscale" && j.up_target_res ? `${j.w}×${j.h} → ${j.up_target_res}p` : `${j.w}×${j.h}`;
       return { id: j.id, k, kind, txt: j.prompt.slice(0, 70), meta: `${res} · ${fmt(j.sec)} s${j.upscale ? " · " + t("job.two_stage") : ""}${e != null ? " · ≈ " + dur(e) : ""}${start ? " · " + t("q.starts", { t: start }) : ""}` };
     });
