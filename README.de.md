@@ -5,7 +5,7 @@
 Eine lokale Web-App für KI-Videos und Bilder unter Windows und Linux, gebaut auf ComfyUI und LTX 2.3.
 Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
-**Status: Beta (0.9.1).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
+**Status: Beta (0.9.2).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
 (siehe [Fehler melden](#fehler-melden)).
 
 ## Was es kann

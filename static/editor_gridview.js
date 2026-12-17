@@ -379,11 +379,11 @@ const EdGridView = (() => {
   function stopMetro() { metroNext = 0; }
   function metroTick() {
     if (!isOpen || !metro || !grid || !EdPlayer.isPlaying()) { metroNext = 0; return; }
-    const { ac, out } = EdPlayer.audio(), nowS = toSec(EdPlayer.time()), ahead = 0.25;
+    const { ac, out, latency } = EdPlayer.audio(), nowS = toSec(EdPlayer.time()), ahead = 0.25;
     if (metroNext > nowS + ahead + 0.5 || metroNext < nowS - 0.5) metroNext = nowS;     // jumped or looped
     const from = Math.max(nowS, metroNext);
     for (const p of G.points(grid, from, nowS + ahead, "1/4")) {
-      const when = ac.currentTime + (p.t - nowS);
+      const when = ac.currentTime + (p.t - nowS) - (latency || 0);     // nowS is what is heard now, it left the context earlier
       if (when < ac.currentTime) continue;
       const o = ac.createOscillator(), v = ac.createGain();
       o.frequency.value = p.lvl <= 1 ? 1760 : 1180;

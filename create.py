@@ -562,20 +562,24 @@ def source_info(src):
     return {**info, "rel": rel.replace("\\", "/")}
 
 
-def extract_last_frame(video_id):
-    """Extract the exact last decodable frame of a library video into drafts/images/ (recording lineage)."""
+def extract_last_frame(video_id, frame=None):
+    """Extract the exact last decodable frame of a library video (or frame number `frame`, counted from 0, when the
+    timeline shows the video only up to there) into drafts/images/ (recording lineage)."""
     src = source_info(video_id)
     vid_path = os.path.realpath(os.path.join(C.OUT, src["rel"]))
-    # the origin names the time the frame is shown at: frame n-1 starts at (n-1)/fps, not at the clip's end
-    last_ms = int(round((max(0, (src["frames"] or 1) - 1) / max(float(src["fps"] or 24), 1.0)) * 1000))
+    n = max(1, int(src["frames"] or 1))
+    k = n - 1 if frame is None else max(0, min(n - 1, int(frame)))
+    # the origin names the time the frame is shown at: frame k starts at k/fps, not at the clip's end
+    last_ms = int(round(k / max(float(src["fps"] or 24), 1.0) * 1000))
     os.makedirs(drafts.IMG, exist_ok=True)
     tmp = os.path.join(drafts.IMG, ".lf_%s.png" % uuid.uuid4().hex[:10])
     try:
-        r = subprocess.run(
-            [C.find_bin("ffmpeg"), "-y", "-v", "error", "-sseof", "-0.5", "-i", vid_path, "-update", "1", tmp],
-            capture_output=True, text=True, timeout=30,
-        )
-        if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0:
+        if k < n - 1:                     # an inner frame: picked by number, decoding from the start (exact, no seeking)
+            cmd = [C.find_bin("ffmpeg"), "-y", "-v", "error", "-i", vid_path, "-vf", "select=eq(n\\,%d)" % k, "-frames:v", "1", tmp]
+        else:
+            cmd = [C.find_bin("ffmpeg"), "-y", "-v", "error", "-sseof", "-0.5", "-i", vid_path, "-update", "1", tmp]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if (r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) == 0) and k == n - 1:
             r = subprocess.run(
                 [C.find_bin("ffmpeg"), "-y", "-v", "error", "-i", vid_path, "-update", "1", tmp],
                 capture_output=True, text=True, timeout=30,
@@ -1322,8 +1326,9 @@ def run_job(j):
         out_sec = round(j["trimmed_sec"], 3) if j.get("trimmed_sec") else round(frames / max(fps, 1), 2)
         if p["mode"] == "a2v" and p.get("audio_file"):
             a_start = round(float(p.get("audio_start") or 0), 4)
-            a_dur = round(j["trimmed_sec"], 3) if j.get("trimmed_sec") else round(frames / max(fps, 1), 2)
-            au_in = {"file": p["audio_file"], "start": a_start, "end": round(a_start + a_dur, 3), "duration": a_dur, "strength": p["audio_strength"]}
+            # exact to the sample-ish: the editor puts the picture where its sound is, and continuations start from here
+            a_dur = round(j["trimmed_sec"], 4) if j.get("trimmed_sec") else round(frames / max(fps, 1), 4)
+            au_in = {"file": p["audio_file"], "start": a_start, "end": round(a_start + a_dur, 4), "duration": a_dur, "strength": p["audio_strength"]}
             if (p.get("audio_bpm") or 0) > 0:
                 au_in["bpm"] = round(float(p["audio_bpm"]), 2)
             inputs["audio"] = au_in

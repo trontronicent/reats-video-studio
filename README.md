@@ -5,7 +5,7 @@
 A local web app for AI video and images on Windows and Linux, built on ComfyUI and LTX 2.3.
 Everything runs on your own computer: no account, no cloud, no upload.
 
-**Status: beta (0.9.1).** Things can still break. Please report what you run into
+**Status: beta (0.9.2).** Things can still break. Please report what you run into
 (see [Reporting a problem](#reporting-a-problem)).
 
 ## What it does

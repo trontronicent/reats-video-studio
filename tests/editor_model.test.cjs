@@ -675,3 +675,41 @@ test("alignToAudio: match start, match end, and match start & end keep exact aud
   assert.strictEqual(M.end(c3), 320);
   assert.strictEqual(c3.start - c3.src_in, m3.frame); // still 100% in audio sync!
 });
+
+test("placeResult: a continuation hides its repeated first frame, a head before 0 is cut instead of moved", () => {
+  const p = proj();
+  const r = M.placeResult(p, { type: "video", id: "c", len: 65 }, 101, { skip: 1 });
+  const c = M.clipOf(p, r.ids[0]);
+  assert.deepStrictEqual([r.start, c.src_in, c.src_out, c.start - c.src_in], [102, 1, 65, 101]);   // frame 0 stays at 101
+  const head = M.placeResult(p, { type: "video", id: "h", len: 48 }, -10);
+  const h = M.clipOf(p, head.ids[0]);
+  assert.deepStrictEqual([head.start, h.src_in, h.src_out, h.start - h.src_in], [0, 10, 48, -10]);
+  assert.strictEqual(M.placeResult(p, { type: "video", id: "x", len: 8 }, -20), null);              // nothing left to show
+  assert.ok(!M.overlapsAny(p));
+});
+
+test("placeResult: further takes of one range land on tracks of their own, named after the take", () => {
+  const p = proj();
+  const t1 = M.placeResult(p, { type: "video", id: "t1", len: 48 }, 24);
+  const t2 = M.placeResult(p, { type: "video", id: "t2", len: 48 }, 24, { trackName: "Take 2" });
+  const t3 = M.placeResult(p, { type: "video", id: "t3", len: 48 }, 24, { trackName: "Take 3" });
+  assert.strictEqual(new Set([t1.track, t2.track, t3.track]).size, 3);
+  assert.deepStrictEqual([t1.newTrack, t2.newTrack, t3.newTrack], [false, true, true]);
+  assert.deepStrictEqual([M.trackOf(p, t2.track).name, M.trackOf(p, t3.track).name], ["Take 2", "Take 3"]);
+  assert.strictEqual(p.tracks[0].id, t3.track);                     // the newest take is on top, the others below it
+  assert.ok([t1, t2, t3].every(x => x.start === 24));
+});
+
+test("findAudioMatch: a video whose sound starts before the song's clip on the timeline still matches", () => {
+  const songHash = "367034dc507abefb";
+  const audLib = [{ id: "au_song", file: `au_${songHash}.mp3`, name: "Song", duration: 130 }];
+  const vid = { id: "v", sec: 4, frames: 96, fps: 24, inputs: { audio: { file: `a_${songHash}.mp3`, start: 0.5, duration: 4 } } };
+  const p = proj();
+  p.clips.push({ id: "c1", track: "a1", asset: { type: "audio", id: "au_song" }, start: 0, src_in: 48, src_out: 480 });   // song from 2 s at frame 0
+  const m = M.findAudioMatch(p, vid, audLib, 0);
+  assert.ok(m);
+  assert.strictEqual(m.frame, -36);                                  // 0.5 s of the song lies 1.5 s before the timeline
+  const r = M.placeResult(p, { type: "video", id: "v", len: 96 }, m.frame);
+  const c = M.clipOf(p, r.ids[0]);
+  assert.strictEqual(c.start - c.src_in, -36);                       // still in sync with its sound
+});

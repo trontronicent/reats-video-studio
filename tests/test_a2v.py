@@ -197,6 +197,36 @@ class TestAudioToVideo(unittest.TestCase):
                 if p and os.path.isfile(p):
                     os.remove(p)
 
+    def test_extract_frame_by_number(self):
+        """A continuation of a trimmed timeline clip starts from the last frame the clip shows, not the file's last one."""
+        import subprocess
+        from PIL import Image
+        rel = "test_nf_clip.mp4"
+        vid = os.path.join(C.OUT, rel)
+        os.makedirs(C.OUT, exist_ok=True)
+        made = []
+        try:
+            subprocess.run([                     # brightness 20 * frame number: every frame tells which one it is
+                C.find_bin("ffmpeg"), "-y", "-v", "error",
+                "-f", "lavfi", "-i", "nullsrc=s=64x64:r=24,geq=lum='N*20':cb=128:cr=128",
+                "-frames:v", "12", "-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", vid,
+            ], check=True, timeout=30)
+            luma = {}
+            for k in (5, None, 99):
+                res = create.extract_last_frame(rel, k)
+                made.append(os.path.join(drafts.IMG, res["file"]))
+                with Image.open(made[-1]) as im:
+                    px = im.convert("L").getdata()
+                    luma[k] = sum(px) / len(px)
+            full = lambda k: (20 * k - 16) * 255 / 219              # limited range Y of frame k as a full range PNG
+            self.assertAlmostEqual(luma[5], full(5), delta=5)
+            self.assertAlmostEqual(luma[None], full(11), delta=5)
+            self.assertAlmostEqual(luma[99], full(11), delta=5)      # past the end: the last frame
+        finally:
+            for p in [vid] + made:
+                if p and os.path.isfile(p):
+                    os.remove(p)
+
 
 if __name__ == "__main__":
     unittest.main()

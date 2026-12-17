@@ -428,7 +428,7 @@ const Editor = (() => {
     const match = M.findAudioMatch(proj, it, audLib(), active ? Math.round(EdPlayer.time()) : undefined);
     if (!match) return { mode: "normal" };
     const ans = await App.confirm(
-      t("send.sync_msg", { song: match.song, at: clock(match.frame) }),
+      t("send.sync_msg", { song: match.song, at: clock(Math.max(0, match.frame)) }),          // a head before 0 is cut off
       t("send.sync_title"),
       t("send.sync_ok"),
       t("send.sync_normal"),
@@ -758,7 +758,10 @@ const Editor = (() => {
         { mode, audio: r.audio ? r.audio.file : "", image: r.image ? r.image.file : "", bpm: tempo || 0, fps: s.fps, sec: defSec, width: w, height: h });
     } catch (e) { toast(e.message, true); }
   }
-  /** a generated video (library id) for a remembered range `slot` = {pid, from, to, F}: lay it over that range.
+  /** a generated video (library id) for a remembered range `slot` = {pid, from, to, F, audio0, skip, take}: lay it over
+      that range. `from` is the timeline frame of the video's frame 0 when its sound starts at second `audio0` of the
+      loaded audio file (a moved audio start in Create moves the clip along); `skip` hides the first frames (a
+      continuation repeats its predecessor's last picture there); `take` > 1 names the new track after the take.
       Returns false when the project is gone; throws when saving failed (worth another try). */
   async function placeResult(slot, id) {
     await ready(); await mediaLibs();
@@ -768,13 +771,16 @@ const Editor = (() => {
     const apply = p => {
       fps = p.settings.fps;
       const k = p.settings.fps / slot.F;                                            // the project fps may have changed since
+      const au = it.inputs && it.inputs.audio;
       const off = (slot.mode || "a2v") === "a2v"
-        ? Math.round(((it.inputs && it.inputs.audio && it.inputs.audio.start) || 0) * p.settings.fps)
+        ? Math.round((((au && au.start) || 0) - (slot.audio0 || 0)) * p.settings.fps)
         : 0;
       const dur = Math.floor(it.frames / it.fps * p.settings.fps + 1e-6);
-      const left = slot.to != null ? Math.round((slot.to - slot.from) * k) - off : 0;
-      const len = Math.max(1, slot.to != null && left > 0 ? Math.min(left, dur) : dur);
-      return M.placeResult(p, { type: "video", id, len, name: it.title || "" }, Math.round(slot.from * k) + off);
+      const at = Math.round(slot.from * k) + off;
+      const left = slot.to != null ? Math.round(slot.to * k) - at : 0;             // the range cuts the end of the take
+      const len = left > 0 ? Math.min(left, dur) : dur;
+      const take = slot.take >= 1 ? t("ed.take_track", { n: slot.take }) : "";             // names only a newly made track
+      return M.placeResult(p, { type: "video", id, len, name: it.title || "" }, at, { skip: slot.skip || 0, trackName: take });
     };
     await loadList();
     if (!list.some(x => x.id === slot.pid)) { toast(t("ed.a2v_gone"), true); return false; }
@@ -784,11 +790,15 @@ const Editor = (() => {
         const cur = await get("/api/editor/project?id=" + encodeURIComponent(proj.id));
         if (cur.rev !== rev) adopt(cur);
       }
-      res = commit(apply); name = proj.name; track = M.trackOf(proj, res.track).name;
+      res = commit(apply);
+      if (!res) { toast(t("ed.a2v_place_failed"), true); return false; }
+      name = proj.name; track = M.trackOf(proj, res.track).name;
       redraw(); await flush();
     } else {
       const other = await get("/api/editor/project?id=" + encodeURIComponent(slot.pid));
-      res = apply(other); name = other.name; track = M.trackOf(other, res.track).name;
+      res = apply(other);
+      if (!res) { toast(t("ed.a2v_place_failed"), true); return false; }
+      name = other.name; track = M.trackOf(other, res.track).name;
       const r = await post("/api/editor/project/save", { project: other, base_rev: other.rev });
       if (r.conflict) throw new Error(t("ed.conflict"));
     }

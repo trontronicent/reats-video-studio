@@ -694,7 +694,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/audio/info":
                 self.send(200, drafts.audio_info(b["file"]))
             elif p == "/api/video/last_frame":
-                self.send(200, create.extract_last_frame(b["id"]))
+                self.send(200, create.extract_last_frame(b["id"], b.get("frame")))
             elif p == "/api/audio/extract-loops":
                 f = drafts.audio_path(b["file"])
                 res = loop_detector.detect_file(f, float(b.get("max_seconds") or 8.0), int(b.get("fps") or 24), int(b.get("top_n") or 12))

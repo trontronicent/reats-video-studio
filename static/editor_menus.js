@@ -128,7 +128,7 @@ const EdMenus = (() => {
       c.asset.type !== "title" && { label: t("lin.title"), icon: "▤", items: () => Lineage.entries(`${lib}:${c.asset.id}`) },
       lib === "video" && !isA && { label: t("edm.frame_to_img"), icon: "▣", run: () => api().frameToImages(c) },
       lib === "video" && { label: t("edm.continue"), icon: "⛓", title: t("edm.continue_tip"), run: () => { App.select(c.asset.id, true); App.setTab("create"); Create.continueFrom(c.asset.id); } },
-      lib === "video" && vidHasAudio && { label: t("edm.continue_audio"), icon: "♫", title: t("edm.continue_audio_tip"), run: () => { App.select(c.asset.id, true); App.setTab("create"); Create.continueWithAudio(c.asset.id); } },
+      lib === "video" && vidHasAudio && { label: t("edm.continue_audio"), icon: "♫", title: t("edm.continue_audio_tip"), run: () => { const pr = api().proj(); App.select(c.asset.id, true); App.setTab("create"); Create.continueWithAudio(c.asset.id, { pid: pr.id, name: pr.name, start: c.start, src_in: c.src_in, src_out: c.src_out, F: pr.settings.fps }); } },
       lib === "video" && { label: t("ml.open_studio"), icon: "✦", run: () => { App.select(c.asset.id, true); App.setTab("create"); } },
       lib === "image" && { label: t("act.details"), icon: "ℹ", run: () => Images.openDetail(c.asset.id) },
       lib === "audio" && { label: t("act.details"), icon: "ℹ", run: () => AudioLib.openDetail(c.asset.id) },

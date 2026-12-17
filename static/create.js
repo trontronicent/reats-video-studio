@@ -762,30 +762,43 @@ const Create = (() => {
     await setCfg({ mode: "cont", source_video: it.id, width: it.w, height: it.h, fps: it.fps, seed_random: true });
     await refreshCont(false); persist(); scheduleCheck(); $("c_prompt").focus(); toast(t("detail.cont_ready"));
   }
-  async function continueWithAudio(id) {
+  /** audio -> video that carries on where video `id` ends, with the sound that follows. Its first frame is the last
+      picture shown: the library video's last frame, or with `clip` ({pid, name, start, src_in, src_out, F}, from the
+      editor) the last frame that clip shows on the timeline. The sound starts at the time of that picture, so picture
+      and sound stay together; the result goes onto the timeline right after the clip, without the repeated picture. */
+  async function continueWithAudio(id, clip) {
     const it = App.getLib().find(x => x.id === id);
     const au = it && it.inputs && it.inputs.audio;
     if (!it || !au || !au.file) return;
     const fps = it.fps || 24;
-    const targetSec = Math.max(0.3, Math.min(20.0, +(Number(au.duration) || Number(it.sec) || (it.frames / Math.max(1, fps))).toFixed(3)));
+    const n = Math.max(1, it.frames || Math.round((Number(it.sec) || 1) * fps));
+    // the frame the new video starts from, and where it lies on the timeline (frame of its picture, project fps)
+    let last = n - 1, tl = null;
+    if (clip && clip.F > 0 && clip.src_out > clip.src_in) {
+      last = Math.max(0, Math.min(n - 1, Math.round((clip.src_out - 1) / clip.F * fps)));
+      tl = clip.start + (clip.src_out - 1 - clip.src_in);
+    }
+    const targetSec = Math.max(0.3, Math.min(20.0, Math.round(n / fps * 10000) / 10000));
     let nextFile = au.file;
-    let nextStart = Math.round(((Number(au.start) || 0) + targetSec) * 1000) / 1000;
+    let nextStart = Math.round(((Number(au.start) || 0) + last / fps) * 10000) / 10000;
     let nextSec = targetSec;
-    let nextSlot = null;
+    let nextSlot = clip && tl != null
+      ? { pid: clip.pid, name: clip.name, from: tl, to: null, F: clip.F, mode: "a2v", file: au.file, audio0: nextStart, skip: 1, label: `${tc((tl + 1) / clip.F)}+` }
+      : null;
     try {
       const [fr, info] = await Promise.all([
-        post("/api/video/last_frame", { id: it.id }),
+        post("/api/video/last_frame", { id: it.id, frame: last }),
         post("/api/audio/info", { file: au.file }).catch(() => null),
       ]);
       const rem = info && info.duration ? info.duration - nextStart : null;
-      if (rem !== null && rem < 0.3) {
+      if (rem !== null && rem < 0.3) {                                    // the sound file ends here: render the timeline on
+        nextSlot = null;
         const ori = au.origin;
         if (ori && ori.project && ori.sec != null) {
           const proj = await get("/api/editor/project?id=" + encodeURIComponent(ori.project)).catch(() => null);
           if (proj) {
             const pF = (proj.settings && proj.settings.fps) || fps;
-            const nextProjSec = Number(ori.sec) + nextStart;
-            const f0 = Math.round(nextProjSec * pF);
+            const f0 = clip && tl != null && clip.pid === proj.id && clip.F === pF ? tl : Math.round((Number(ori.sec) + nextStart) * pF);
             const needF = Math.max(9, Math.ceil(targetSec * fps - 1e-6));
             const genF = Math.min(481, 8 * Math.max(1, Math.ceil((needF - 1) / 8)) + 1);
             const r = await post("/api/editor/playhead_source", {
@@ -795,7 +808,7 @@ const Create = (() => {
               nextFile = r.audio.file;
               nextStart = 0;
               nextSec = targetSec;
-              nextSlot = { pid: proj.id, name: proj.name, from: f0, to: null, F: pF, mode: "a2v", file: nextFile, label: `${tc(nextProjSec)}+` };
+              nextSlot = { pid: proj.id, name: proj.name, from: f0, to: null, F: pF, mode: "a2v", file: nextFile, audio0: 0, skip: 1, label: `${tc((f0 + 1) / pF)}+` };
             }
           }
         }
@@ -806,7 +819,15 @@ const Create = (() => {
       } else if (rem !== null) {
         nextSec = Math.min(targetSec, Math.round(rem * 1000) / 1000);
       }
-      const nextEnd = Math.round((nextStart + nextSec) * 1000) / 1000;
+      if (!nextSlot && nextFile === au.file && au.origin && au.origin.project && au.origin.sec != null) {
+        // from the library: a video made from a timeline mix finds its place there too, right after its own end
+        const proj = await get("/api/editor/project?id=" + encodeURIComponent(au.origin.project)).catch(() => null);
+        if (proj) {
+          const pF = (proj.settings && proj.settings.fps) || fps, f0 = Math.round((Number(au.origin.sec) + nextStart) * pF);
+          nextSlot = { pid: proj.id, name: proj.name, from: f0, to: null, F: pF, mode: "a2v", file: nextFile, audio0: nextStart, skip: 1, label: `${tc((f0 + 1) / pF)}+` };
+        }
+      }
+      const nextEnd = Math.round((nextStart + nextSec) * 10000) / 10000;
       const p0 = it.params || {};
       await setCfg({
         mode: "a2v",
@@ -827,7 +848,7 @@ const Create = (() => {
         negative: p0.negative != null ? p0.negative : $("c_negative").value,
         seed_random: true,
       });
-      if (nextSlot) setSlot(nextSlot);
+      setSlot(nextSlot);                    // no slot: an older one must not catch this generation
       persist(); scheduleCheck(); $("c_prompt").focus();
       toast(t("detail.cont_audio_ready", { s: fmt(nextSec, 2), at: tc(nextStart) }));
     } catch (e) {
@@ -888,28 +909,39 @@ const Create = (() => {
     // a T2V slot has no file that ties it to this setup: it serves one generation, else every later T2V would land there
     if ((slot.mode || "a2v") === "t2v") setSlot(null);
   }
-  /** the first finished take of every remembered generation goes onto the timeline */
+  /** every finished take of every remembered generation goes onto the timeline: the first one where the range is (top
+      video track if free), each further take on a track of its own above it, named after the take, so they can be
+      compared by hiding tracks */
   async function placePending() {
     const lib = App.getLib();
     if (placing || !st || !lib.length) return;
-    const todo = readLs(LS_PENDING, []);
-    if (!todo.length) return;
+    if (!readLs(LS_PENDING, []).length) return;
     placing = true;
-    for (const e of todo) {
-      const hit = e.ids.find(id => lib.some(i => i.id === id));
-      const alive = e.ids.some(id => { const j = st.jobs.find(x => x.id === id); return j ? !["error", "cancelled"].includes(j.status) : !!(st.running || st.queued) || Date.now() - e.t < 20000; });   // young: `st` may predate the submit
-      if (!hit && alive) continue;
-      const drop = () => writeLs(LS_PENDING, readLs(LS_PENDING, []).filter(x => x.ids[0] !== e.ids[0]));
-      drop();                                                          // before placing: a second window must not do it too
-      if (!hit) continue;
-      try { await Editor.placeResult(e, hit); }
-      catch (err) {
-        const tries = (e.tries || 0) + 1;
-        if (tries < 3) writeLs(LS_PENDING, [...readLs(LS_PENDING, []), { ...e, tries }]);
-        else toast(t("ed.a2v_place_failed") + " " + err.message, true);
+    try {
+      for (const e of readLs(LS_PENDING, [])) {
+        const done = e.done || [];
+        const gone = id => { const j = st.jobs.find(x => x.id === id); return j ? ["error", "cancelled"].includes(j.status) : !(st.running || st.queued) && Date.now() - e.t > 20000; };   // young: `st` may predate the submit
+        const update = fn => writeLs(LS_PENDING, readLs(LS_PENDING, []).map(x => x.ids[0] === e.ids[0] ? fn(x) : x).filter(x => x.ids.some(id => !(x.done || []).includes(id))));
+        for (const [n, id] of e.ids.entries()) {
+          if (done.includes(id)) continue;
+          const hit = lib.some(i => i.id === id);
+          if (!hit && !gone(id)) continue;
+          update(x => ({ ...x, done: [...(x.done || []), id] }));         // before placing: a second window must not do it too
+          done.push(id);
+          if (!hit) continue;
+          try { await Editor.placeResult({ ...e, take: e.ids.length > 1 ? n + 1 : 0 }, id); }
+          catch (err) {
+            const tries = (e.tries || 0) + 1;
+            if (tries < 3) {                                            // try this take again at the next poll
+              const cur = readLs(LS_PENDING, []).find(x => x.ids[0] === e.ids[0]);
+              writeLs(LS_PENDING, [...readLs(LS_PENDING, []).filter(x => x.ids[0] !== e.ids[0]),
+                { ...(cur || e), tries, done: ((cur && cur.done) || done).filter(d => d !== id) }]);
+            }
+            else toast(t("ed.a2v_place_failed") + " " + err.message, true);
+          }
+        }
       }
-    }
-    placing = false;
+    } finally { placing = false; }
   }
 
   /* ------------------------------------------------ Gemma preview (runs only the prompt enhancement) */

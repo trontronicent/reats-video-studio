@@ -361,14 +361,25 @@ const EdModel = (() => {
     return [w, h].map(v => Math.max(256, Math.round(v * k / 32 - 1e-6) * 32));            // ties go down, like Create's presets (1280x704)
   }
   /** put a generated picture over its range: on the top video track if it is free, shown and unlocked there, else on a
-      new one above. No sound (the timeline already plays it). Returns {ids, track, start}. */
-  function placeResult(p, spec, from) {
-    const start = Math.max(0, Math.round(from)), len = Math.max(1, Math.round(spec.len));
+      new one above (so every further take of the same range gets a track of its own). No sound (the timeline already
+      plays it). `from` is the timeline frame of the video's frame 0; `opts.skip` leaves out its first frames (a
+      continuation repeats the last picture of its predecessor there), `opts.trackName` names a newly made track.
+      Returns {ids, track, start, newTrack}. */
+  function placeResult(p, spec, from, opts) {
+    const o = opts || {};
+    const len = Math.max(1, Math.round(spec.len)), skip = Math.max(0, Math.min(len - 1, Math.round(o.skip || 0)));
+    // a video that would begin before 0 loses its head instead of moving: the frames stay where their sound is
+    const cut = Math.max(skip, -Math.round(from)), start = Math.round(from) + cut, n = len - cut;
+    if (n < 1) return null;
     const top = p.tracks.find(t => t.kind === "video");
-    const tid = top && !top.lock && !top.mute && free(p, top.id, start, len) ? top.id : addTrack(p, "video");
-    const ids = addAsset(p, { ...spec, len, audio: false }, start, tid);
-    clipOf(p, ids[0]).fit = "fill";
-    return { ids, track: tid, start };
+    const reuse = top && !top.lock && !top.mute && free(p, top.id, start, n);
+    const tid = reuse ? top.id : addTrack(p, "video");
+    if (!reuse && o.trackName) trackOf(p, tid).name = String(o.trackName).slice(0, 24);
+    const ids = addAsset(p, { ...spec, len: n, audio: false }, start, tid);
+    const c = clipOf(p, ids[0]);
+    c.fit = "fill";
+    if (cut) { c.src_in = cut; c.src_out = cut + n; }
+    return { ids, track: tid, start, newTrack: !reuse };
   }
   function _audioHash(fname) {
     const m = /^au?_([0-9a-f]{16})\./i.exec(String(fname || ""));
@@ -421,14 +432,14 @@ const EdModel = (() => {
       const tol = 0.05;
       if (clipSrcEnd <= vidStartSec + tol || clipSrcStart >= vidStartSec + vidDurSec - tol) continue;
       const frame = c.start + Math.round((vidStartSec - clipSrcStart) * fps);
-      if (frame < 0) continue;
+      if (frame + vidLenF <= 0) continue;                                     // a head before 0 is cut off when placing
       hits.push({ frame, clip: c, song: it.name || it.file || "", audioStart: vidStartSec, covered: coveredAt(frame) });
     }
     // Also match videos generated from a timeline mix of this project (recorded in drafts/origins.json)
     if (!hits.length && au.origin && au.origin.project && p.id && au.origin.project === p.id && au.origin.sec != null) {
       const originSec = (Number(au.origin.sec) || 0) + (Number(au.start) || 0);
       const frame = Math.round(originSec * fps);
-      if (frame >= 0) {
+      if (frame + vidLenF > 0) {
         const covered = coveredAt(frame);
         for (const c of p.clips || []) {
           if (!c.asset || c.asset.type !== "audio") continue;

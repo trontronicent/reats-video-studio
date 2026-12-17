@@ -180,7 +180,9 @@ const EdPlayer = (() => {
     draw(); onTime(t); onState();
   }
   const toggle = () => (playing || (loading && !cancelled) ? pause() : play());
-  const elapsed = () => Math.max(0, ac.currentTime - ac0) * fps();
+  // what is heard now left the AudioContext this long ago: the picture follows the ear, not the audio clock
+  const latency = () => Math.max(0, Math.min(0.5, (ac.outputLatency || 0) + (ac.baseLatency || 0)));
+  const elapsed = () => Math.max(0, ac.currentTime - latency() - ac0) * fps();
   const now = () => (!playing ? t : loop ? M.loopPos(elapsed(), t0, loop[0], loop[1]).f : t0 + elapsed());
   /** switch loop playback (in/out range, else everything) on or off; takes effect immediately */
   function setLoop(on) {
@@ -219,6 +221,21 @@ const EdPlayer = (() => {
   }
 
   // ---------------------------------------------------------------- video
+  /** while playing, compare every frame the browser puts on screen with the frame that belongs to the sound heard at
+      that moment; paint() steers the playback rate by it. Without requestVideoFrameCallback currentTime is used. */
+  function watchFrames(v, c) {
+    v._clip = c;
+    if (v._watching || !v.requestVideoFrameCallback) return;
+    v._watching = true;
+    const cb = (_, md) => {
+      if (!playing || !v._clip) { v._watching = false; return; }
+      const c2 = v._clip, F = fps();
+      const fAt = now() + (md.expectedDisplayTime - performance.now()) / 1000 * F;   // heard frame when it shows
+      v._lag = md.mediaTime - wantAt(c2, fAt, v); v._lagAt = performance.now(); v._lagClip = c2.id;
+      v.requestVideoFrameCallback(cb);
+    };
+    v.requestVideoFrameCallback(cb);
+  }
   const fails = new Map();       // url -> failed loads
   const dead = v => !!v.dataset.dead && performance.now() > +v.dataset.dead;
   /** back on screen (browser tab or studio tab): drop videos that came up empty, paint the others again */
@@ -332,21 +349,34 @@ const EdPlayer = (() => {
       used.add(c.id);
       const want = wantAt(c, fr, v);
       const nowMs = performance.now(), lastSeek = +v.dataset.seekAt || 0;
+      if (playing) watchFrames(v, c);
       if (playing) {
         if (!v.seeking) {
           if (v.paused || v.ended) {
+            // a jump plus play() takes about a tenth of a second: land that far ahead, so the first frames are not late
+            const lead = Math.min(want + 0.1, isFinite(v.duration) ? v.duration - 0.5 / F : Infinity);
             if ((Math.abs(v.currentTime - want) > 0.08 || v.ended) && nowMs - lastSeek > 180) {
               v.dataset.seekAt = nowMs;
-              v.currentTime = want;
+              v.currentTime = Math.max(want, lead);
             }
             if (!v._playP) v._playP = v.play().catch(() => { }).finally(() => { v._playP = null; });
-          } else if (Math.abs(v.currentTime - want) > 0.20 && nowMs - lastSeek > 350) {
+          } else if (Math.abs(v.currentTime - want) > 0.25 && nowMs - lastSeek > 350) {
             v.dataset.seekAt = nowMs;
+            v.playbackRate = 1;
             v.currentTime = want;
+          } else {
+            // small drift (a late start after play(), a slow decoder): run a little faster or slower until it is gone,
+            // a seek would cost more than it saves. Measured on the frames really shown where the browser tells them
+            // (currentTime runs ahead of the picture on screen by a frame or two).
+            const shown = v._lagAt && nowMs - v._lagAt < 250 && v._lagClip === c.id ? v._lag : null;
+            const d = shown != null ? shown : v.currentTime - want;
+            const rate = Math.abs(d) > 0.4 / F ? Math.max(0.8, Math.min(1.25, 1 - d * 2.5)) : 1;
+            if (Math.abs(v.playbackRate - rate) > 0.01) v.playbackRate = rate;
           }
         }
       } else {
         if (!v.paused) v.pause();
+        if (v.playbackRate !== 1) v.playbackRate = 1;
         if (Math.abs(v.currentTime - want) > 0.5 / F && !v.seeking) v.currentTime = want;
       }
       const ready = v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0;
@@ -521,5 +551,5 @@ const EdPlayer = (() => {
   return { init, play, pause, toggle, seek, refresh, setLoop, draw, revive, prefetch, levels, resize, release,
     time: () => (playing ? now() : t), isPlaying: () => playing, isLoading: () => loading,
     /** the preview's audio context and its master bus (metronome clicks go through it, so meters and mute apply) */
-    audio: () => { ensureAc(); return { ac, out: master }; } };
+    audio: () => { ensureAc(); return { ac, out: master, latency: latency() }; } };   // time() is the heard time: schedule `latency` earlier
 })();
