@@ -31,7 +31,7 @@ OK = {"ok": True}
 POSTS = [
     ("/api/advisor", {"aspect": "1:1", "fps": "30", "current": {"w": 1}}, advisor, "recommend", {"r": 1}, ("1:1", 30), {"current": {"w": 1}}),
     ("/api/editor/project/create", {"name": "N", "settings": {"fps": 24}}, editor, "create", {"id": "p"}, ("N", {"fps": 24}), None),
-    ("/api/editor/project/save", {"project": {"id": "p"}, "base_rev": 3, "force": 1}, editor, "save", OK, ({"id": "p"}, 3, True), None),
+    ("/api/editor/project/save", {"project": {"id": "p"}, "base_rev": 3, "force": 1}, editor, "save", OK, ({"id": "p"}, 3, True, None), None),
     ("/api/editor/project/rename", {"id": "p", "name": "x"}, editor, "rename", OK, ("p", "x"), None),
     ("/api/editor/project/duplicate", {"id": "p"}, editor, "duplicate", OK, ("p", None), None),
     ("/api/editor/project/delete", {"id": "p"}, editor, "delete", None, ("p",), None),
@@ -88,7 +88,7 @@ POSTS = [
     ("/api/trash/empty", {"ids": "abc"}, trash, "empty", 0, ([],), None),
     ("/api/prefs", {"lang": "de"}, drafts, "prefs_set", OK, ({"lang": "de"},), None),
     ("/api/ui_state", {"ts": 1, "values": {}}, drafts, "ui_state_set", OK, ({"ts": 1, "values": {}},), None),
-    ("/api/draft", {"data": {"a": 1}, "base_rev": 2}, drafts, "put", OK, ({"a": 1}, 2, False), None),
+    ("/api/draft", {"data": {"a": 1}, "base_rev": 2}, drafts, "put", OK, ({"a": 1}, 2, False, None, False), None),
     ("/api/draft/history/load", {"id": "h"}, drafts, "history_get", {"a": 1}, ("h",), None),
     ("/api/draft/history/delete", {"id": "h"}, drafts, "history_delete", None, ("h",), None),
     ("/api/draft/snapshot", {}, drafts, "snapshot", "sid", ({}, "manual"), None),
@@ -491,6 +491,22 @@ class TestRawUploads(ServerCase):
 
 
 class TestHelpers(unittest.TestCase):
+    def test_status_asks_comfyui_without_the_lock(self):
+        got = []
+
+        def online():
+            def other():
+                got.append(C.LK.acquire(timeout=1))
+                if got[-1]:
+                    C.LK.release()
+            th = threading.Thread(target=other)
+            th.start()
+            th.join()
+            return True
+        with mock.patch.object(C, "server_alive", return_value=True), mock.patch.object(C, "server_online", side_effect=online):
+            self.assertTrue(server.status()["server"]["online"])
+        self.assertEqual(got, [True])
+
     def test_status_shape(self):
         st = server.status()
         for k in ("server", "busy", "version", "lib_rev", "errors_count"):

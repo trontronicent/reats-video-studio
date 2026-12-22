@@ -2,12 +2,15 @@ r"""Unit tests for LTX Advisor, Error Classification, Orchestration, and Klein-4
 Run:  venv\Scripts\python.exe -I video_studio\tests\test_studio_features.py"""
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import advisor
 import common as C
 import image_gen
+
+C.RESULTS = tempfile.mkdtemp()             # not the saved Limit Tester runs of this machine
 
 
 def test_advisor_dimensions_and_vram_scaling():

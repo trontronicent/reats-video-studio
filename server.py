@@ -38,9 +38,11 @@ STARTING = {"on": False, "error": "", "error_key": "", "error_params": {}}
 
 def status():
     s = C.SAMPLES[-1] if C.SAMPLES else None
+    alive = C.server_alive()
+    online = C.server_online() if alive else False           # asks ComfyUI (up to 2 s): not while holding the lock
     with C.LK:
         return {
-            "server": {"alive": C.server_alive(), "online": C.server_online() if C.server_alive() else False, "starting": STARTING["on"],
+            "server": {"alive": alive, "online": online, "starting": STARTING["on"],
                        "error": STARTING["error"], "error_key": STARTING["error_key"], "error_params": STARTING["error_params"], "port": C.SRV["port"], "args": C.SRV["args"], "startup_s": C.SRV["startup_s"],
                        "since": C.SRV["since"], "ws": C.WS["connected"]},
             "busy": C.BUSY["owner"], "now": time.time(), "vram_total": C.MON["vram_total"], "ram_total": C.MON["ram_total"],

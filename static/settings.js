@@ -220,7 +220,7 @@ const Settings = (() => {
     if (wired) return;
     wired = true;
     $("set_save").onclick = saveCleanup;
-    $("set_reset").onclick = () => { for (const [k] of FIELDS) $("set_" + k).value = S.schema[k].default; showErrors(null); };
+    $("set_reset").onclick = () => { for (const [k] of FIELDS) { $("set_" + k + "_never").checked = $("set_" + k).disabled = S.schema[k].default === NEVER; $("set_" + k).value = S.schema[k].default; } showErrors(null); };
     $("set_restore").onclick = restore;
     $("set_empty").onclick = emptyTrash;
     $("env_save").onclick = saveEnv;

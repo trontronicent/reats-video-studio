@@ -172,8 +172,7 @@ def run_step(cfg, axes, oi, ii, idx):
             if e:
                 err = ("%s: %s" % (e.get("exception_type", ""), str(e.get("exception_message", ""))[:300])).strip()
                 ek = ("err.generic", {"m": err})
-                low = err.lower()
-                status = "oom" if ("outofmemory" in low or "out of memory" in low) else "error"
+                status = "oom" if "out of memory" in err.lower() or _memory_error(err) else "error"
             else:
                 status, err, ek = "error", "interrupted", ("err.interrupted", {})
     if cur.get("guard") and status != "ok":
@@ -233,7 +232,9 @@ def _boot(cfg):
 # ---------------------------------------------------------------- sweep
 def run_sweep(cfg):
     """Both axes are ascending. When a step fails, `next_outer` moves on to the next outer value, but only tests inner values that are
-    strictly shorter/smaller than the one that failed (the failed one is not retried). If nothing is left, the sweep ends."""
+    strictly shorter/smaller than the one that failed (the failed one is not retried). If nothing is left, the sweep ends.
+    The status stays "running" until ComfyUI is down: otherwise a new sweep could start and lose its lock and server here."""
+    status = "failed"
     try:
         axes = make_axes(cfg)
         with LK:
@@ -292,26 +293,30 @@ def run_sweep(cfg):
                     if cfg["on_fail"] == "next_outer":
                         cap = min(cap, ii)               # exclusive: the failed value itself is not tested again
                         break
-        T["status"] = "finished" if not T["stop"] else "stopped"
+        status = "finished" if not T["stop"] else "stopped"
         log("sweep finished (%d steps)" % done)
     except Exception as e:
-        T["status"] = "failed"
+        status = "failed"
         T["note"] = {"key": getattr(e, "key", "err.generic"), "params": getattr(e, "params", None) or {"m": str(e)}}
         log("ERROR: %s" % e)
     finally:
-        C.stop_server()
-        C.WATCH["cur"] = None
-        C.WATCH["guard"] = 0.0
-        T["cur"] = None
-        save_results()
-        C.release("tester")
+        try:
+            C.stop_server()
+        finally:
+            C.WATCH["cur"] = None
+            C.WATCH["guard"] = 0.0
+            T["cur"] = None
+            save_results(status)
+            with LK:
+                T["status"] = status
+                C.release("tester")
 
 
-def save_results():
+def save_results(status=None):
     try:
         os.makedirs(C.RESULTS, exist_ok=True)
         with LK:
-            data = {"run_id": T["run_id"], "cfg": T["cfg"], "base": T["base"], "axes": T["axes"], "status": T["status"], "steps": list(T["steps"]), "note": T["note"]}
+            data = {"run_id": T["run_id"], "cfg": T["cfg"], "base": T["base"], "axes": T["axes"], "status": status or T["status"], "steps": list(T["steps"]), "note": T["note"]}
         with open(os.path.join(C.RESULTS, "run_%s.json" % T["run_id"]), "w", encoding="utf8") as f:
             json.dump(data, f, indent=1)
     except Exception:
@@ -320,7 +325,18 @@ def save_results():
 
 _run_cache = {}
 _steps_cache = {}
-_HARD_FAIL = ("oom", "guard", "error", "timeout")
+
+
+def _memory_error(text):
+    return C.classify_error(text)["category"] in ("vram_oom", "ram_oom")
+
+
+def _hard_fail(s):
+    """True when a step failed on the hardware. A missing model, a refused job or a cancel says nothing about the size."""
+    st = s.get("status")
+    if st == "error":
+        return s.get("error_key") == "err.comfy_exited_code" or _memory_error(s.get("error"))
+    return st in ("oom", "guard", "timeout")
 
 
 def _run_path(run_id):
@@ -397,7 +413,7 @@ def measured_limits():
             "vram_peak": float(s.get("vram_peak") or 0.0),
             "status": st,
         }
-        if st in _HARD_FAIL:
+        if _hard_fail(s):
             fails.append(rec)
         elif st == "limit":
             limits.append(rec)

@@ -561,9 +561,10 @@ class TestProcessControl(StateCase):
     def test_start_server_timeout(self):
         clock = iter([0.0] + [300.0] * 10)
         self.start(api_side=C.Msg("x"), clock=lambda: next(clock))
-        with self.assertRaises(C.Msg) as cm:
+        with mock.patch.object(C, "stop_server") as stop, self.assertRaises(C.Msg) as cm:
             C.start_server(8190)
         self.assertEqual(cm.exception.key, "err.start_timeout")
+        self.assertEqual(stop.call_count, 2)                    # before the start, and again for the one that hangs
 
     def test_ensure_server(self):
         C.SRV.update(proc=FakeProc(), port=8189, args="--a")

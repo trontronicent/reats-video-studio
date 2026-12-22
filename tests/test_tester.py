@@ -325,6 +325,28 @@ class TestSweep(TesterCase):
         self.m["release"].assert_called_with("tester")
 
 
+    def test_no_new_sweep_while_the_old_one_cleans_up(self):
+        seen = []
+
+        def stopping():
+            if tester.T["cur"] is None and tester.T["steps"]:       # the call at the end, not the one before the first step
+                with self.assertRaises(Msg) as e:
+                    tester.start(CFG)
+                seen.append(e.exception.key)
+        self.m["stop_server"].side_effect = stopping
+        self.sweep({})
+        self.assertEqual(seen, ["tst.err.running"])
+        self.assertEqual(tester.T["status"], "finished")
+        self.m["save_results"].assert_called_with("finished")
+
+    def test_lock_is_released_when_the_cleanup_fails(self):
+        self.m["stop_server"].side_effect = [None, RuntimeError("kill")]
+        with self.assertRaises(RuntimeError):
+            self.sweep({})
+        self.assertEqual(tester.T["status"], "finished")
+        self.m["release"].assert_called_once_with("tester")
+
+
 class TestRuns(TesterCase):
     def save(self, run_id, **kw):
         tester.T.update(run_id=run_id, **kw)
@@ -347,6 +369,18 @@ class TestRuns(TesterCase):
         tester.T["status"] = "running"
         with self.assertRaises(Msg):
             tester.load_run("20260101_100000")
+
+    def test_only_hardware_failures_are_limits(self):
+        step = lambda st, err="", key="", **k: {"w": 512, "h": 320, "frames": 25, "status": st, "error": err, "error_key": key, **k}
+        for hard, s in ((True, step("oom")), (True, step("guard")), (True, step("timeout")),
+                        (True, step("error", "ComfyUI process exited (exit 1)", "err.comfy_exited_code")),
+                        (True, step("error", "RuntimeError: DefaultCPUAllocator: not enough memory", "err.generic")),
+                        (False, step("error", "submit: HTTP 400 value_not_in_list", "err.generic")),
+                        (False, step("error", "ValueError: model not found", "err.generic")),
+                        (False, step("error", "interrupted", "err.interrupted")), (False, step("stopped")), (False, step("ok"))):
+            with self.subTest(s=s):
+                tester.T.update(run_id="20260105_100000", status="finished", steps=[s])
+                self.assertEqual(len(tester.measured_limits()["fails"]), int(hard))
 
     def test_restore_with_nothing_saved(self):
         tester.restore_latest()

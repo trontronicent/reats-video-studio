@@ -2389,7 +2389,7 @@
   "set.save": "Save",
   "set.save_tip": "Checks the values and shows first what they would newly delete.",
   "set.saved": "Settings saved",
-  "set.broken": "settings.json was damaged, the defaults apply. Saving writes the file again.",
+  "set.broken": "settings.json was damaged. The defaults are shown, and nothing is deleted automatically until you save. Saving writes the file again.",
   "set.busy": "Possible once the running job is done.",
   "set.err_int": "Please enter a whole number",
   "set.err_range": "Allowed: {min} to {max}",

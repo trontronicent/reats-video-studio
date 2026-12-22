@@ -615,6 +615,7 @@ def start_server(port, args=""):
             break
         except Exception:
             if time.time() - t0 > 240:
+                stop_server()                         # else it would come up later, unwatched and without live progress
                 raise Msg("err.start_timeout", "ComfyUI start timeout", hint_key="err.hint_start_failed")
             time.sleep(1)
     SRV.update(startup_s=round(time.time() - t0, 1), since=time.time())

@@ -41,3 +41,15 @@ test("a longer period is saved and survives a reload, Defaults brings the defaul
   await app.open("settings");
   await expect(inp()).toHaveValue(def);
 });
+
+test("the defaults button also takes back never", async ({ app, page }) => {
+  await app.open("settings");
+  const never = page.locator("#set_uploads_days_never"), days = page.locator("#set_uploads_days");
+  await expect(days).toBeVisible();
+  await never.check();
+  await expect(days).toBeDisabled();
+  await page.locator("#set_reset").click();
+  await expect(never).not.toBeChecked();
+  await expect(days).toBeEnabled();
+  await expect(days).toHaveValue("14");
+});

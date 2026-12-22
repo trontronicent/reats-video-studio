@@ -2389,7 +2389,7 @@
   "set.save": "Speichern",
   "set.save_tip": "Prüft die Werte und zeigt vorher, was dadurch neu gelöscht würde.",
   "set.saved": "Einstellungen gespeichert",
-  "set.broken": "settings.json war beschädigt, es gelten die Standardwerte. Speichern schreibt die Datei neu.",
+  "set.broken": "settings.json war beschädigt. Angezeigt werden die Standardwerte, bis zum Speichern wird nichts automatisch gelöscht. Speichern schreibt die Datei neu.",
   "set.busy": "Erst nach dem laufenden Job möglich.",
   "set.err_int": "Bitte eine ganze Zahl",
   "set.err_range": "Erlaubt sind {min} bis {max}",

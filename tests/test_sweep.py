@@ -31,7 +31,7 @@ try:
     C.start_server = lambda *a, **k: None
     C.server_alive = lambda: True
     tester.run_step = fake_step
-    tester.save_results = lambda: None
+    tester.save_results = lambda status=None: None
     tester.T.update(run_id="test", cfg=CFG, steps=[], stop=False, status="running", note=None)
     C.BUSY["owner"] = "tester"
     tester.run_sweep(CFG)
