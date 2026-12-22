@@ -1,0 +1,73 @@
+name: Bug report
+description: Something in the studio or the installer does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing the beta. A diagnostics ZIP helps the most: in the studio go to **Settings**, section
+        **Bug report & info**, and click **Save diagnostics**. In the installer use the **Save diagnostics** link at
+        the bottom left. The ZIP holds logs, versions and system info, but no token, no prompts and no media.
+        Open it and check it before you attach it if that matters to you.
+  - type: input
+    id: version
+    attributes:
+      label: Studio version
+      description: Shown in the settings page and in the `VERSION` file.
+      placeholder: "0.9.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - Linux
+        - Linux under WSL2
+        - Google Colab
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU, VRAM and RAM
+      placeholder: "NVIDIA ..., 16 GB VRAM, 64 GB RAM"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen?
+      options:
+        - Installer
+        - Video Studio
+        - Image Studio
+        - Editor
+        - Media library
+        - Pose editor
+        - Settings or cleanup
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: The steps that lead to the problem, with the settings you used (mode, size, duration).
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the error message if one was shown.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics ZIP
+      description: Drag the ZIP into this field. Screenshots are welcome too.

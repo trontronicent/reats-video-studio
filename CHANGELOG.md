@@ -8,6 +8,8 @@ added to the entry of the current version.
 Hotfix for picture and sound alignment in the editor.
 
 - **Editor alignment & takes:** Continue with audio from the editor now starts from the last frame the clip shows (trimmed clips included) and starts its sound at that picture's time; before, the sound began one frame after the start image and the result landed after the untrimmed end, which left a gap. The result is placed right after the clip without the repeated frame. Every take of a range or continuation goes onto the timeline, further takes on tracks of their own (`Take n`). A synced video whose sound starts before the timeline loses its head instead of shifting. a2v durations are kept to 4 decimals, so a continuation no longer generates 73 frames for a 65 frame result. The player follows the heard sound (output latency) and steers video speed by the frames really shown, so the picture stays within about a frame of the music; the beat grid metronome follows along.
+- **Bug reports:** GitHub issues now open with a bug report form that asks for the version, system, GPU and RAM, the
+  steps and the diagnostics ZIP.
 
 ## 0.9.1 (pre-release)
 

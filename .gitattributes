@@ -4,3 +4,4 @@
 # left out of the release ZIP (tools/make_release.ps1)
 tests/ export-ignore
 tools/ export-ignore
+.github/ export-ignore

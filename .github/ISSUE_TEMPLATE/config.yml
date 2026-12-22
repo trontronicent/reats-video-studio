@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation guide
+    url: https://github.com/trontronicent/reats-video-studio#readme
+    about: Requirements, installation, updating and the Colab notebook.
