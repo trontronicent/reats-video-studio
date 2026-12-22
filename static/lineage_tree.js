@@ -52,7 +52,7 @@ const LineageTree = (() => {
   function clipRow(path, p, c, F, anc) {
     const a = c.asset, at = `${EdTimeline.tc(c.start, F, true)} - ${EdTimeline.tc(EdModel.end(c), F, true)}`;
     const clip = { pid: p.id, id: c.id, start: c.start };
-    if (a.type === "title") return { path, title: (c.text && c.text.text) || c.name || t("lin.title_clip"), sub: `${t("lin.title_clip")} · ${at}`, icon: "T", count: 0, clip, text: () => (c.text && c.text.text) || "" };
+    if (a.type === "title") return { path, title: (c.title && c.title.text) || c.name || t("lin.title_clip"), sub: `${t("lin.title_clip")} · ${at}`, icon: "T", count: 0, clip, text: () => (c.title && c.title.text) || "" };
     const key = `${a.type === "video_audio" ? "video" : a.type}:${a.id}`;
     return itemRow(path, key, { role: at, sub: [a.type === "video_audio" ? t("lin.sound_of_video") : Lineage.kindName(key)].join(""), clip }, anc);
   }

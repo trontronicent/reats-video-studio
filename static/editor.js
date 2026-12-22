@@ -119,10 +119,19 @@ const Editor = (() => {
     $("ed_split").disabled = $("ed_xf").disabled = none;
   }
   const syncProxies = () => { if (proj) EdProxy.sync(proj.clips.filter(c => c.asset.type === "video").map(c => c.asset.id)); };
-  function commit(fn) {
+  /** what lies on the tracks locked in `by`, as text: an edit must leave it as it is */
+  const onLocked = (p, by) => {
+    const ids = new Set(by.tracks.filter(x => x.lock).map(x => x.id));
+    return ids.size ? JSON.stringify([p.clips.filter(c => ids.has(c.track)), (p.transitions || []).filter(x => ids.has(x.track))]) : "";
+  };
+  function refuse(back) { proj = back; redraw(); EdPlayer.refresh(); toast(t("send.locked"), true); }
+  /** one edit = one undo step. Whatever starts it (menu, inspector, key), a locked track stays untouched; `whole`: a
+      change of the whole project, which has to reach locked tracks too */
+  function commit(fn, whole) {
     if (!proj) return null;
     const before = snapshot();
     const r = fn(proj);
+    if (!whole && onLocked(proj, before) !== onLocked(before, before)) { refuse(before); return null; }
     if (!r || (Array.isArray(r) && !r.length)) return r;
     M.prune(proj);
     if (selTrans && !M.transOf(proj, selTrans)) selTrans = null;
@@ -168,7 +177,8 @@ const Editor = (() => {
     },
     endGesture(started) {
       const sig = p => JSON.stringify([p.clips, p.transitions, p.range || null, p.export_range || null, p.markers || null]);
-      if (gest && started && sig(gest) !== sig(proj)) {
+      if (gest && started && onLocked(proj, gest) !== onLocked(gest, gest)) refuse(gest);
+      else if (gest && started && sig(gest) !== sig(proj)) {
         undo.push(gest); redo = [];
         changed();
       } else if (gest) { proj = gest; EdTimeline.draw(); }
@@ -892,14 +902,17 @@ const Editor = (() => {
     if (n) commit(p => { M.trackOf(p, id).name = n; return true; });
   }
   async function removeTrack(id) {
+    if (M.trackOf(proj, id).lock) return toast(t("send.locked"), true);
     if (M.clipsOn(proj, id).length && !(await App.confirm(t("ed.track_del_confirm"), t("ed.track_del"), t("ed.track_del")))) return;
-    if (!commit(p => M.removeTrack(p, id))) toast(t("ed.track_last"), true);
+    if (!commit(p => M.removeTrack(p, id), true)) toast(t("ed.track_last"), true);
   }
 
   // ---------------------------------------------------------------- edit commands
   function del(ripple) {
     if (selTrans) { if (commit(p => M.removeTransition(p, selTrans))) { selTrans = null; redraw(); } return; }
-    if (sel.length && commit(p => M.remove(p, sel, ripple))) { sel = []; redraw(); }
+    const r = sel.length && commit(p => M.remove(p, sel, ripple));
+    if (r) { sel = []; redraw(); }
+    if (r === "gap") toast(t("ed.ripple_kept"));
   }
   function split(f) {
     const at = f == null ? here() : f;
@@ -949,21 +962,8 @@ const Editor = (() => {
   function setFps(nf) {
     const of = F();
     if (nf === of) return;
-    const k = nf / of, r = v => Math.round(v * k);
-    commit(p => {
-      p.settings.fps = nf;
-      for (const c of p.clips) {
-        const d = Math.max(1, r(M.dur(c)));
-        c.start = r(c.start); c.src_in = r(c.src_in); c.src_out = c.src_in + d;
-        if (c.fade_in != null) { c.fade_in = Math.min(d, r(c.fade_in)); c.fade_out = Math.min(d, r(c.fade_out)); }
-        for (const n in c.curves || {}) c.curves[n] = c.curves[n].map(x => ({ ...x, t: r(x.t) }));
-      }
-      for (const x of p.transitions || []) x.dur = Math.max(2, r(x.dur));
-      for (const m of p.markers || []) m.t = r(m.t);
-      if (p.range) p.range = [r(p.range[0]), Math.max(r(p.range[0]) + 1, r(p.range[1]))];
-      return true;
-    });
-    EdPlayer.seek(r(EdPlayer.time()));
+    commit(p => M.setFps(p, nf), true);
+    EdPlayer.seek(Math.round(EdPlayer.time() * nf / of));
   }
 
   // ---------------------------------------------------------------- monitor / transport

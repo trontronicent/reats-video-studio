@@ -120,18 +120,17 @@ const EdGridView = (() => {
     renderBar(); draw();
   }
   function loadMedia() {
-    wave = null; onset = null;
-    if (!src || src.kind !== "song") return;
+    if (!src || src.kind !== "song") { wave = onset = null; waveKey = onsetKey = ""; return; }
     const m = api().media(src.asset);
     const wk = m.peaksUrl || "";
-    if (wk && wk !== waveKey) {
-      waveKey = wk;
-      fetch(wk).then(r => (r.ok ? r.json() : null)).then(j => { if (j && waveKey === wk) { wave = j; draw(); } }).catch(() => { });
+    if (wk !== waveKey) {                                    // the same song again keeps what is already loaded
+      waveKey = wk; wave = null;
+      if (wk) fetch(wk).then(r => (r.ok ? r.json() : null)).then(j => { if (j && waveKey === wk) { wave = j; draw(); } else if (waveKey === wk) waveKey = ""; }).catch(() => { if (waveKey === wk) waveKey = ""; });
     }
     const ok = `/api/grid/onset?kind=${src.gkind}&id=${encodeURIComponent(src.asset.id)}&n=60000`;
     if (ok !== onsetKey) {
-      onsetKey = ok;
-      get(ok).then(j => { if (onsetKey === ok) { onset = j; draw(); } }).catch(() => { });
+      onsetKey = ok; onset = null;
+      get(ok).then(j => { if (onsetKey === ok) { onset = j; draw(); } }).catch(() => { if (onsetKey === ok) onsetKey = ""; });
     }
   }
   function songDur() {
@@ -165,21 +164,22 @@ const EdGridView = (() => {
     const s = src, g0 = grid;
     pending = async () => {
       pending = null;
-      try { const r = await post("/api/grid/save", { kind: s.gkind, id: s.asset.id, grid: g0 }); if (grid === g0 && r.grid) { const x = libItem(); if (x) x.grid = r.grid; } }
+      try { const r = await post("/api/grid/save", { kind: s.gkind, id: s.asset.id, grid: g0 }); if (grid === g0 && r.grid) { const x = libItem(s); if (x) x.grid = r.grid; } }
       catch (e) { toast(e.message, true); }
     };
     saveT = setTimeout(() => pending && pending(), 400);
   }
   /** write a waiting change now (before an analysis reads the stored grid, or when the view closes) */
   async function flush() { clearTimeout(saveT); if (pending) await pending(); }
-  function libItem() {
-    if (!src || src.kind !== "song") return null;
-    const lib = src.gkind === "audio" ? AudioLib.getLib() || [] : App.getLib() || [];
-    return lib.find(x => x.id === src.asset.id) || null;
+  function libItem(s = src) {
+    if (!s || s.kind !== "song") return null;
+    const lib = s.gkind === "audio" ? AudioLib.getLib() || [] : App.getLib() || [];
+    return lib.find(x => x.id === s.asset.id) || null;
   }
   async function analyze(section) {
     if (!src || src.kind !== "song" || busy) return;
-    const body = { kind: src.gkind, id: src.asset.id };
+    const s0 = src, body = { kind: src.gkind, id: src.asset.id };
+    const same = () => src && src.kind === "song" && src.gkind === s0.gkind && src.asset.id === s0.asset.id;
     if (section) {
       const s = sectionSpan();
       if (!s) return;
@@ -190,13 +190,16 @@ const EdGridView = (() => {
       await flush();
       const r = await post("/api/grid/analyze", body);
       if (r.grid) {
-        hist.push(grid); fut = []; grid = r.grid;
-        const it = libItem(); if (it) it.grid = r.grid;
+        if (same()) { hist.push(grid); fut = []; grid = r.grid; }       // the source may have changed meanwhile
+        const it = libItem(s0); if (it) it.grid = r.grid;
         api().gridChanged();
         if (r.grid.warn && r.grid.warn.length) toast(t("gv.warn", { n: r.grid.warn.length }), true);
       }
     } catch (e) { toast(e.message, true); }
-    busy = false; renderBar(); draw();
+    busy = false;
+    if (!isOpen) return;
+    renderBar(); draw();
+    if (!same() && src && src.kind === "song" && !grid) analyze(false);        // it had to wait for this analysis
   }
   /** seconds of the section (between two anchors) the cursor is in; whole visible span without anchors around */
   function sectionSpan() {

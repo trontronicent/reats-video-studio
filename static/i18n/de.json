@@ -1342,6 +1342,7 @@
   "ed.delete_tip": "Auswahl löschen (Entf)",
   "ed.ripple": "Ripple",
   "ed.ripple_tip": "Löschen und Lücke schließen (Umschalt+Entf)",
+  "ed.ripple_kept": "Gelöscht. Die Lücke bleibt, weil verknüpfte Clips beim Nachrücken keinen Platz haben oder gesperrt sind.",
   "ed.link_tip": "Verknüpfen / trennen (Strg+L), Bild und Ton bewegen sich gemeinsam",
   "ed.link_hint": "Zum Verknüpfen genau einen Video- und einen Audio-Clip wählen.",
   "ed.snap": "Magnet",

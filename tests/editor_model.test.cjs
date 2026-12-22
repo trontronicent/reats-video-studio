@@ -75,6 +75,67 @@ test("ripple delete closes the gap per track", () => {
   assert.strictEqual(p.clips.length, 0);
 });
 
+test("ripple delete keeps linked picture and sound together", () => {
+  const p = proj();
+  const [im] = M.addAsset(p, { type: "image", id: "i", len: 10 }, 0);
+  const pair = M.addAsset(p, { type: "video", id: "v", len: 20, audio: true }, 10);
+  const music = { id: "m", track: "a1", asset: { type: "audio", id: "m" }, start: 40, src_in: 0, src_out: 30 };
+  p.clips.push(music);
+  assert.strictEqual(M.remove(M.clone(p), [im], true), true);
+  const q = M.clone(p);
+  M.remove(q, [im], true);
+  assert.deepStrictEqual(pair.map(id => M.clipOf(q, id).start), [0, 0]);
+  assert.strictEqual(M.clipOf(q, "m").start, 40);          // loose music stays where it is
+  // the sound has no room to follow, or is locked: the clip goes, the gap stays, nothing drifts apart
+  for (const spoil of [x => x.clips.push({ ...music, id: "n", start: 0, src_out: 10 }), x => { x.tracks[1].lock = true; }]) {
+    const x = M.clone(p); spoil(x);
+    assert.strictEqual(M.remove(x, [im], true), "gap");
+    assert.ok(!M.clipOf(x, im));
+    assert.deepStrictEqual(pair.map(id => M.clipOf(x, id).start), [10, 10]);
+  }
+});
+
+test("ripple delete of several clips closes every gap once", () => {
+  const p = proj();
+  const ids = [0, 20, 40, 60].map(s => M.addAsset(p, { type: "video", id: "v", len: 20, audio: true }, s));
+  assert.strictEqual(M.remove(p, [ids[0][0], ids[2][0]], true), true);
+  assert.deepStrictEqual([...ids[1], ...ids[3]].map(id => M.clipOf(p, id).start), [0, 0, 20, 20]);
+});
+
+test("removing a track leaves linked clips on other tracks alone, locked tracks stay", () => {
+  const p = proj();
+  const [v] = M.addAsset(p, { type: "video", id: "v", len: 20, audio: true }, 0);
+  M.addTrack(p, "audio");
+  p.tracks.find(t => t.id === "a1").lock = true;
+  assert.strictEqual(M.removeTrack(p, "a1"), false);
+  assert.strictEqual(p.clips.length, 2);
+  p.tracks.find(t => t.id === "a1").lock = false;
+  assert.ok(M.removeTrack(p, "a1"));
+  assert.deepStrictEqual(p.clips.map(c => [c.id, c.link]), [[v, undefined]]);
+  assert.ok(!M.removeTrack(p, "a2"));                      // the last of its kind
+});
+
+test("a change of fps keeps touching clips touching and rescales every range", () => {
+  for (const [from, to] of [[24, 25], [25, 24], [30, 24], [24, 60], [60, 16]]) {
+    const p = proj(); p.settings.fps = from;
+    let at = 3;
+    for (let n = 0; n < 60; n++) {
+      const l = 1 + (n * 7) % 23;
+      p.clips.push({ id: "c" + n, track: "v1", asset: { type: "video", id: "v" }, start: at, src_in: n, src_out: n + l, fade_in: 2, fade_out: 0 });
+      at += l;
+    }
+    p.range = [24, 48]; p.export_range = [48, 96]; p.markers = [{ t: 48 }];
+    assert.ok(M.setFps(p, to));
+    assert.ok(!M.overlapsAny(p), `${from} to ${to}`);
+    const k = to / from, cs = M.clipsOn(p, "v1");
+    if (k >= 1) cs.forEach((c, i) => assert.ok(!i || M.end(cs[i - 1]) === c.start, "no new gaps"));
+    assert.ok(cs.every(c => M.dur(c) >= 1 && c.src_in >= 0));
+    assert.deepStrictEqual([p.range, p.export_range, p.markers[0].t], [[24, 48], [48, 96], 48].map(x => (Array.isArray(x) ? x.map(v => Math.round(v * k)) : Math.round(x * k))));
+  }
+  const p = proj();
+  assert.ok(!M.setFps(p, 24));
+});
+
 test("locked tracks are untouchable", () => {
   const p = proj();
   const [v] = M.addAsset(p, { type: "image", id: "i", len: 10 }, 0);

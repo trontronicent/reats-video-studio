@@ -72,7 +72,7 @@ const EdCurves = (() => {
     const p = api().proj();
     if (!p) return null;
     const sel = api().selection().filter(id => M.clipOf(p, id));
-    if (sel.length && !sel.includes(clipId) && !(clipId && M.clipOf(p, clipId) && M.group(p, M.clipOf(p, clipId)).some(c => sel.includes(c.id)))) { clipId = sel[0]; param = null; selKey = null; }
+    if (sel.length && !sel.includes(clipId) && !(clipId && M.clipOf(p, clipId) && M.group(p, M.clipOf(p, clipId)).some(c => sel.includes(c.id)))) { clipId = sel[0]; param = null; selKey = null; view = null; }
     const main = M.clipOf(p, clipId);
     if (!main) return null;
     const group = [main, ...M.group(p, main).filter(c => c.id !== main.id)];

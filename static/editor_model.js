@@ -232,18 +232,23 @@ const EdModel = (() => {
     return made;
   }
 
-  /** delete clips (with linked partners). ripple: close the gap on each affected track. */
+  /** delete clips (with linked partners). ripple: close the gap on each affected track; what moves up takes its linked
+      partners on other tracks along. Where that is impossible (no room, locked partner) the gap stays: returns "gap". */
   function remove(p, ids, ripple) {
     const cs = expand(p, ids).filter(c => !trackOf(p, c.track).lock);
     if (!cs.length) return false;
     const gone = new Set(cs.map(c => c.id));
     p.clips = p.clips.filter(c => !gone.has(c.id));
-    if (ripple) {
-      for (const c of cs.sort((a, b) => b.start - a.start)) {
-        const d = dur(c), e = end(c);
-        for (const o of p.clips) if (o.track === c.track && o.start >= e) o.start -= d;
-      }
+    if (!ripple) return true;
+    const by = new Map();                                 // clip id -> frames to move up
+    for (const o of p.clips) {
+      const d = cs.reduce((n, c) => (c.track === o.track && o.start >= end(c) ? n + dur(c) : n), 0);
+      if (d) for (const g of group(p, o)) by.set(g.id, Math.max(d, by.get(g.id) || 0));
     }
+    const was = overlapsAny(p), old = p.clips.map(c => c.start);
+    const stuck = p.clips.some(c => by.has(c.id) && (trackOf(p, c.track).lock || c.start < by.get(c.id)));
+    if (!stuck) for (const c of p.clips) c.start -= by.get(c.id) || 0;
+    if (stuck || (!was && overlapsAny(p))) { p.clips.forEach((c, i) => { c.start = old[i]; }); return "gap"; }
     return true;
   }
 
@@ -280,12 +285,37 @@ const EdModel = (() => {
     if (kind === "video") p.tracks.unshift(t); else p.tracks.push(t);
     return id;
   }
+  /** remove a track with its own clips; linked partners on other tracks stay (a link with nothing left to link goes) */
   function removeTrack(p, tid) {
     const t = trackOf(p, tid);
-    if (!t || p.tracks.filter(x => x.kind === t.kind).length < 2) return false;
-    const gone = p.clips.filter(c => c.track === tid).map(c => c.id);
-    remove(p, gone, false);
+    if (!t || t.lock || p.tracks.filter(x => x.kind === t.kind).length < 2) return false;
+    p.clips = p.clips.filter(c => c.track !== tid);
+    for (const c of p.clips) if (c.link && group(p, c).length < 2) delete c.link;
     p.tracks = p.tracks.filter(x => x.id !== tid);
+    return true;
+  }
+
+  /** change the project fps: every frame value is rescaled so clips keep their time. Start and end are rounded (not start
+      and length), so clips that touch still touch and never overlap. */
+  function setFps(p, nf) {
+    const k = nf / p.settings.fps, r = v => Math.round(v * k);
+    if (k === 1) return false;
+    const span = ([a, b]) => [r(a), Math.max(r(a) + 1, r(b))];
+    p.settings.fps = nf;
+    const last = {};
+    for (const c of p.clips.slice().sort((a, b) => a.start - b.start)) {
+      const e = r(end(c)), si = r(c.src_in), so = r(c.src_out);
+      c.start = Math.max(r(c.start), last[c.track] || 0);      // only a clip rounded up to one frame pushes the next one
+      const d = Math.max(1, e - c.start);
+      last[c.track] = c.start + d;
+      c.src_in = Math.max(0, Math.min(si, so - d)); c.src_out = c.src_in + d;       // never past the end of the source
+      if (c.fade_in != null) { c.fade_in = Math.min(d, r(c.fade_in)); c.fade_out = Math.min(d, r(c.fade_out)); }
+      for (const n in c.curves || {}) c.curves[n] = c.curves[n].map(x => ({ ...x, t: r(x.t) }));
+    }
+    for (const x of p.transitions || []) x.dur = Math.max(2, r(x.dur));
+    for (const m of p.markers || []) m.t = r(m.t);
+    if (p.range) p.range = span(p.range);
+    if (p.export_range) p.export_range = span(p.export_range);
     return true;
   }
 
@@ -1171,7 +1201,7 @@ const EdModel = (() => {
   }
 
   return { dur, end, uid, clone, trackOf, clipOf, clipsOn, projectEnd, group, expand, free, overlapsAny, snapTo, edges,
-    move, trim, split, remove, unlink, link, findTrack, addTrack, removeTrack, addAsset, loopRange, loopPos, segment, db2lin, panGains, envAt,
+    move, trim, split, remove, unlink, link, findTrack, addTrack, removeTrack, setFps, addAsset, loopRange, loopPos, segment, db2lin, panGains, envAt,
     XF, halves, win, anchor, prune, spans, cuts, nearestCut, edgeAt, transOf, addTransition, addAtEdge, removeTransition, setTransition, at, frozen,
     isStill, TITLE_SIZE, TITLE_SIZES, bakeTitle, styleTitles, PARAMS, EASES, BEZ_DEF, BEZ_Y, cpOf, clampCp, curveAt, keysOf, baseOf, valueAt, setKey, moveKey, insertKey, removeKey, clearCurve, shiftCurves,
     CELLS, cellRect, fillCell, align, distribute, MOTIONS, motion, fitRect, innerRect, cutRect, boxOf, inBox, CROP_MAX, cropAt, visibleRect, tiled, sameTile, DECOR, BORDER_COLOR, decorOf, setDecor, settled, lookOf, lookGeometry, cornersOf, boundsOf, placeAt, transformAt, scaleAbout, dragFactor, snapBox, setParam, setTransform, arrange, PLACES,

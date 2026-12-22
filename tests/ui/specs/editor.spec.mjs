@@ -74,3 +74,104 @@ test("an export with a missing song names the file", async ({ page, studio }) =>
     if (await x.count()) await x.click();
   }
 });
+
+test("the grid editor keeps an analysis with its song and the waveform on reopening", async ({ app, page, studio }) => {
+  const clip = await page.evaluate(id => Editor.api.proj().clips.find(c => c.asset.id === id).id, studio.ids.song);
+  const grid = await page.evaluate(() => EdGrid.legacy(77, 0));
+  let release, asked;
+  const held = new Promise(r => { release = r; }), called = new Promise(r => { asked = r; });
+  let first = true;
+  await page.route("**/api/grid/analyze", async route => {
+    if (first) { first = false; asked(); await held; }
+    await route.fulfill({ json: { grid } });
+  });
+  await page.evaluate(id => EdGridView.open(id), clip);
+  if (first) await page.locator("#gv_all").click();       // a song without a grid is analysed on opening
+  await called;
+  await page.locator("#gv_src").selectOption("free");
+  const free = await page.locator("#gv_bpm").inputValue();
+  expect(free).not.toMatch(/^77/);
+  release();
+  await expect.poll(() => page.evaluate(id => (AudioLib.getLib().find(x => x.id === id).grid || {}).beats?.length || 0, studio.ids.song)
+    .then(n => n === (grid.beats || []).length)).toBe(true);
+  await app.settle();
+  expect(await page.locator("#gv_bpm").inputValue()).toBe(free);
+
+  // same song closed and opened again: the picture (with waveform and onsets) is the same as before
+  const shot = () => page.evaluate(() => document.getElementById("gv_canvas").toDataURL());
+  const load = Promise.all(["/api/grid/onset", "/api/audio/peaks"].map(u => page.waitForResponse(r => r.url().includes(u))));
+  await page.locator("#gv_src").selectOption(clip);
+  await load;
+  await app.settle();
+  const one = await shot();
+  await page.evaluate(id => { EdGridView.close(); EdGridView.open(id); }, clip);
+  await app.settle();
+  expect(await shot()).toBe(one);
+});
+
+test("a locked track cannot be removed", async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    const p = Editor.api.proj(), id = p.tracks.find(t => t.kind === "audio").id, n = p.clips.length;
+    Editor.api.commit(q => !!EdModel.addTrack(q, "audio"));
+    Editor.api.commit(q => { EdModel.trackOf(q, id).lock = true; return true; });
+    await Editor.api.removeTrack(id);
+    const kept = !!EdModel.trackOf(Editor.api.proj(), id) && Editor.api.proj().clips.length === n;
+    document.getElementById("ed_undo").click(); document.getElementById("ed_undo").click();
+    return kept;
+  });
+  expect(r).toBe(true);
+});
+
+const mark = (page, label) => page.evaluate(l => Editor.api.commit(p => { p.markers = [{ t: 5, label: l }]; return true; }), label);
+const stored = async (page, id) => (await (await page.request.get("/api/editor/project?id=" + id)).json()).markers.map(m => m.label).join();
+
+test("a failed save is tried again by itself", async ({ page, studio }) => {
+  page.allowConsole(/project\/save/);
+  let down = true;
+  await page.route("**/api/editor/project/save", r => (down ? r.fulfill({ status: 500, json: { error: "disk full" } }) : r.continue()));
+  await mark(page, "retry");
+  await expect(page.locator("#ed_saved")).toHaveText("not saved");
+  down = false;
+  await expect(page.locator("#ed_saved")).toHaveText("saved", { timeout: 12_000 });
+  expect(await stored(page, studio.ids.project)).toBe("retry");
+});
+
+test("closing the page keeps the last change, also when it is too big for a beacon", async ({ app, page, studio }) => {
+  const id = studio.ids.project;
+  await mark(page, "small");                                  // reloaded before the autosave's 600 ms
+  await page.reload();
+  await expect.poll(() => stored(page, id)).toBe("small");
+  await app.open("editor");
+  await page.waitForFunction(p => Editor.api.proj() && Editor.api.proj().id === p, id);
+  await page.evaluate(() => Editor.api.commit(p => { p.markers = Array.from({ length: 450 }, (_, i) => ({ t: i, label: "big " + "ä".repeat(35) })); p.big = "x".repeat(70000); return true; }));
+  await page.reload();
+  await app.open("editor");
+  await page.waitForFunction(p => Editor.api.proj() && Editor.api.proj().id === p, id);
+  expect((await stored(page, id)).split(",").length).toBe(450);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("rescue_")))).toEqual([]);
+  await mark(page, "end");
+  await expect.poll(() => stored(page, id)).toBe("end");
+});
+
+test("a locked track stays untouched, a change of fps still reaches it", async ({ page }) => {
+  const r = await page.evaluate(() => {
+    const api = Editor.api, song = () => api.proj().clips.find(c => c.asset.type === "audio"), id = song().id, tid = song().track;
+    const flip = () => api.commit(q => { const tr = EdModel.trackOf(q, tid); tr.lock = !tr.lock; return true; });
+    const fade = () => api.commit(q => { EdModel.clipOf(q, id).fade_in = 7; return true; });
+    const before = JSON.stringify(song());
+    flip();
+    const undo = document.getElementById("ed_undo"), out = {};
+    out.refused = !fade() && JSON.stringify(song()) === before;
+    api.setSel([id]);
+    const fps = api.proj().settings.fps, end = EdModel.end(song());
+    api.setFps(fps * 2);
+    out.fps = EdModel.end(song()) === end * 2;
+    undo.click();
+    flip();
+    out.allowed = !!fade() && song().fade_in === 7;
+    undo.click(); undo.click(); undo.click();
+    out.back = JSON.stringify(song()) === before;
+    return out;
+  });
+  expect(r).toEqual({ refused: true, fps: true, allowed: true, back: true });
+});

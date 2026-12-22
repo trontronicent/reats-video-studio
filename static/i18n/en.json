@@ -1342,6 +1342,7 @@
   "ed.delete_tip": "Delete selection (Del)",
   "ed.ripple": "Ripple",
   "ed.ripple_tip": "Delete and close the gap (Shift+Del)",
+  "ed.ripple_kept": "Deleted. The gap stays because linked clips have no room to move up or are locked.",
   "ed.link_tip": "Link / unlink (Ctrl+L), picture and sound move together",
   "ed.link_hint": "Select exactly one video and one audio clip to link.",
   "ed.snap": "Snap",
