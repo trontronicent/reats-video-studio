@@ -5,7 +5,7 @@
 A local web app for AI video and images on Windows and Linux, built on ComfyUI and LTX 2.3.
 Everything runs on your own computer: no account, no cloud, no upload.
 
-**Status: beta (0.9.2).** Things can still break. Please report what you run into
+**Status: beta (0.9.3).** Things can still break. Please report what you run into
 (see [Reporting a problem](#reporting-a-problem)).
 
 ## What it does
@@ -47,7 +47,7 @@ Measured on an RTX 4090 (24 GB) with 64 GB RAM: 1280x704 up to 16 seconds per cl
 768x448 and 960x544 up to 20 seconds.
 
 Linux support is new. It has been tested on Ubuntu 24.04 under WSL2 with an RTX 4090: installer,
-video generation, editor with export, media library, cleanup and the tests. The Image Studio, face
+video generation, the Image Studio, editor with export, media library, cleanup and the tests. Face
 swap and SeedVR2 have not been tried on Linux yet.
 
 ## Installation

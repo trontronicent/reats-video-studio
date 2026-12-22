@@ -5,7 +5,7 @@
 Eine lokale Web-App für KI-Videos und Bilder unter Windows und Linux, gebaut auf ComfyUI und LTX 2.3.
 Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
 
-**Status: Beta (0.9.2).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
+**Status: Beta (0.9.3).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
 (siehe [Fehler melden](#fehler-melden)).
 
 ## Was es kann
@@ -47,7 +47,7 @@ Gemessen auf einer RTX 4090 (24 GB) mit 64 GB RAM: 1280x704 bis 16 Sekunden pro 
 768x448 und 960x544 bis 20 Sekunden.
 
 Die Linux-Unterstützung ist neu. Getestet ist sie auf Ubuntu 24.04 unter WSL2 mit einer RTX 4090:
-Installer, Videoerzeugung, Editor mit Export, Medienbibliothek, Aufräumen und die Tests. Bild-Studio,
+Installer, Videoerzeugung, Bild-Studio, Editor mit Export, Medienbibliothek, Aufräumen und die Tests.
 Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
 
 ## Installation

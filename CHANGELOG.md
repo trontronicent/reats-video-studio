@@ -3,6 +3,31 @@
 The current version is in the `VERSION` file. It stays until the owner asks for a new one; changes made in the meantime are
 added to the entry of the current version.
 
+## 0.9.3 (pre-release)
+
+Bug fixes after a full review of the code. Updating is recommended: some of them could lose data.
+
+- **Your data:** A library file that cannot be read is no longer treated as empty and written over. A damaged one is kept
+  next to the new one as `<name>.damaged-<date>`, a blocked one is left alone until it can be read again, and the cleanup
+  deletes no uploads while that is unclear. Unreadable settings delete nothing. Projects retry a failed save by
+  themselves, the last change survives closing the page, and an outdated window no longer replaces a newer draft. Long
+  queues keep their waiting jobs, finished images stay when the face swap after them fails, and a full pose library says
+  so instead of dropping the oldest pose.
+- **Face swap:** GFPGAN and CodeFormer now restore faces like the original networks; before, they came out grey or blurred.
+- **Video:** A continuation without sound keeps the sound of the video before it. VP8 videos and videos with an odd width
+  or height can be imported.
+- **Image Studio:** A seed, LoRA strength or guidance of 0 is sent as 0.
+- **Editor:** Locked tracks stay untouched by every edit. Ripple delete moves linked picture and sound together, removing
+  a track keeps linked clips on other tracks, and a change of the frame rate no longer opens gaps or overlaps. The beat
+  grid view keeps its analysis and waveform, title clips show their text in the overview, and the curve view follows the
+  selected clip.
+- **Limit Tester:** Only memory errors, crashes and timeouts count as a hardware limit, and a new sweep waits until the
+  old one has shut down ComfyUI.
+- **Studio and installer:** The status no longer blocks the studio while ComfyUI is slow to answer, and a ComfyUI that
+  does not start in time is stopped. The defaults button in the settings also takes back "never". The installer notices
+  ports used on all addresses and repairs pip on Linux too.
+- **Linux:** The Image Studio is now tested as well (Ubuntu 24.04 under WSL2).
+
 ## 0.9.2 (pre-release)
 
 Hotfix for picture and sound alignment in the editor.
