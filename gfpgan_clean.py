@@ -18,24 +18,6 @@ class _PixelNorm(nn.Module):
         return x * torch.rsqrt(torch.mean(x ** 2, dim=-1, keepdim=True) + 1e-8)
 
 
-class _EqualLinear(nn.Module):
-    def __init__(self, in_dim: int, out_dim: int, bias: bool = True, bias_init: float = 0.0, lr_mul: float = 1.0, activation: str | None = None):
-        super().__init__()
-        self.weight = nn.Parameter(torch.randn(out_dim, in_dim).div_(lr_mul))
-        self.bias = nn.Parameter(torch.zeros(out_dim).fill_(bias_init)) if bias else None
-        self.activation = activation
-        self.scale = (1.0 / math.sqrt(in_dim)) * lr_mul
-        self.lr_mul = lr_mul
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        if self.activation:
-            out = F.linear(x, self.weight * self.scale)
-            out = F.leaky_relu(out + self.bias * self.lr_mul, negative_slope=0.2) * math.sqrt(2.0)
-        else:
-            out = F.linear(x, self.weight * self.scale, bias=self.bias * self.lr_mul if self.bias is not None else None)
-        return out
-
-
 class _ModulatedConv2d(nn.Module):
     def __init__(self, in_ch: int, out_ch: int, kernel_size: int, num_style_feat: int, demodulate: bool = True, sample_mode: str | None = None):
         super().__init__()
@@ -45,15 +27,14 @@ class _ModulatedConv2d(nn.Module):
         self.demodulate = demodulate
         self.sample_mode = sample_mode
         self.padding = kernel_size // 2
-        self.scale = 1.0 / math.sqrt(in_ch * kernel_size * kernel_size)
         self.weight = nn.Parameter(torch.randn(1, out_ch, in_ch, kernel_size, kernel_size))
-        self.modulation = _EqualLinear(num_style_feat, in_ch, bias_init=1.0)
+        self.modulation = nn.Linear(num_style_feat, in_ch)
         self.eps = 1e-8
 
     def forward(self, x: torch.Tensor, style: torch.Tensor) -> torch.Tensor:
         b, c, h, w = x.shape
         s = self.modulation(style).view(b, 1, c, 1, 1)
-        weight = self.scale * self.weight * s
+        weight = self.weight * s                      # the "clean" checkpoints hold ready scaled weights
         if self.demodulate:
             demod = torch.rsqrt(weight.pow(2).sum([2, 3, 4]) + self.eps)
             weight = weight * demod.view(b, self.out_ch, 1, 1, 1)
@@ -77,10 +58,10 @@ class _StyleConv(nn.Module):
         self.activate = nn.LeakyReLU(negative_slope=0.2, inplace=True)
 
     def forward(self, x: torch.Tensor, style: torch.Tensor, noise: torch.Tensor | None = None) -> torch.Tensor:
-        out = self.modulated_conv(x, style)
+        out = self.modulated_conv(x, style) * math.sqrt(2.0)      # only the convolution, not noise and bias
         if noise is not None:
             out = out + self.weight * noise
-        return self.activate(out + self.bias) * math.sqrt(2.0)
+        return self.activate(out + self.bias)
 
 
 class _ToRGB(nn.Module):
@@ -113,10 +94,8 @@ class _StyleGAN2GeneratorClean(nn.Module):
         super().__init__()
         self.num_style_feat = num_style_feat
         mlp = [_PixelNorm()]
-        for i in range(num_mlp):
-            mlp.append(_EqualLinear(num_style_feat, num_style_feat, lr_mul=0.01, activation="fused_lrelu"))
-            if i < num_mlp - 1:
-                mlp.append(nn.Identity())
+        for _ in range(num_mlp):                       # unused here, GFPGAN feeds w+ directly; kept for strict loading
+            mlp += [nn.Linear(num_style_feat, num_style_feat), nn.LeakyReLU(0.2, True)]
         self.style_mlp = nn.Sequential(*mlp)
 
         channels = {
@@ -151,22 +130,6 @@ class _StyleGAN2GeneratorClean(nn.Module):
             self.style_convs.append(_StyleConv(out_ch, out_ch, 3, num_style_feat))
             self.to_rgbs.append(_ToRGB(out_ch, num_style_feat, upsample=True))
             in_ch = out_ch
-
-    def forward(self, styles: list[torch.Tensor], conditions: list[torch.Tensor]):
-        latent = styles[0].unsqueeze(1).repeat(1, self.num_latent, 1)
-        out = self.constant_input(latent.shape[0])
-        out = self.style_conv1(out, latent[:, 0], noise=None)
-        skip = self.to_rgb1(out, latent[:, 1])
-
-        i = 1
-        for conv1, conv2, to_rgb in zip(self.style_convs[::2], self.style_convs[1::2], self.to_rgbs):
-            out = conv1(out, latent[:, i], noise=None)
-            out = conv2(out, latent[:, i + 1], noise=None)
-            if i - 1 < len(conditions):
-                out = out * conditions[i - 1] + conditions[i]
-            skip = to_rgb(out, latent[:, i + 2], skip)
-            i += 2
-        return skip
 
 
 class _ResBlock(nn.Module):

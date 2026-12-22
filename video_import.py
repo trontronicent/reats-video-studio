@@ -101,7 +101,7 @@ def plan(info, ext):
     """keep | remux | audio | full - the cheapest way to make the file play in the browser (and stay seekable)."""
     v_ok = info["vcodec"] in WEB_V and info["pix_fmt"] in WEB_PIX and not info["hdr"]
     a_ok = not info["acodec"] or info["acodec"] in WEB_A
-    if not v_ok:
+    if not v_ok or info["vcodec"] == "vp8" and not (ext == ".webm" and a_ok):       # MP4 cannot hold VP8
         return "full"
     if not a_ok:
         return "audio"
@@ -144,6 +144,7 @@ def convert(src, dst, how, info, j):
     else:
         vf = "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p" \
             if info["hdr"] else "format=yuv420p"
+        vf = "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0," + vf              # H.264 4:2:0 needs even sizes: drop the odd line
         cmd = base + ["-vf", vf, "-c:v", "libx264", "-crf", "15", "-preset", "medium", "-profile:v", "high", "-pix_fmt", "yuv420p",
                       "-c:a", "aac" if info["acodec"] and info["acodec"] != "aac" else "copy", "-b:a", "256k"]
         if info["vfr"]:
@@ -177,7 +178,7 @@ def _summary(j):
 
 def state():
     with LK:
-        return {"jobs": [_summary(j) for j in JOBS[-40:]]}
+        return {"jobs": [_summary(j) for j in C.recent_jobs(JOBS, 40)]}
 
 
 def submit(tmp, name):
@@ -189,7 +190,7 @@ def submit(tmp, name):
          "size": os.path.getsize(tmp), "cancel": False, "proc": None, "t0": time.time()}
     with COND:
         JOBS.append(j)
-        del JOBS[:-60]
+        C.trim_jobs(JOBS, 60)
         COND.notify_all()
     return _summary(j)
 

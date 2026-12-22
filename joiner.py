@@ -48,11 +48,16 @@ def _audio(path):
 
 
 def _mixed_audio(src, new, skip, fps):
-    """Source audio followed by the new clip's audio from the seam on (crossfaded), float32 (2, n), or None."""
+    """Source audio followed by the new clip's audio from the seam on (crossfaded), float32 (2, n). A part without sound
+    is silent; None when neither has any."""
     import numpy as np
     a, b = _audio(src), _audio(new)
-    if a is None or b is None:
+    if a is None and b is None:
         return None
+    if a is None:
+        a = np.zeros((2, int(round(probe(src)["frames"] / float(fps) * RATE))), np.float32)
+    if b is None:
+        b = np.zeros((2, int(round(probe(new)["frames"] / float(fps) * RATE))), np.float32)
     xf = int(XFADE_S * RATE)
     b = b[:, max(0, int(skip / float(fps) * RATE) - xf):]
     if a.shape[1] >= xf and b.shape[1] >= xf:

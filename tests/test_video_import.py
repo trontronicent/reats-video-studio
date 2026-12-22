@@ -61,6 +61,20 @@ class Probe(unittest.TestCase):
         self.assertEqual((i["w"], i["h"]), (180, 320))
         self.assertEqual(i["acodec"], "")
 
+    def test_vp8(self):
+        i = VI.probe(make(self.p("v.mkv"), "-c:v", "libvpx", "-pix_fmt", "yuv420p", audio="libopus"))
+        self.assertEqual((VI.plan(i, ".mkv"), VI.plan(i, ".webm")), ("full", "keep"))       # MP4 cannot hold VP8
+        self.assertEqual(VI.plan({**i, "acodec": "pcm_s16le"}, ".webm"), "full")
+
+    def test_odd_size_converts(self):
+        src = make(self.p("odd.avi"), "-c:v", "ffv1", "-pix_fmt", "yuv444p", size="321x181")
+        i = VI.probe(src)
+        self.assertEqual(VI.plan(i, ".avi"), "full")
+        out = self.p("odd.mp4")
+        VI.convert(src, out, "full", i, {})
+        r = VI.probe(out)
+        self.assertEqual((r["w"], r["h"], r["vcodec"], r["pix_fmt"]), (320, 180, "h264", "yuv420p"))
+
     def test_not_a_video(self):
         f = self.p("x.mp4")
         with open(f, "wb") as fh:

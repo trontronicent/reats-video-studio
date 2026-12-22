@@ -89,7 +89,7 @@ class TestJoiner(unittest.TestCase):
         short = np.full((2, 10), 2.0, np.float32)                 # too short for a crossfade: plain concatenation, clipped
         with mock.patch.object(joiner, "_audio", side_effect=[short, short]):
             self.assertEqual(joiner._mixed_audio("s", "n", 0, 24).tolist()[0], [1.0] * 20)
-        with mock.patch.object(joiner, "_audio", side_effect=[a, None]):
+        with mock.patch.object(joiner, "_audio", side_effect=[None, None]):
             self.assertIsNone(joiner._mixed_audio("s", "n", 0, 24))
 
     def test_join_with_audio(self):
@@ -104,6 +104,21 @@ class TestJoiner(unittest.TestCase):
             fr = [f.to_ndarray(format="rgb24") for f in c.decode(video=0)]
         self.assertGreater(fr[0][..., 0].mean(), 200)             # source first ...
         self.assertGreater(fr[-1][..., 2].mean(), 200)            # ... then the new part
+
+    def test_join_with_one_silent_part(self):
+        loud = write_clip(self.p("loud.mp4"), 24, (0, 255, 0), audio_s=1.0)
+        mute = write_clip(self.p("mute.mp4"), 24, (0, 0, 255))
+        level = lambda x: float(np.abs(x).mean())
+        for src, new, sound_first in ((loud, mute, True), (mute, loud, False)):
+            out = self.p("one%d.mp4" % sound_first)
+            self.assertEqual(joiner.join(src, new, 0, out), 48)
+            self.assertTrue(joiner.probe(out)["audio"])
+            a = joiner._audio(out)
+            self.assertAlmostEqual(a.shape[1] / 48000, 2.0, delta=0.1)
+            first, second = level(a[:, 10000:40000]), level(a[:, 58000:88000])
+            on, off = (first, second) if sound_first else (second, first)
+            self.assertGreater(on, 0.1)
+            self.assertLess(off, 0.01)
 
     def test_join_without_audio(self):
         src = write_clip(self.p("src.mp4"), 8, (0, 255, 0))

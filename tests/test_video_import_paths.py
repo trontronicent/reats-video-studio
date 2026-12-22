@@ -104,8 +104,8 @@ class TestFfmpeg(Case):
             V.convert("in", "out", "full", {**info, "hdr": True, "acodec": "pcm", "vfr": True, "fps": 29.97}, {})
         self.assertIn("copy", cmds[0][cmds[0].index("-c") + 1])
         self.assertEqual(cmds[1][cmds[1].index("-c:a") + 1], "aac")
-        self.assertEqual((cmds[2][cmds[2].index("-vf") + 1], cmds[2][cmds[2].index("-c:a") + 1]), ("format=yuv420p", "copy"))
-        self.assertTrue(cmds[3][cmds[3].index("-vf") + 1].startswith("zscale"))
+        self.assertEqual((cmds[2][cmds[2].index("-vf") + 1], cmds[2][cmds[2].index("-c:a") + 1]), ("crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,format=yuv420p", "copy"))
+        self.assertTrue(cmds[3][cmds[3].index("-vf") + 1].startswith("crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0,zscale"))
         self.assertEqual(cmds[3][cmds[3].index("-r") + 1], "29.97")
         self.assertEqual(cmds[3][-1], "out")
 

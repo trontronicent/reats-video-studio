@@ -15,6 +15,8 @@ const Images = (() => {
   const libThumbUrl = it => it.thumb ? "/imgthumb/" + encodeURIComponent(it.thumb) : libImgUrl(it);
   const byId = id => lib.find(x => x.id === id);
 
+  /** number in a field; the default only when it is empty (0 is a value: seed, LoRA strength) */
+  const num = (id, def) => { const v = parseFloat($(id) ? $(id).value : ""); return Number.isFinite(v) ? v : def; };
   function saveDraft() {
     try {
       localStorage.setItem(LS, JSON.stringify({
@@ -886,14 +888,14 @@ const Images = (() => {
       height: +$("img_height").value || 544,
       count: +$("img_count").value || 2,
       steps: +$("img_steps").value || 4,
-      guidance: parseFloat($("img_guidance").value) || 3.5,
-      seed: +$("img_seed").value || 42,
+      guidance: num("img_guidance", 3.5),
+      seed: num("img_seed", 42),
       seed_random: $("img_seed_random").checked,
       sigmas: ($("img_sigmas") ? $("img_sigmas").value.trim() : ""),
       lora1: ($("img_lora1") ? $("img_lora1").value : ""),
-      lora1_strength: parseFloat($("img_lora1_str") ? $("img_lora1_str").value : 1.0) || 1.0,
+      lora1_strength: num("img_lora1_str", 1),
       lora2: ($("img_lora2") ? $("img_lora2").value : ""),
-      lora2_strength: parseFloat($("img_lora2_str") ? $("img_lora2_str").value : 1.0) || 1.0,
+      lora2_strength: num("img_lora2_str", 1),
       ref_ids: [...refIds],
       pose: posePanel ? posePanel.get() : null,
       faceswap: {
@@ -934,7 +936,7 @@ const Images = (() => {
     if (d.aspect && [...$("img_aspect").options].some(o => o.value === d.aspect)) $("img_aspect").value = d.aspect;
     $("img_width").value = d.width || 960; $("img_height").value = d.height || 544;
     $("img_count").value = d.count || 2; $("img_steps").value = d.steps || 4;
-    $("img_guidance").value = d.guidance ?? 3.5; $("img_seed").value = d.seed || 42;
+    $("img_guidance").value = d.guidance ?? 3.5; $("img_seed").value = d.seed ?? 42;
     $("img_seed_random").checked = d.seed_random !== false;
     if ($("img_sigmas") && d.sigmas) $("img_sigmas").value = d.sigmas;
     if (Array.isArray(d.refIds)) refIds = d.refIds;

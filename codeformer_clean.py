@@ -153,7 +153,7 @@ class _Encoder(nn.Module):
         for block in self.blocks:
             if isinstance(block, _Downsample):
                 enc_feats[str(x.shape[2])] = x
-            x = block(x) if not isinstance(block, nn.GroupNorm) else _swish(block(x))
+            x = block(x)                              # no activation after the final norm, as in the original
         return x, enc_feats
 
 
@@ -250,12 +250,14 @@ class CodeFormer(nn.Module):
             quant_feat = _adaptive_instance_normalization(quant_feat, x_feat)
 
         out = quant_feat
+        fuse = False
         for block in self.generator.blocks:
-            if w > 0 and isinstance(block, _Upsample):
+            out = block(out)
+            if fuse and w > 0:                        # right after the first residual block of each size
                 res = str(out.shape[2])
                 if res in self.connect_list:
                     out = self.fuse_convs_dict[res](enc_feat_dict[res], out, w=w)
-            out = block(out) if not isinstance(block, nn.GroupNorm) else _swish(block(out))
+            fuse = isinstance(block, _Upsample)
         return out
 
 
