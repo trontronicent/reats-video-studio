@@ -586,6 +586,25 @@ def probe_path(path: str, *, warn_non_ascii: bool = False) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ Port Check
+def _port_free(port: int) -> bool:
+    """Windows lets 127.0.0.1 be bound although a program listens on 0.0.0.0, so nobody may answer there either."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", port))
+    except OSError:
+        return False
+    finally:
+        s.close()
+    c = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    c.settimeout(0.3)                                # a closed port is slow to refuse on Windows
+    try:
+        return c.connect_ex(("127.0.0.1", port)) != 0
+    except OSError:
+        return True
+    finally:
+        c.close()
+
+
 def probe_port(port: int) -> dict[str, Any]:
     try:
         p = int(port)
@@ -594,14 +613,8 @@ def probe_port(port: int) -> dict[str, Any]:
     if not (1024 <= p <= 65535):
         return {"port": p, "valid": False, "free": False, "service": "out_of_range"}
 
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind(("127.0.0.1", p))
+    if _port_free(p):
         return {"port": p, "valid": True, "free": True, "service": ""}
-    except OSError:
-        pass
-    finally:
-        s.close()
 
     # Port is in use: identify if it's ComfyUI or Reat's Video Studio
     service = "unknown"
@@ -622,14 +635,8 @@ def probe_port(port: int) -> dict[str, Any]:
 
 def find_free_port(start: int = 8199, end: int = 8260) -> int:
     for p in range(start, end + 1):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            s.bind(("127.0.0.1", p))
+        if _port_free(p):
             return p
-        except OSError:
-            continue
-        finally:
-            s.close()
     return 0
 
 

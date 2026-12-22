@@ -188,7 +188,7 @@ def parse_search_paths(raw: str) -> list[str]:
         if not p:
             continue
         norm = os.path.normpath(p)
-        key = norm.lower()
+        key = os.path.normcase(norm)                 # Linux: /Models and /models are two folders
         if key not in seen:
             seen.add(key)
             out.append(norm)

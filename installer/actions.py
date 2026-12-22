@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import collections
 import errno
+import glob
 import hashlib
 import json
 import os
@@ -908,7 +909,9 @@ class JobRunner:
             return
         # a damaged pip of the same version counts as installed for ensurepip: move it aside first (venvs only)
         root = P.venv_root(py_exe)
-        site = os.path.join(root, "Lib", "site-packages") if root else ""
+        sites = [os.path.join(root, "Lib", "site-packages"),                                       # Windows, then Linux
+                 *glob.glob(os.path.join(glob.escape(root), "lib", "python*", "site-packages"))] if root else []
+        site = next((d for d in sites if os.path.isdir(d)), "")
         moved: list[tuple[str, str]] = []
         try:
             for entry in os.listdir(site) if os.path.isdir(site) else []:

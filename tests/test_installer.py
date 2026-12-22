@@ -154,6 +154,18 @@ class TestProbesAndI18n(unittest.TestCase):
         free_port = P.find_free_port(8220, 8260)
         self.assertGreater(free_port, 0)
         self.assertTrue(P.probe_port(free_port)["free"])
+        import socket
+        for host in ("0.0.0.0", "127.0.0.1"):
+            with self.subTest(host=host), socket.socket() as s:
+                s.bind((host, 0))
+                s.listen()
+                port = s.getsockname()[1]
+                self.assertFalse(P._port_free(port))
+                self.assertNotEqual(P.find_free_port(port, port), port)
+
+    def test_search_paths_follow_the_file_system(self):
+        same = ";".join([os.path.join("m", "Models"), os.path.join("m", "models")])
+        self.assertEqual(len(envfile.parse_search_paths(same)), 1 if os.name == "nt" else 2)
 
     def test_comfyui_static_probe_on_local_install(self):
         local_comfy = os.path.join(os.path.dirname(STUDIO_DIR), "ComfyUI")

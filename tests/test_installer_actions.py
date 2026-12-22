@@ -540,6 +540,14 @@ class TestVenvSteps(Case):
                 mock.patch.object(self.r, "run_checked", side_effect=A.make_error("pip_failed")), self.assertRaises(A.InstallerError):
             self.r._ensure_pip("py")
         self.assertEqual(sorted(os.listdir(site)), ["numpy", "pip"])   # put back after the failure
+        # the layout of a Linux venv
+        site = self.p("lvenv", "lib", "python3.12", "site-packages")
+        self.mkfile("lvenv", "lib", "python3.12", "site-packages", "pip", "__init__.py")
+        self.mkfile("lvenv", "lib", "python3.12", "site-packages", "numpy", "__init__.py")
+        with mock.patch.object(P, "venv_root", return_value=self.p("lvenv")), mock.patch.object(self.r, "run_cmd", return_value=1), \
+                mock.patch.object(self.r, "run_checked"):
+            self.r._ensure_pip("py")
+        self.assertEqual(sorted(os.listdir(site)), ["numpy"])
 
     def test_clone(self):
         target = self.p("ComfyUI")
