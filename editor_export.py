@@ -712,7 +712,7 @@ def _trim_previews(keep=4):
 
 def state():
     with LK:
-        return {"jobs": [_summary(j) for j in reversed(JOBS[-10:])]}
+        return {"jobs": [_summary(j) for j in reversed(C.recent_jobs(JOBS, 10))]}
 
 
 def submit(pid, opts=None):
@@ -724,7 +724,7 @@ def submit(pid, opts=None):
          "cancel": False, "proc": None, "t_submit": time.time()}
     with COND:
         JOBS.append(j)
-        del JOBS[:-30]
+        C.trim_jobs(JOBS, 30)
         COND.notify_all()
     return {"id": j["id"]}
 

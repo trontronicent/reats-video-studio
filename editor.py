@@ -450,16 +450,18 @@ def create(name="", settings=None):
     return p
 
 
-def save(data, base_rev=None, force=False):
-    """Store the browser's project. Conflict (someone saved in between) -> {conflict: True, project: <stored>}."""
+def save(data, base_rev=None, force=False, by=None):
+    """Store the browser's project. Conflict (someone saved in between) -> {conflict: True, project: <stored>}.
+    by: see common.own_save."""
     pid = (data or {}).get("id")
     with LK:
         cur = _read(pid)
-        if not force and base_rev is not None and int(base_rev) != int(cur.get("rev", 0)):
+        if not force and base_rev is not None and int(base_rev) != int(cur.get("rev", 0)) and not C.own_save(pid, by):
             return {"conflict": True, "project": cur}
         p = normalize(data)
         p.update(id=pid, created=cur.get("created", time.time()), rev=int(cur.get("rev", 0)) + 1)
         _write(pid, p)
+        C.wrote(pid, by)
     return {"ok": True, "rev": p["rev"], "updated": p["updated"]}
 
 
@@ -468,6 +470,7 @@ def rename(pid, name):
         p = _read(pid)
         p.update(name=str(name or "").strip()[:80] or p["name"], rev=p.get("rev", 0) + 1, updated=time.time())
         _write(pid, p)
+        C.wrote(pid)
     return p
 
 

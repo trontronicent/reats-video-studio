@@ -8,6 +8,7 @@ import common as C
 import config as CFG
 import drafts
 import joiner
+import libstore
 import modelpaths
 import pose
 from common import LK, Msg, log
@@ -717,19 +718,16 @@ def options():
 
 
 def _lib_load():
-    try:
-        with open(LIB_FILE, encoding="utf8") as f:
-            LIB["items"] = json.load(f)
-    except (OSError, ValueError):
-        LIB["items"] = []
+    LIB["items"] = libstore.read(LIB_FILE, list) or []
 
 
 def _lib_save():
-    tmp = LIB_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf8") as f:
-        json.dump(LIB["items"], f, indent=1, ensure_ascii=False)
-    os.replace(tmp, LIB_FILE)
     LIB["rev"] += 1
+    if libstore.blocked(LIB_FILE):                     # not readable at the start: never write over it, try again now
+        LIB["items"] = libstore.merged(libstore.read(LIB_FILE, list, tries=1) or [], LIB["items"])
+        if libstore.blocked(LIB_FILE):
+            return
+    libstore.write(LIB_FILE, LIB["items"])
 
 
 def make_thumb(rel, tid):
@@ -777,7 +775,7 @@ def lib_remove_many(ids):
         _lib_save()
     import video_import
     video_import.remove_files(gone)
-    for item_id in ids:
+    for item_id in [i["id"] for i in gone]:             # ids from the library only: they become file names
         for f in (os.path.join(THUMBS, item_id + ".jpg"), os.path.join(drafts.LIBIMG, item_id + "_start.png"), os.path.join(drafts.LIBIMG, item_id + "_end.png"),
                   os.path.join(drafts.LIBIMG, item_id + "_pose.png"), *[os.path.join(drafts.LIBIMG, "%s_kf%d.png" % (item_id, n)) for n in range(MAX_KEYFRAMES)]):
             try:
@@ -924,7 +922,7 @@ def submit(raw):
             j = {"id": uuid.uuid4().hex[:10], "kind": "video", "params": p, "status": "queued", "t_submit": time.time(), "label": "job.waiting", "pct": 0, "notes": notes}
             JOBS.append(j)
             ids.append(j["id"])
-        del JOBS[:-60]
+        C.trim_jobs(JOBS, 60)
         LAST["activity"] = time.time()
         COND.notify_all()
     return {"ids": ids, "notes": notes}
@@ -943,7 +941,7 @@ def submit_preview(raw):
     with COND:
         j = {"id": uuid.uuid4().hex[:10], "kind": "preview", "params": base, "status": "queued", "t_submit": time.time(), "label": "job.waiting", "pct": 0, "notes": notes}
         JOBS.append(j)
-        del JOBS[:-60]
+        C.trim_jobs(JOBS, 60)
         LAST["activity"] = time.time()
         COND.notify_all()
     return {"id": j["id"], "seed": base["seed"]}
@@ -977,7 +975,7 @@ def submit_detect(raw):
     with COND:
         j = {"id": uuid.uuid4().hex[:10], "kind": "pose", "params": p, "status": "queued", "t_submit": time.time(), "label": "job.waiting", "pct": 0, "notes": []}
         JOBS.append(j)
-        del JOBS[:-60]
+        C.trim_jobs(JOBS, 60)
         LAST["activity"] = time.time()
         COND.notify_all()
     return {"id": j["id"]}
@@ -1065,7 +1063,7 @@ def submit_upscale(raw):
     with COND:
         j = {"id": uuid.uuid4().hex[:10], "kind": "upscale", "params": p, "status": "queued", "t_submit": time.time(), "label": "job.waiting", "pct": 0, "notes": []}
         JOBS.append(j)
-        del JOBS[:-60]
+        C.trim_jobs(JOBS, 60)
         LAST["activity"] = time.time()
         COND.notify_all()
     return {"id": j["id"]}
@@ -1408,7 +1406,7 @@ def idle_watch():
 
 def state():
     with LK:
-        jobs = [_summary(j) for j in JOBS[-30:]]
+        jobs = [_summary(j) for j in C.recent_jobs(JOBS, 30)]
         running = next((j for j in JOBS if j["status"] == "running"), None)
     return {"jobs": list(reversed(jobs)), "running": running["id"] if running else None, "queued": sum(1 for j in JOBS if j["status"] == "queued"),
             "lib_rev": LIB["rev"]}

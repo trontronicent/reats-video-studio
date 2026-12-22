@@ -5,7 +5,6 @@ Files live in `video_studio/audio_lib/` (NOT under drafts/, so drafts.gc() never
 """
 import glob
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -18,6 +17,7 @@ import numpy as np
 
 import beat_grid
 import common as C
+import libstore
 from common import LK, Msg, log
 
 LIB_FILE = os.path.join(C.HERE, "audio_library.json")
@@ -39,20 +39,18 @@ def _ensure_dirs():
 
 def _save():
     _ensure_dirs()
-    tmp = LIB_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf8") as f:
-        json.dump({"version": 1, "items": STATE["items"]}, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, LIB_FILE)
     STATE["rev"] += 1
+    if libstore.blocked(LIB_FILE):                     # not readable at the start: never write over it, try again now
+        mine = STATE["items"]
+        load(tries=1)
+        STATE["items"] = libstore.merged(STATE["items"], mine)
+        if libstore.blocked(LIB_FILE):
+            return
+    libstore.write(LIB_FILE, {"version": 1, "items": STATE["items"]})
 
 
-def load():
-    try:
-        with open(LIB_FILE, encoding="utf8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
-        STATE["items"] = []
-        return
+def load(tries=5):
+    raw = libstore.read(LIB_FILE, (dict, list), tries)
     items = raw.get("items") if isinstance(raw, dict) else raw
     STATE["items"] = [it for it in (items or []) if isinstance(it, dict) and it.get("id") and it.get("file")]
 

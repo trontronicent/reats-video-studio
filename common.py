@@ -81,6 +81,44 @@ def log(msg):
     print(msg, flush=True)
 
 
+WRITERS = {}                         # draft / project -> (window, number of its save) that wrote it last, in this run
+
+
+def _by(by):
+    if isinstance(by, list) and len(by) == 2 and isinstance(by[0], str) and isinstance(by[1], int):
+        return by[0][:40], by[1]
+    return None
+
+
+def own_save(key, by):
+    """True when the same window wrote `key` last: its newer save is no conflict, even with an old base revision (a
+    window that closes while an earlier save is still under way)."""
+    by, last = _by(by), WRITERS.get(key)
+    return bool(by and last and by[0] == last[0] and by[1] > last[1])
+
+
+def wrote(key, by=None):
+    WRITERS[key] = _by(by)
+
+
+def _active(j):
+    return j["status"] in ("queued", "running")
+
+
+def trim_jobs(jobs, keep):
+    """Forget the oldest finished jobs beyond `keep` entries. Waiting and running ones always stay."""
+    extra = len(jobs) - keep
+    if extra > 0:
+        old = [id(j) for j in jobs if not _active(j)][:extra]
+        jobs[:] = [j for j in jobs if id(j) not in old]
+
+
+def recent_jobs(jobs, n):
+    """The last n jobs plus every older one that is still waiting or running, in order."""
+    first = len(jobs) - n
+    return [j for i, j in enumerate(jobs) if i >= first or _active(j)]
+
+
 def touch(*paths):
     """Mark files that are reused (same content, same name) as used now: the cleanup goes by modification time."""
     for p in paths:

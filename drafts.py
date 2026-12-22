@@ -54,15 +54,19 @@ def get():
         return {"rev": D["rev"], "data": D["data"], "saved": D["saved"]}
 
 
-def put(data, base_rev=None, force=False):
-    """Autosave. If another window saved in between (base_rev differs) nothing is written unless force=True."""
+def put(data, base_rev=None, force=False, by=None, closing=False):
+    """Autosave. If another window saved in between (base_rev differs) nothing is written unless force=True. A window that
+    is closing cannot ask any more: what it still had goes into the history. by: see common.own_save."""
     if not isinstance(data, dict):
         raise Msg("err.bad_draft", "Draft must be an object")
     with LK:
-        if base_rev is not None and base_rev != D["rev"] and not force:
+        if base_rev is not None and base_rev != D["rev"] and not force and not C.own_save("draft", by):
+            if closing and _sig(data) != _sig(D["data"]):
+                snapshot(data, "closed")
             return {"stale": True, "rev": D["rev"], "saved": D["saved"]}
         D["rev"] += 1
         D["data"], D["saved"] = data, time.time()
+        C.wrote("draft", by)
         _write(CUR, {"rev": D["rev"], "data": data, "saved": D["saved"]})
         sig = _sig(data)
         if data.get("prompt", "").strip() and sig != D["snap_sig"] and time.time() - D["snap_t"] > SNAP_EVERY:
@@ -73,7 +77,7 @@ def put(data, base_rev=None, force=False):
 # ---------------------------------------------------------------- history
 def settings_keep():
     import settings                                   # (late: keeps this module's imports as they were)
-    return settings.get("history_keep")
+    return settings.limits()["history_keep"]
 
 
 def snapshot(data, label="auto"):

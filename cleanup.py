@@ -6,6 +6,7 @@ import glob, hashlib, os, time
 import common as C
 import drafts
 import editor_proxy
+import libstore
 import settings
 import trash
 
@@ -32,19 +33,26 @@ def _history(keep):
 
 
 def _reference_blob(history_files):
+    """Everything that may name an upload, as one text. None when that is not known for sure: a library could not be
+    read or lies next to its replacement as a damaged copy, whose uploads the user may still want back."""
+    libs = [os.path.join(C.HERE, n) for n in ("library.json", "image_library.json", "audio_library.json", "poses.json")]
+    if any(libstore.blocked(f) or libstore.damaged_copies(f) for f in libs):
+        return None
     blob = []
-    for f in [drafts.CUR, os.path.join(C.HERE, "library.json"), os.path.join(C.HERE, "image_library.json")] \
-            + history_files + glob.glob(os.path.join(drafts.NAMED, "*.json")):
+    for f in [drafts.CUR, *libs] \
+            + history_files + glob.glob(os.path.join(drafts.NAMED, "*.json")) + glob.glob(os.path.join(C.HERE, "editor_projects", "*.json")):
         try:
-            with open(f, encoding="utf8") as fh:
+            with open(f, encoding="utf8", errors="replace") as fh:
                 blob.append(fh.read())
-        except OSError:
+        except FileNotFoundError:
             pass
+        except OSError:
+            return None
     return "\n".join(blob)
 
 
 def plan(values=None, now=None, rules=RULES):
-    v = settings.merged(values)
+    v = settings.merged(values) if values else settings.limits()
     now = now or time.time()
     out = []
     kept, dropped = _history(v["history_keep"])
@@ -54,7 +62,7 @@ def plan(values=None, now=None, rules=RULES):
         blob = _reference_blob(kept)
         for f in glob.glob(os.path.join(drafts.IMG, "u_*")) + glob.glob(os.path.join(drafts.AUD, "a_*")):
             e = _entry(f, "uploads")
-            if os.path.basename(f) not in blob and _older(e, v["uploads_days"], now):
+            if blob is not None and os.path.basename(f) not in blob and _older(e, v["uploads_days"], now):
                 out.append(e)
     if "input" in rules:
         out += [e for e in (_entry(f, "input") for f in drafts.studio_input_files()) if _older(e, v["input_days"], now)]
@@ -129,7 +137,7 @@ def restore(ids):
     ids = [i for i in ids if isinstance(i, str)]
     hist = [e["id"] for e in trash.entries() if e["id"] in ids and e.get("rule") == "history"]
     blocked = []
-    keep = settings.get("history_keep")
+    keep = settings.limits()["history_keep"]
     if hist and not settings.never(keep) and len(glob.glob(os.path.join(drafts.HIST, "*.json"))) + len(hist) > keep:
         blocked = hist
     res = trash.restore([i for i in ids if i not in blocked])

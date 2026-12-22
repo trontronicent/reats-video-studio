@@ -567,6 +567,16 @@ class TestLibrary(CreateCase):
         self.assertEqual([i["id"] for i in create.LIB["items"]], ["b", "c"])
         self.assertFalse(any(os.path.exists(f) for f in side))
 
+    def test_remove_only_touches_library_ids(self):
+        self.items()
+        os.makedirs(create.THUMBS)
+        other = os.path.join(os.path.dirname(create.THUMBS), "other.jpg")
+        open(other, "w").close()
+        with mock.patch("video_import.remove_files"):
+            create.lib_remove_many(["../other", "..\\other", os.path.splitext(other)[0], "a"])
+        self.assertTrue(os.path.isfile(other))
+        self.assertEqual([i["id"] for i in create.LIB["items"]], ["b", "c"])
+
     def test_rate_rename(self):
         self.items()
         create.lib_rate("a", 5)
@@ -661,7 +671,7 @@ class TestQueue(CreateCase):
         self.assertEqual(r["notes"][-1]["key"], "note.pose_short")
         for _ in range(4):
             create.submit({"prompt": "a", "count": 16})
-        self.assertEqual(len(create.JOBS), 60)
+        self.assertEqual(len(create.JOBS), 70)                     # waiting jobs are never dropped
         C.BUSY["owner"] = "tester"
         with self.assertRaises(Msg) as cm:
             create.submit({"prompt": "a"})

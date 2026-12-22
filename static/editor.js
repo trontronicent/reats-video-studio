@@ -14,7 +14,7 @@ const Editor = (() => {
 
   let proj = null, rev = 0, list = [];
   let sel = [], undo = [], redo = [], gest = null, selTrans = null, lastXf = "fade", board = null;
-  let saveT = 0, saving = false, saveAgain = false, dirty = false;
+  let saveT = 0, saving = false, saveAgain = false, dirty = false, retry = 0;            // retry: ms until the next try after a failed save
   let dragAsset = null, snap = true, beatsOn = false, beatCache = null, followOn = true, loopOn = false;
   let pollT = 0, active = false, meterRaf = 0, lastJob = null, readying = null;
   try { beatsOn = localStorage.getItem(LS_BEATS) === "1"; followOn = localStorage.getItem(LS_FOLLOW) !== "0"; loopOn = localStorage.getItem(LS_LOOP) === "1"; } catch (e) { }
@@ -265,26 +265,34 @@ const Editor = (() => {
   }
 
   // ---------------------------------------------------------------- projects & saving
+  const SAVE = "/api/editor/project/save", saveBody = () => ({ project: { ...proj, rev }, base_rev: rev });
   function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); renderSaveState(); }
   async function save() {
     if (!proj || EdTimeline.isDragging()) { if (proj) scheduleSave(); return; }
     if (saving) { saveAgain = true; return; }
+    const pid = proj.id;
     saving = true; dirty = false; renderSaveState();
     try {
-      const r = await post("/api/editor/project/save", { project: { ...proj, rev }, base_rev: rev });
+      const r = await post(SAVE, { ...saveBody(), by: LastSave.by() });
+      retry = 0; LastSave.forget(pid);
       if (r.conflict) {
         toast(t("ed.conflict"), true);
         proj = r.project; rev = r.project.rev; undo = []; redo = []; sel = [];
         changed({ noSave: true }); dirty = false;
       } else rev = r.rev;
       if (typeof Lineage !== "undefined") Lineage.invalidate();
-    } catch (e) { dirty = true; toast(e.message, true); }
+    } catch (e) {
+      dirty = true;
+      if (!retry) toast(e.message, true);                              // told once, then tried again until it works
+      retry = Math.min(60000, retry * 2 || 5000);
+      clearTimeout(saveT); saveT = setTimeout(save, retry);
+    }
     saving = false;
     if (saveAgain) { saveAgain = false; save(); }
     renderSaveState();
   }
   async function flush() { clearTimeout(saveT); if (dirty || saving) { await save(); while (saving) await new Promise(r => setTimeout(r, 50)); } }
-  function renderSaveState() { const el = $("ed_saved"); if (el) el.textContent = saving || dirty ? t("ed.saving") : t("ed.saved"); }
+  function renderSaveState() { const el = $("ed_saved"); if (el) el.textContent = retry && !saving ? t("draft.error") : saving || dirty ? t("ed.saving") : t("ed.saved"); }
 
   async function loadList() { list = (await get("/api/editor/projects")).items; renderProjSel(); if (typeof Lineage !== "undefined") Lineage.invalidate(); }
   /** switch to a project by id (the origin links lead here) */
@@ -303,8 +311,12 @@ const Editor = (() => {
   }
   async function open(id) {
     await flush();
+    if (dirty && proj) LastSave.keep(proj.id, saveBody());               // not saved: handed over when it is opened again
+    const kept = await LastSave.restore(id, SAVE);
+    if (kept && kept.conflict) toast(t("ed.conflict"), true);
     EdPlayer.release();
     adopt(await get("/api/editor/project?id=" + encodeURIComponent(id)));
+    clearTimeout(saveT); retry = 0;
     try { localStorage.setItem(LS, id); } catch (e) { }
     resizeScreen();
     EdPlayer.seek(0); EdTimeline.fit();
@@ -1212,7 +1224,7 @@ const Editor = (() => {
     initBarFit();
     initSplitter();
     document.addEventListener("keydown", onKey);
-    window.addEventListener("beforeunload", () => { if (dirty && proj) navigator.sendBeacon && navigator.sendBeacon("/api/editor/project/save", new Blob([JSON.stringify({ project: { ...proj, rev }, base_rev: rev })], { type: "application/json" })); });
+    window.addEventListener("beforeunload", e => { if ((dirty || saving) && proj) LastSave.leave(e, proj.id, SAVE, saveBody()); });
     window.addEventListener("vs:lang", () => {
       if (!proj) return;
       if (document.activeElement && document.activeElement.id === "ed_t_text") document.activeElement.blur();
@@ -1260,7 +1272,7 @@ const Editor = (() => {
   async function duplicateProject() { await flush(); const p = await post("/api/editor/project/duplicate", { id: proj.id }); await loadList(); await open(p.id); }
   async function deleteProject() {
     if (!(await App.confirm(t("ed.del_confirm", { name: proj.name }), t("ed.delete"), t("ed.delete")))) return;
-    clearTimeout(saveT); dirty = false;
+    clearTimeout(saveT); dirty = false; retry = 0; LastSave.forget(proj.id);
     await post("/api/editor/project/delete", { id: proj.id });
     proj = null; await ready();
   }
@@ -1272,7 +1284,8 @@ const Editor = (() => {
       if (!proj) await ready();
       else {
         if (!dirty && !saving) { const cur = await get("/api/editor/project?id=" + encodeURIComponent(proj.id)).catch(() => null); if (cur && cur.rev !== rev) adopt(cur); }
-        resizeScreen(); EdTimeline.size(); changed({ noSave: true }); dirty = false; renderSaveState();
+        const unsaved = dirty;
+        resizeScreen(); EdTimeline.size(); changed({ noSave: true }); dirty = unsaved; renderSaveState();
       }
       pollExport();
     } catch (e) { toast(e.message, true); }

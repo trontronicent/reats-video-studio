@@ -37,6 +37,15 @@ class Store(unittest.TestCase):
         stale = editor.save(dict(p, name="Alt"), base_rev=1)
         self.assertTrue(stale["conflict"])
         self.assertEqual(stale["project"]["name"], "Neu")
+        # a window's own newer save is no conflict, an older one or another window's is
+        self.assertEqual(editor.save(p, base_rev=2, by=["w1", 1])["rev"], 3)
+        self.assertEqual(editor.save(dict(p, name="Neuer"), base_rev=2, by=["w1", 3])["rev"], 4)
+        self.assertTrue(editor.save(p, base_rev=2, by=["w1", 2])["conflict"])
+        self.assertTrue(editor.save(p, base_rev=2, by=["w2", 9])["conflict"])
+        self.assertTrue(editor.save(p, base_rev=2, by="w1")["conflict"])
+        self.assertEqual(editor.get(p["id"])["name"], "Neuer")
+        editor.rename(p["id"], "Umbenannt")                        # by any window: older pages must not undo it
+        self.assertTrue(editor.save(p, base_rev=2, by=["w1", 4])["conflict"])
         d = editor.duplicate(p["id"])
         self.assertNotEqual(d["id"], p["id"])
         editor.rename(d["id"], "Kopie")
@@ -347,9 +356,14 @@ class Jobs(unittest.TestCase):
         j2 = EX.JOBS[-1]
         self.assertEqual((j2["crf"], j2["preset"], j2["range"], j2["preview"]), (18, "slow", [10, 40], False))
 
-    def test_queue_keeps_thirty_and_state_shows_ten_newest_first(self):
+    def test_queue_keeps_waiting_jobs_and_state_shows_ten_newest_first(self):
         ids = [EX.submit("p", None)["id"] for _ in range(33)]
-        self.assertEqual([j["id"] for j in EX.JOBS], ids[3:])
+        self.assertEqual([j["id"] for j in EX.JOBS], ids)
+        self.assertEqual([j["id"] for j in EX.state()["jobs"]], ids[::-1])
+        for j in EX.JOBS:
+            j["status"] = "ok"
+        ids.append(EX.submit("p", None)["id"])
+        self.assertEqual([j["id"] for j in EX.JOBS], ids[4:])            # thirty entries, only finished ones were dropped
         self.assertEqual([j["id"] for j in EX.state()["jobs"]], ids[-1:-11:-1])
 
     def test_cancel_queued_and_running(self):

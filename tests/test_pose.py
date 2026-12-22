@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
@@ -224,6 +225,17 @@ class TestPose(TempDirs):
         self.assertEqual(len(pose.library()["items"]), 1)
         pose.lib_delete(a["id"])
         self.assertEqual(pose.library()["items"], [])
+
+    def test_full_library_never_drops_a_pose(self):
+        d = doc((0, person("sit")))
+        with mock.patch.object(pose, "LIB_MAX", 2):
+            pose.lib_save("one", d)
+            pose.lib_save("two", d)
+            with self.assertRaises(C.Msg) as e:
+                pose.lib_save("three", d)
+            self.assertEqual((e.exception.key, e.exception.params), ("err.pose_full", {"n": 2}))
+            pose.lib_save("ONE", d)                                 # an existing one can still be changed
+        self.assertEqual(sorted(i["name"] for i in pose.library()["items"]), ["one", "two"])
 
     def test_availability_and_optional_manifest(self):
         av_none = pose.availability([], [])

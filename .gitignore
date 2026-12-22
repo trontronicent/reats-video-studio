@@ -6,6 +6,7 @@ results/
 thumbs/
 library.json
 image_library.json
+*.json.damaged-*
 audio_lib/
 audio_library.json
 editor_projects/

@@ -101,15 +101,16 @@ const Create = (() => {
   }
   async function flush(force) {
     if (saving) { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 400); return; }
-    saving = true;
+    saving = true; dirty = false;                       // (an edit during the request sets it again)
     try {
-      const r = await post("/api/draft", { data: cfg(), base_rev: rev, force: force === true });
-      if (r.stale) { $("c_stale").hidden = false; dstat("stale"); } else { rev = r.rev; dirty = false; $("c_stale").hidden = true; dstat("saved"); }
-    } catch (e) { dstat("error"); }
+      const r = await post("/api/draft", { data: cfg(), base_rev: rev, force: force === true, by: LastSave.by() });
+      LastSave.forget("draft");
+      if (r.stale) { dirty = true; $("c_stale").hidden = false; dstat("stale"); } else { rev = r.rev; $("c_stale").hidden = true; dstat(dirty ? "pending" : "saved"); }
+    } catch (e) { dirty = true; dstat("error"); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 10000); }
     saving = false;
   }
-  window.addEventListener("beforeunload", () => {
-    if (dirty && navigator.sendBeacon) navigator.sendBeacon("/api/draft", new Blob([JSON.stringify({ data: cfg(), base_rev: rev, force: true })], { type: "application/json" }));
+  window.addEventListener("beforeunload", e => {
+    if (dirty || saving) LastSave.leave(e, "draft", "/api/draft", { data: cfg(), base_rev: rev, closing: true });
   });
 
   /* ------------------------------------------------ draft dialog: history + named drafts */
@@ -1719,7 +1720,8 @@ const Create = (() => {
     Fit.init();
     const j = await get("/api/options"); D = j.defaults; O = j.options;
     let saved = {}, dr = null;
-    try { dr = await get("/api/draft"); rev = dr.rev; } catch (e) { }
+    await LastSave.restore("draft", "/api/draft");
+    try { dr = await get("/api/draft"); rev = dr.rev; } catch (e) { rev = -1; }      // unread: a save asks first
     if (dr && dr.data && Object.keys(dr.data).length) saved = dr.data;
     else { try { saved = JSON.parse(localStorage.getItem(LS) || "{}"); } catch (e) { } }
     const c = { ...D, ...migrate(saved) };
@@ -1975,7 +1977,7 @@ const Create = (() => {
       try { await flush(true); await post("/api/draft/named/save", { name: $("m_dname").value, data: cfg() }); $("m_dname").value = ""; dtab = "named"; $("m_dtabs").querySelectorAll("button").forEach(x => x.classList.toggle("on", x.dataset.dt === "named")); drafts(); toast(t("draft.saved_named")); }
       catch (e) { toast(e.message, true); }
     };
-    $("c_stale_load").onclick = async () => { const r = await get("/api/draft"); rev = r.rev; await setCfg({ ...D, ...r.data }); $("c_stale").hidden = true; dstat("saved"); };
+    $("c_stale_load").onclick = async () => { const r = await get("/api/draft"); rev = r.rev; await setCfg({ ...D, ...r.data }); $("c_stale").hidden = true; clearTimeout(saveTimer); dirty = false; dstat("saved"); };
     $("c_stale_keep").onclick = () => flush(true);
     $("c_go").onclick = go;
     document.addEventListener("keydown", onKey);

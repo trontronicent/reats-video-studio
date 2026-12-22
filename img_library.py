@@ -17,6 +17,7 @@ import uuid
 from PIL import Image, ImageOps
 
 import common as C
+import libstore
 import platform_compat as PC
 from common import LK, Msg, log
 
@@ -66,15 +67,15 @@ def _make_thumb(src_path, item_id):
 
 def _save():
     _ensure_dirs()
-    tmp = LIB_FILE + ".tmp"
-    payload = {
-        "version": 2,
-        "categories": STATE["categories"],
-        "items": STATE["items"],
-    }
-    with open(tmp, "w", encoding="utf8") as f:
-        json.dump(payload, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, LIB_FILE)
+    if libstore.blocked(LIB_FILE):                     # not readable at the start: never write over it, try again now
+        items, cats = STATE["items"], STATE["categories"]
+        load(tries=1)
+        STATE["items"] = libstore.merged(STATE["items"], items)
+        STATE["categories"] = libstore.merged(STATE["categories"], cats)
+        if libstore.blocked(LIB_FILE):
+            STATE["rev"] += 1
+            return
+    libstore.write(LIB_FILE, {"version": 2, "categories": STATE["categories"], "items": STATE["items"]})
     STATE["rev"] += 1
 
 
@@ -136,12 +137,10 @@ def _merge_builtin_cats(cats):
     return out
 
 
-def load():
+def load(tries=5):
     _ensure_dirs()
-    try:
-        with open(LIB_FILE, encoding="utf8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError):
+    raw = libstore.read(LIB_FILE, (dict, list), tries)
+    if raw is None:
         STATE["categories"] = [dict(c) for c in BUILTIN_CATEGORIES]
         STATE["items"] = []
         return

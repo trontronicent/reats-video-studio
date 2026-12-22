@@ -398,7 +398,7 @@ def submit(raw):
     }
     with IMG_COND:
         IMG_JOBS.append(j)
-        del IMG_JOBS[:-30]
+        C.trim_jobs(IMG_JOBS, 30)
         IMG_COND.notify_all()
     return {"id": j["id"]}
 
@@ -563,6 +563,16 @@ def _run_faceswap_batch(fs_cfg, targets, device="auto"):
     }
     data = _run_faceswap_cli(payload, timeout=120 + 60 * len(targets))
     return data.get("results") or []
+
+
+def _keep_generated(j, generated):
+    """Images finished before a cancel or an error, still waiting for the face swap, go to the library as they are."""
+    for src, item_meta in generated:
+        if os.path.isfile(src):
+            try:
+                j["items"].append(img_library.add_from_file(src, category="generated", source="generated", meta=item_meta, move=True))
+            except Exception as e:
+                log("image_gen: could not keep %s: %s" % (src, e))
 
 
 def _run_job(j):
@@ -752,17 +762,13 @@ def _run_job(j):
         status = "cancelled" if j.get("cancel") else "ok"   # a cancel during the swap cannot stop it, but is reported
     except _Cancelled:
         status = "cancelled"
-        for src, item_meta in generated:                     # images done before the cancel stay as plain originals
-            if os.path.isfile(src):
-                try:
-                    j["items"].append(img_library.add_from_file(src, category="generated", source="generated", meta=item_meta, move=True))
-                except Exception as e:
-                    log("image_gen: could not keep %s: %s" % (src, e))
+        _keep_generated(j, generated)
     except Exception as e:
         status = "error"
         info = C.classify_error(e, context="image_gen")
         j.update(error=info["text"], error_key=info["key"], error_params=info["params"], hint_key=info["hint_key"], detail=info["detail"])
         C.record_error("image_gen", info)
+        _keep_generated(j, generated)
     finally:
         if used_comfy:
             C.free_comfy_vram(unload_models=True, free_memory=True)
@@ -925,7 +931,7 @@ def state():
     with LK:
         jobs = []
         cur = C.WATCH.get("cur")
-        for j in IMG_JOBS[-15:]:
+        for j in C.recent_jobs(IMG_JOBS, 15):
             p = j["params"]
             vp = round(cur["vram_peak"], 2) if j["status"] == "running" and cur and cur.get("active") else j["vram_peak"]
             rp = round(cur["ram_peak"], 1) if j["status"] == "running" and cur and cur.get("active") else j["ram_peak"]

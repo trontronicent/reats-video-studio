@@ -87,6 +87,19 @@ class TestAutosave(DraftsCase):
         self.assertFalse(drafts.put({"a": 3}, base_rev=0, force=True)["stale"])
         self.assertEqual(drafts.get()["data"], {"a": 3})
 
+    def test_closing_window(self):
+        drafts.put({"prompt": "", "n": 1}, by=["a", 1])
+        self.assertFalse(drafts.put({"prompt": "", "n": 2}, base_rev=0, by=["a", 2], closing=True)["stale"])      # its own earlier save
+        self.assertEqual(drafts.get()["data"]["n"], 2)
+        r = drafts.put({"prompt": "", "n": 3}, base_rev=0, by=["b", 1], closing=True)                     # an outdated window
+        self.assertTrue(r["stale"])
+        self.assertEqual(drafts.get()["data"]["n"], 2)
+        h = drafts.history()
+        self.assertEqual([x["label"] for x in h], ["closed"])
+        self.assertEqual(drafts.history_get(h[0]["id"])["n"], 3)
+        drafts.put({"prompt": "", "n": 2}, base_rev=0, by=["b", 2], closing=True)                         # nothing of its own: no entry
+        self.assertEqual(len(drafts.history()), 1)
+
     def test_bad_draft(self):
         with self.assertRaises(C.Msg):
             drafts.put(["no"])

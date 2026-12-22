@@ -483,7 +483,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/editor/project/create":
                 self.send(200, editor.create(b.get("name", ""), b.get("settings")))
             elif p == "/api/editor/project/save":
-                self.send(200, editor.save(b.get("project"), b.get("base_rev"), bool(b.get("force"))))
+                self.send(200, editor.save(b.get("project"), b.get("base_rev"), bool(b.get("force")), b.get("by")))
             elif p == "/api/editor/project/rename":
                 self.send(200, editor.rename(b["id"], b.get("name")))
             elif p == "/api/editor/project/duplicate":
@@ -669,7 +669,7 @@ class H(BaseHTTPRequestHandler):
             elif p == "/api/ui_state":
                 self.send(200, drafts.ui_state_set(b))
             elif p == "/api/draft":
-                self.send(200, drafts.put(b.get("data"), b.get("base_rev"), bool(b.get("force"))))
+                self.send(200, drafts.put(b.get("data"), b.get("base_rev"), bool(b.get("force")), b.get("by"), bool(b.get("closing"))))
             elif p == "/api/draft/history/load":
                 self.send(200, {"data": drafts.history_get(b["id"])})
             elif p == "/api/draft/history/delete":

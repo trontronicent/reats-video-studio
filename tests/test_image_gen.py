@@ -268,7 +268,11 @@ class TestSubmit(QueueCase):
         C.BUSY["owner"] = None
         for _ in range(32):
             r = IG.submit({"prompt": "x", "count": 3})
-        self.assertEqual((len(IG.IMG_JOBS), IG.IMG_JOBS[-1]["id"], IG.IMG_JOBS[-1]["count"]), (30, r["id"], 3))
+        self.assertEqual((len(IG.IMG_JOBS), IG.IMG_JOBS[-1]["id"], IG.IMG_JOBS[-1]["count"]), (32, r["id"], 3))     # waiting jobs all stay
+        for j in IG.IMG_JOBS:
+            j["status"] = "ok"
+        r = IG.submit({"prompt": "x"})
+        self.assertEqual((len(IG.IMG_JOBS), IG.IMG_JOBS[-1]["id"]), (30, r["id"]))
 
     def jobs(self, *statuses):
         IG.IMG_JOBS[:] = [{"id": "j%d" % i, "status": s, "label": ""} for i, s in enumerate(statuses)]
@@ -540,6 +544,16 @@ class TestRunJob(QueueCase):
         self.assertIn("SamplerCustomAdvanced", j["detail"] + j["error"])
         self.assertEqual(self.free.call_count, 2)                   # freed again although the job failed
         self.assertEqual(self.staged_left(), [])
+
+    def test_error_keeps_images_waiting_for_the_face_swap(self):
+        cli = self.patch(IG, "_run_faceswap_cli")
+        j = self.job(count=3, faceswap={"enabled": True, "source_ids": ["s1"], "keep_original": False})
+        comfy = FakeComfy(self.out)
+        comfy.on_prompt = lambda n: setattr(comfy, "fail", "CUDA out of memory" if n == 3 else None)
+        self.go(j, comfy)
+        self.assertEqual((j["status"], [a["source"] for a in self.added]), ("error", ["generated", "generated"]))
+        self.assertEqual(len(j["items"]), 2)
+        cli.assert_not_called()
 
     def test_comfy_exits(self):
         self.alive.side_effect = [True] + [False] * 10

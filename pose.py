@@ -21,12 +21,14 @@ import uuid
 from PIL import Image, ImageDraw
 
 import common as C
+import libstore
 from common import Msg
 
 LORA = "ltx-2.3-22b-ic-lora-union-control-ref0.5.safetensors"
 LORA_TRACK = "ltx-2.3-22b-ic-lora-motion-track-control-ref0.5.safetensors"
 DETECTOR = "sdpose_wholebody_fp16.safetensors"
 LIB_FILE = os.path.join(C.HERE, "poses.json")
+LIB_MAX = 200
 
 
 def availability(loras=None, checkpoints=None):
@@ -726,18 +728,15 @@ def motion_source(src_path, start, W, H, frames, fps):
 
 # ---------------------------------------------------------------- saved poses
 def _load():
-    try:
-        with open(LIB_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return []
+    items = libstore.read(LIB_FILE, list, tries=3) or []
+    if libstore.blocked(LIB_FILE):
+        raise Msg("err.lib_blocked", "{name} cannot be read. Nothing is written to it until it can be read again.",
+                  name=os.path.basename(LIB_FILE))
+    return items
 
 
 def _save(items):
-    tmp = LIB_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(items, f, ensure_ascii=False)
-    os.replace(tmp, LIB_FILE)
+    libstore.write(LIB_FILE, items, indent=None)
 
 
 def library():
@@ -756,9 +755,11 @@ def lib_save(name, doc):
         if old:
             old.update(doc=doc, saved=time.time())
         else:
+            if len(items) >= LIB_MAX:                             # never push out an older one unasked
+                raise Msg("err.pose_full", "The pose library is full ({n} poses). Delete one you no longer need first.", n=LIB_MAX)
             old = {"id": uuid.uuid4().hex[:10], "name": name, "doc": doc, "saved": time.time()}
             items.append(old)
-        _save(items[-200:])
+        _save(items)
     return old
 
 

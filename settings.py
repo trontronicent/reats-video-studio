@@ -35,6 +35,15 @@ def current():
     return CS.clean(_read())
 
 
+def limits():
+    """The values the automatic deletion goes by. A setting that cannot be read deletes nothing: the user may have
+    chosen "never", and the defaults would then remove files for good."""
+    raw = _read()
+    if STATE["broken"]:
+        return {k: CS.NEVER for k in SCHEMA}
+    return {k: v if k not in raw or CS.in_range(k, raw[k]) else CS.NEVER for k, v in CS.clean(raw).items()}
+
+
 def get(key):
     return current()[key]
 
