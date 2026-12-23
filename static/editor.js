@@ -15,6 +15,10 @@ const Editor = (() => {
   let proj = null, rev = 0, list = [];
   let sel = [], undo = [], redo = [], gest = null, selTrans = null, lastXf = "fade", board = null;
   let saveT = 0, saving = false, saveAgain = false, dirty = false, retry = 0;            // retry: ms until the next try after a failed save
+  /* Work kept in this browser (LastSave) while studio and page do not fit: noRoom: the browser had no space for it;
+     carried: `proj` holds such work, never drop it; taken: [name, kept save] it came from; apart: see saveApart;
+     keeping: about to be kept, not done yet */
+  let noRoom = false, carried = false, taken = null, apart = "", keeping = false;
   let dragAsset = null, snap = true, beatsOn = false, beatCache = null, followOn = true, loopOn = false;
   let pollT = 0, active = false, meterRaf = 0, lastJob = null, readying = null;
   try { beatsOn = localStorage.getItem(LS_BEATS) === "1"; followOn = localStorage.getItem(LS_FOLLOW) !== "0"; loopOn = localStorage.getItem(LS_LOOP) === "1"; } catch (e) { }
@@ -276,16 +280,21 @@ const Editor = (() => {
 
   // ---------------------------------------------------------------- projects & saving
   const SAVE = "/api/editor/project/save", saveBody = () => ({ project: { ...proj, rev }, base_rev: rev });
-  function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); renderSaveState(); }
+  const held = () => Build.held() && !(proj && proj.id === apart && Build.state() === "reload");
+  function scheduleSave() { clearTimeout(saveT); saveT = setTimeout(save, 600); keeping = true; renderSaveState(); }
   async function save() {
     if (!proj || EdTimeline.isDragging()) { if (proj) scheduleSave(); return; }
     if (saving) { saveAgain = true; return; }
+    if (held()) { keepHere(); return; }
     const pid = proj.id;
     saving = true; dirty = false; renderSaveState();
     try {
       const r = await post(SAVE, { ...saveBody(), by: LastSave.by() });
-      retry = 0; LastSave.forget(pid);
-      if (r.conflict) {
+      const own = r.conflict && carried ? await rescue(saveBody()) : null;      // fails: tried again below, the work stays kept
+      retry = 0; carried = false; LastSave.forget(LastSave.mine(pid));
+      if (taken) { LastSave.done(...taken); taken = null; }
+      if (own) goOnAs(own);
+      else if (r.conflict) {
         toast(t("ed.conflict"), true);
         proj = r.project; rev = r.project.rev; undo = []; redo = []; sel = [];
         changed({ noSave: true }); dirty = false;
@@ -301,8 +310,71 @@ const Editor = (() => {
     if (saveAgain) { saveAgain = false; save(); }
     renderSaveState();
   }
+  /** keep `proj` in this browser. The kept save it came from is contained in it and goes. False: no room */
+  function keepMine() {
+    if (!LastSave.keep(LastSave.mine(proj.id), saveBody())) return false;
+    if (taken) { LastSave.done(...taken); taken = null; }
+    return true;
+  }
+  /** the studio and this page do not fit (Build): the work stays in this browser until the project is opened again */
+  function keepHere() {
+    const full = !keepMine();
+    if (full && !noRoom) toast(t("build.full"), true);
+    noRoom = full; carried = true; keeping = false; renderSaveState();
+    if (full && Build.state() === "reload") saveApart();
+  }
+  /** no room in this browser, but the studio is running again: into a project of its own, the original stays as it is */
+  async function saveApart() {
+    saving = true; dirty = false; renderSaveState();
+    try { const own = await rescue(saveBody()); apart = own.id; retry = 0; noRoom = carried = false; goOnAs(own); }
+    catch (e) { dirty = true; retry = Math.min(60000, retry * 2 || 5000); clearTimeout(saveT); saveT = setTimeout(save, retry); }
+    saving = false;
+    if (saveAgain) { saveAgain = false; save(); }
+    renderSaveState();
+  }
+  /** this window goes on in the project its work was rescued into (edits made meanwhile and undo included) */
+  function goOnAs(own) {
+    const as = p => ({ ...p, id: own.id, name: own.name });
+    proj = as(proj); rev = own.rev; undo = undo.map(as); redo = redo.map(as); if (gest) gest = as(gest);
+    try { localStorage.setItem(LS, own.id); } catch (e) { }
+    renderProjSel();
+  }
+  /** work whose project was changed elsewhere in the meantime becomes a project of its own. Throws when that fails */
+  async function rescue(body) {
+    const name = t("ed.rescued_name", { name: String(body.project.name || "").slice(0, 60) });
+    const p = await post("/api/editor/project/create", { name, settings: body.project.settings });
+    let r;
+    try { r = await post(SAVE, { project: { ...body.project, id: p.id, name: p.name }, base_rev: p.rev }); }
+    catch (e) { await post("/api/editor/project/delete", { id: p.id }).catch(() => { }); throw e; }
+    toast(t("ed.rescued", { name: p.name }), true);
+    loadList().catch(() => { });
+    return { id: p.id, name: p.name, rev: r.rev };
+  }
+  /** hand work kept in this browser to the studio */
+  const handOver = name => LastSave.alone(() => handOverNow(name));
+  async function handOverNow(name) {
+    const kept = LastSave.peek(name);
+    if (!kept || !kept.project) return;
+    try {
+      const r = await post(SAVE, kept);
+      if (r.conflict) await rescue(kept);
+      LastSave.done(name, kept);
+    } catch (e) { toast(e.message, true); }                              // it stays kept: open() shows it
+  }
+  /** kept work whose project is gone: into a project of its own, nobody would ever open the old one again */
+  async function rescueOrphans() {
+    await Build.known();
+    if (Build.held()) return;
+    for (const name of LastSave.names()) {
+      if (list.some(p => p.id === name.split("~")[0])) continue;
+      await LastSave.alone(async () => {
+        const kept = LastSave.peek(name);                                  // null: another window was faster
+        if (kept) { await rescue(kept); LastSave.done(name, kept); }
+      }).catch(() => { });                                                 // next time
+    }
+  }
   async function flush() { clearTimeout(saveT); if (dirty || saving) { await save(); while (saving) await new Promise(r => setTimeout(r, 50)); } }
-  function renderSaveState() { const el = $("ed_saved"); if (el) el.textContent = retry && !saving ? t("draft.error") : saving || dirty ? t("ed.saving") : t("ed.saved"); }
+  function renderSaveState() { const el = $("ed_saved"); if (el) el.textContent = dirty && held() ? t(keeping ? "ed.saving" : noRoom ? "build.unsaved" : "build.paused") : retry && !saving ? t("draft.error") : saving || dirty ? t("ed.saving") : t("ed.saved"); }
 
   async function loadList() { list = (await get("/api/editor/projects")).items; renderProjSel(); if (typeof Lineage !== "undefined") Lineage.invalidate(); }
   /** switch to a project by id (the origin links lead here) */
@@ -320,38 +392,47 @@ const Editor = (() => {
     renderProjSel();
   }
   async function open(id) {
+    await Build.known();
     await flush();
-    if (dirty && proj) LastSave.keep(proj.id, saveBody());               // not saved: handed over when it is opened again
-    const kept = await LastSave.restore(id, SAVE);
-    if (kept && kept.conflict) toast(t("ed.conflict"), true);
+    if (dirty && proj && !keepMine()) {      // not saved: handed over when it is opened again
+      renderProjSel(); scheduleSave(); throw new Error(t("build.full"));
+    }
+    if (!Build.held()) for (const name of LastSave.names(id)) await handOver(name);
+    const from = LastSave.names(id).pop() || "", waiting = from ? LastSave.peek(from) : null;       // the newest
+    let p;
+    try { p = await get("/api/editor/project?id=" + encodeURIComponent(id)); }
+    catch (e) { renderProjSel(); if (dirty) scheduleSave(); throw e; }
+    if (waiting) p = { ...waiting.project, id, rev: waiting.base_rev };  // the kept work, or the next change would replace it
     EdPlayer.release();
-    adopt(await get("/api/editor/project?id=" + encodeURIComponent(id)));
+    adopt(p);
     clearTimeout(saveT); retry = 0;
     try { localStorage.setItem(LS, id); } catch (e) { }
     resizeScreen();
     EdPlayer.seek(0); EdTimeline.fit();
-    changed({ noSave: true }); dirty = false; renderSaveState();
+    changed({ noSave: true }); dirty = carried = !!waiting; taken = waiting && [from, waiting]; noRoom = false; renderSaveState();
+    if (dirty) scheduleSave();
   }
   async function create() {
+    if (Build.blocked()) return;
     const name = ((await App.ask(t("ed.new_prompt"), t("ed.new_default", { n: list.length + 1 }))) || "").trim();
     if (!name) return;
     await flush();
     const p = await post("/api/editor/project/create", { name, settings: proj ? proj.settings : null });
     await loadList(); await open(p.id);
   }
-  const lastId = () => { let last = null; try { last = localStorage.getItem(LS); } catch (e) { } return list.some(p => p.id === last) ? last : list.length ? list[0].id : null; };
+  const lastId = () => { let last = null; try { last = localStorage.getItem(LS); } catch (e) { } const fit = list.filter(p => !p.newer); return fit.some(p => p.id === last) ? last : fit.length ? fit[0].id : null; };
   /** make sure a project is loaded (creating the first one when there is none) - works while the tab is hidden */
   function ready() {
     if (proj) return Promise.resolve();
     if (!readying) readying = (async () => {
       await loadList();
-      if (!list.length) { await post("/api/editor/project/create", { name: t("ed.new_default", { n: 1 }) }); await loadList(); }
+      if (!lastId()) { await post("/api/editor/project/create", { name: t("ed.new_default", { n: 1 }) }); await loadList(); }
       await open(lastId());
     })().finally(() => { readying = null; });
     return readying;
   }
   /** at start-up: load the last project if there is one, so that menus can offer its tracks */
-  async function preload() { try { await loadList(); if (list.length) await ready(); } catch (e) { } }
+  async function preload() { try { await loadList(); if (list.length) await ready(); await rescueOrphans(); } catch (e) { } }
   const mediaLibs = () => Promise.all([typeof AudioLib !== "undefined" && AudioLib.reloadLib(), typeof Images !== "undefined" && Images.reloadLib()]).catch(() => { });
 
   // ---------------------------------------------------------------- insert assets
@@ -817,6 +898,7 @@ const Editor = (() => {
       name = proj.name; track = M.trackOf(proj, res.track).name;
       redraw(); await flush();
     } else {
+      if (Build.held()) throw new Error(t("build.blocked"));
       const other = await get("/api/editor/project?id=" + encodeURIComponent(slot.pid));
       res = apply(other);
       if (!res) { toast(t("ed.a2v_place_failed"), true); return false; }
@@ -1039,7 +1121,7 @@ const Editor = (() => {
 
   // ---------------------------------------------------------------- export
   async function submitExport(opts) {
-    if (!proj) return;
+    if (!proj || Build.blocked()) return;
     if (!proj.clips.length) { toast(t("err.ed_empty"), true); return; }
     if (M.overlapsAny(proj)) { toast(t("err.ed_overlap"), true); return; }
     await flush();
@@ -1178,7 +1260,7 @@ const Editor = (() => {
     Menu.bind($("ed_heads"), e => { const h = e.target.closest(".ed-head"); return h ? EdMenus.track(h.dataset.id) : EdMenus.tracks(); });
     EdStage.init($("ed_screen_box"), $("ed_screen"));
     Menu.bind($("ed_screen_box"), e => { const id = EdStage.hit(e.clientX, e.clientY); return id ? EdMenus.clipAt(id) : EdMenus.monitor(); });
-    $("ed_proj").onchange = () => open($("ed_proj").value);
+    $("ed_proj").onchange = () => open($("ed_proj").value).catch(e => toast(e.message, true));
     $("ed_new").onclick = create;
     $("ed_more").onclick = () => Menu.at($("ed_more"), EdMenus.project());
     $("ed_undo").onclick = doUndo; $("ed_redo").onclick = doRedo;
@@ -1224,7 +1306,12 @@ const Editor = (() => {
     initBarFit();
     initSplitter();
     document.addEventListener("keydown", onKey);
-    window.addEventListener("beforeunload", e => { if ((dirty || saving) && proj) LastSave.leave(e, proj.id, SAVE, saveBody()); });
+    window.addEventListener("beforeunload", e => {
+      if (!(dirty || saving) || !proj) return;
+      if (!held() && !carried) LastSave.leave(e, LastSave.mine(proj.id), SAVE, saveBody(), App.online() && !retry && !saving);
+      else if (!keepMine()) { e.preventDefault(); e.returnValue = ""; }
+    });
+    window.addEventListener("vs:build", () => { if (proj && dirty) scheduleSave(); else renderSaveState(); });
     window.addEventListener("vs:lang", () => {
       if (!proj) return;
       if (document.activeElement && document.activeElement.id === "ed_t_text") document.activeElement.blur();
@@ -1263,17 +1350,25 @@ const Editor = (() => {
     grip.ondblclick = () => { set(0); store(0); };
   }
   async function renameProject() {
+    if (Build.blocked()) return;
     const n = ((await App.ask(t("ed.rename_prompt"), proj.name)) || "").trim();
     if (!n) return;
     await flush();
     const p = await post("/api/editor/project/rename", { id: proj.id, name: n });
     proj.name = p.name; rev = p.rev; await loadList();
   }
-  async function duplicateProject() { await flush(); const p = await post("/api/editor/project/duplicate", { id: proj.id }); await loadList(); await open(p.id); }
+  async function duplicateProject() {
+    if (Build.blocked()) return;
+    await flush(); const p = await post("/api/editor/project/duplicate", { id: proj.id }); await loadList(); await open(p.id);
+  }
   async function deleteProject() {
     if (!(await App.confirm(t("ed.del_confirm", { name: proj.name }), t("ed.delete"), t("ed.delete")))) return;
-    clearTimeout(saveT); dirty = false; retry = 0; LastSave.forget(proj.id);
-    await post("/api/editor/project/delete", { id: proj.id });
+    const id = proj.id;
+    clearTimeout(saveT);
+    try { await post("/api/editor/project/delete", { id }); }
+    catch (e) { if (dirty) scheduleSave(); toast(e.message, true); return; }      // it still exists, and so does its unsaved work
+    clearTimeout(saveT); dirty = carried = false; retry = 0; taken = null;
+    for (const name of LastSave.names(id)) LastSave.forget(name);
     proj = null; await ready();
   }
 

@@ -8,6 +8,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import advisor
 import audio_library
+import backup
+import build_info
 import cleanup
 import diag
 import platform_compat as PC
@@ -29,6 +31,7 @@ import pose
 import settings
 import tester
 import trash
+import update_check
 
 UI_PORT = C.CFG.get_int("STUDIO_PORT", 8190)
 # JSON bodies: the largest is an audio data URL (drafts.save_audio_upload allows 100 MB, base64 makes that ~134 MB)
@@ -40,6 +43,8 @@ def status():
     s = C.SAMPLES[-1] if C.SAMPLES else None
     alive = C.server_alive()
     online = C.server_online() if alive else False           # asks ComfyUI (up to 2 s): not while holding the lock
+    build = build_info.WATCH.status()                        # looks at the files on disk: not while holding the lock
+    nested, newer = update_check.nested(), update_check.badge()
     with C.LK:
         return {
             "server": {"alive": alive, "online": online, "starting": STARTING["on"],
@@ -50,6 +55,7 @@ def status():
             "sample": ({k: round(v, 2) for k, v in s.items()} if s else None),
             "tester": tester.T["status"], "lib_rev": create.LIB["rev"], "img_lib_rev": img_library.STATE["rev"], "aud_lib_rev": audio_library.STATE["rev"],
             "errors_count": len(C.ERRORS), "version": C.VERSION,
+            **build, "update": newer, "nested": nested,
             # the page checks file sizes before it uploads: past these limits the server answers and closes without
             # reading the body, which the browser only sees as a broken connection
             "upload_max": {"audio": audio_library.MAX_UPLOAD, "video": video_import.MAX_UPLOAD},
@@ -413,6 +419,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, envedit.load())
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_get())
+            elif p == "/api/update":
+                self.send(200, update_check.state())
             elif p == "/api/platform":                     # the page names the right launcher (install.bat or install.sh)
                 self.send(200, {"os": "windows" if PC.IS_WIN else "linux", "launcher": PC.launcher("install")})
             elif p == "/api/ui_state":
@@ -668,6 +676,8 @@ class H(BaseHTTPRequestHandler):
                 self.send(200, {"deleted": trash.empty(None if "ids" not in b else trash_ids(b["ids"]))})
             elif p == "/api/prefs":
                 self.send(200, drafts.prefs_set(b))
+            elif p == "/api/update/check":
+                self.send(200, update_check.check(force=True))
             elif p == "/api/ui_state":
                 self.send(200, drafts.ui_state_set(b))
             elif p == "/api/draft":
@@ -749,6 +759,7 @@ if __name__ == "__main__":
     srv = Server(("127.0.0.1", UI_PORT), H)            # bind first: a second instance stops here, before its workers run
     atexit.register(C.stop_server)
     PC.exit_on_term_signals()                          # Linux: kill/closing the terminal must still stop ComfyUI
+    backup.before_update(C.VERSION)                    # before anything below converts, cleans up or writes
     tester.restore_latest()
     img_library.load()
     threading.Thread(target=drafts.gc, daemon=True).start()
@@ -759,5 +770,6 @@ if __name__ == "__main__":
     threading.Thread(target=editor_export.worker, daemon=True).start()
     threading.Thread(target=editor_proxy.worker, daemon=True).start()
     threading.Thread(target=video_import.worker, daemon=True).start()
+    threading.Thread(target=update_check.worker, daemon=True).start()
     print("Reat's Video Studio %s: http://127.0.0.1:%d" % (C.VERSION, UI_PORT), flush=True)
     srv.serve_forever()

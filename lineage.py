@@ -308,7 +308,7 @@ def graph():
     projects = []
     for s in editor.list_projects():
         try:
-            projects.append(editor.get(s["id"]))
+            projects.append(editor.peek(s["id"]))          # also those of a newer studio
         except C.Msg:
             pass
     roots = {"img": (drafts.IMG, C.INP), "input": (C.INP,), "aud": (drafts.AUD, C.INP), "libimg": (drafts.LIBIMG,)}

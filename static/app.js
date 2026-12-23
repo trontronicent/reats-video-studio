@@ -3,7 +3,7 @@ const App = (() => {
   const $ = id => document.getElementById(id);
   const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
   const fmt = (v, d = 1) => I18N.num(v, d);
-  let status = null, lib = [], libRev = -1, libFilter = "all", libOrient = "all", libRate = "all", libQuery = "", selId = null, tab = "create", prefs = { lang: "en", loop: false };
+  let status = null, lib = [], libRev = -1, libFilter = "all", libOrient = "all", libRate = "all", libQuery = "", selId = null, tab = "create", prefs = { lang: "en", loop: false, update_check: true };
   let libStack = true; const libOpen = new Set();        // stack takes of the same prompt (per browser); keys of expanded stacks
   try { libStack = localStorage.getItem("vs_lib_stack") !== "0"; } catch (e) { }
 
@@ -103,7 +103,7 @@ const App = (() => {
   /* ---- header: meters, server pill, server button */
   function renderStatus() {
     const s = status; if (!s) return;
-    if (s.version) $("app_ver").textContent = "v" + s.version;
+    Build.see(s); Update.see(s);
     const sm = s.sample;
     if (sm) {
       $("m_vram").textContent = fmt(sm.vram) + " / " + fmt(s.vram_total, 0); $("m_ram").textContent = fmt(sm.ram) + " / " + fmt(s.ram_total, 0);
@@ -139,9 +139,9 @@ const App = (() => {
       }).join("") : `<div class="empty">${t("err.log_empty")}</div>`;
     } catch (e) { box.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
-  let statusTimer = null;
+  let statusTimer = null, online = true;                  // online: the studio answered last time
   // calls may overlap (tab shown again, server toggled): whichever ends last leaves the only timer
-  async function pollStatus() { clearTimeout(statusTimer); try { status = await get("/api/status"); renderStatus(); } catch (e) { $("spill_t").textContent = t("srv.studio_offline"); } clearTimeout(statusTimer); statusTimer = setTimeout(pollStatus, document.hidden ? 6000 : 1500); }
+  async function pollStatus() { clearTimeout(statusTimer); try { status = await get("/api/status"); online = true; renderStatus(); } catch (e) { online = false; $("spill_t").textContent = t("srv.studio_offline"); } clearTimeout(statusTimer); statusTimer = setTimeout(pollStatus, document.hidden ? 6000 : 1500); }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pollStatus(); });
   async function srvToggle() {
     try {
@@ -707,6 +707,7 @@ const App = (() => {
       if ($(id)) new MutationObserver(() => refreshPinnedKeys()).observe($(id), { attributes: true, attributeFilter: ["hidden"] });
     });
     await Create.init(); await Images.init(); if (typeof AudioLib !== "undefined") AudioLib.init(); MusicImport.init(); if (typeof VideoUp !== "undefined") VideoUp.init(); if (typeof MediaLib !== "undefined") MediaLib.init(); Compare.init(); Tester.init(); if (typeof Editor !== "undefined") try { Editor.init(); } catch (e) { console.error("editor init", e); }
+    Build.init(); Update.init();
     if (typeof Lineage !== "undefined") Lineage.init();
     if (typeof Manual !== "undefined") Manual.init();
     // the tab of the last visit; a stored name the page no longer has falls back to Create
@@ -790,7 +791,7 @@ const App = (() => {
     if (!max || !f || !(f.size > max)) return "";
     return t(kind === "video" ? "err.vu_size" : "err.audio_lib_size", { mb: Math.floor(max / 2 ** 20) });
   }
-  return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, uploadTooBig, MODE, css, setTab, reloadLib: loadLib,
+  return { $, get, post, toast, esc, fmt, ago, drawChart, boot, select, getLib: () => lib, getStatus: () => status, online: () => online, uploadTooBig, MODE, css, setTab, reloadLib: loadLib,
     renderLib, setQuery, query: () => libQuery, libsChanged, hidePreview: hidePv, hoverPreview, dropPreview, filtersActive: () => libFilter !== "all" || libOrient !== "all" || libRate !== "all",
     sel: () => selId, tab: () => tab, setTab, orient, imgUrl, words, prefs: () => prefs, setPref, nav, rate, removeMany, chain, videoUrl, showKeys, refreshKeys: refreshPinnedKeys, confirm: confirmDialog, ask };
 })();

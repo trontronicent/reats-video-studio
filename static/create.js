@@ -88,7 +88,7 @@ const Create = (() => {
   }
 
   /* ------------------------------------------------ autosaved draft (server) + local mirror */
-  let rev = null, saveTimer = null, saving = false, dirty = false;
+  let rev = null, saveTimer = null, saving = false, dirty = false, failed = false;
   let dkind = "";
   function dstat(kind) {
     dkind = kind;
@@ -104,13 +104,13 @@ const Create = (() => {
     saving = true; dirty = false;                       // (an edit during the request sets it again)
     try {
       const r = await post("/api/draft", { data: cfg(), base_rev: rev, force: force === true, by: LastSave.by() });
-      LastSave.forget("draft");
+      failed = false; LastSave.forget(LastSave.mine("draft"));
       if (r.stale) { dirty = true; $("c_stale").hidden = false; dstat("stale"); } else { rev = r.rev; $("c_stale").hidden = true; dstat(dirty ? "pending" : "saved"); }
-    } catch (e) { dirty = true; dstat("error"); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 10000); }
+    } catch (e) { dirty = failed = true; dstat("error"); clearTimeout(saveTimer); saveTimer = setTimeout(flush, 10000); }
     saving = false;
   }
   window.addEventListener("beforeunload", e => {
-    if (dirty || saving) LastSave.leave(e, "draft", "/api/draft", { data: cfg(), base_rev: rev, closing: true });
+    if (dirty || saving) LastSave.leave(e, LastSave.mine("draft"), "/api/draft", { data: cfg(), base_rev: rev, closing: true }, App.online() && !failed && !saving);
   });
 
   /* ------------------------------------------------ draft dialog: history + named drafts */
@@ -916,6 +916,7 @@ const Create = (() => {
   async function placePending() {
     const lib = App.getLib();
     if (placing || !st || !lib.length) return;
+    if (Build.held()) return;                            // they wait here until studio and page fit again
     if (!readLs(LS_PENDING, []).length) return;
     placing = true;
     try {

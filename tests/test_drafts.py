@@ -87,6 +87,16 @@ class TestAutosave(DraftsCase):
         self.assertFalse(drafts.put({"a": 3}, base_rev=0, force=True)["stale"])
         self.assertEqual(drafts.get()["data"], {"a": 3})
 
+    def test_the_last_save_of_a_closed_window_twice(self):
+        drafts.put({"prompt": "", "n": 1}, by=["a", 1])
+        drafts.put({"prompt": "", "n": 2}, base_rev=1, by=["b", 1])
+        for _ in range(3):                                            # outdated: into the history, once
+            drafts.put({"prompt": "", "n": 3}, base_rev=0, by=["c", 1], closing=True)
+        self.assertEqual(len(drafts.history()), 1)
+        drafts.put({"prompt": "", "n": 4}, by=["a", 2])
+        self.assertFalse(drafts.put({"prompt": "", "n": 2}, base_rev=1, by=["b", 1], closing=True)["stale"])
+        self.assertEqual((drafts.get()["data"]["n"], len(drafts.history())), (4, 1))
+
     def test_closing_window(self):
         drafts.put({"prompt": "", "n": 1}, by=["a", 1])
         self.assertFalse(drafts.put({"prompt": "", "n": 2}, base_rev=0, by=["a", 2], closing=True)["stale"])      # its own earlier save
@@ -196,8 +206,9 @@ class TestNamed(DraftsCase):
 
 class TestPrefs(DraftsCase):
     def test_defaults_set_and_sanitise(self):
-        self.assertEqual(drafts.prefs_get(), {"lang": "en", "loop": False})
-        self.assertEqual(drafts.prefs_set({"lang": "de", "loop": 1, "other": 5}), {"lang": "de", "loop": True})
+        self.assertEqual(drafts.prefs_get(), {"lang": "en", "loop": False, "update_check": True})
+        self.assertEqual(drafts.prefs_set({"lang": "de", "loop": 1, "update_check": 0, "other": 5}),
+                         {"lang": "de", "loop": True, "update_check": False})
         self.assertEqual(drafts.prefs_set({"lang": "<script>"})["lang"], "en")
         self.assertEqual(drafts.prefs_set({"lang": "pt-BR"})["lang"], "pt-BR")
         self.assertEqual(drafts.prefs_get()["lang"], "pt-BR")

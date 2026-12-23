@@ -182,6 +182,10 @@ const Manual = (() => {
               p: "„Installer öffnen“ startet install.bat (Windows) bzw. install.sh (Linux) in einem neuen Fenster, etwa um die Venv zu reparieren, Modelle nachzuladen oder Pfade zu ändern. Für Änderungen an Python das Studio vorher schließen, der Installer verweigert sonst die Neuanlage der Venv. Unter Linux braucht der Knopf einen Desktop mit Terminal; ohne Desktop (SSH, WSL ohne Fenster) startest du ./install.sh selbst im Studio-Ordner und öffnest die angezeigte Adresse im Browser."
             },
             {
+              h: "Studio aktualisieren",
+              p: "Ein Punkt an der Versionsnummer links unten zeigt eine neue Version, ein Klick darauf die Neuerungen und die Schritte. Beende das Studio immer vor dem Aktualisieren. Passen Seite und Studio nicht zusammen, erscheint oben ein Hinweis, und der Editor sichert deine Änderungen im Browser, bis du neu gestartet hast. Vor dem ersten Start einer neuen Version werden Bibliotheken und Projekte nach backups kopiert."
+            },
+            {
               h: "Diagnose speichern",
               p: "Erzeugt ein lokales ZIP-Archiv mit Studio- und ComfyUI-Logs, Paketversionen, Systeminfos und Einstellungen. HuggingFace-Tokens, Prompts, Bilder und Videos sind nicht enthalten, und dein Benutzername wird anonymisiert."
             }
@@ -366,6 +370,10 @@ const Manual = (() => {
             {
               h: "Open the Installer (Windows & Linux)",
               p: "\"Open installer\" starts install.bat (Windows) or install.sh (Linux) in a new window, for example to repair the venv, add models or change paths. Close the studio first when you change Python, otherwise the installer refuses to rebuild the venv. On Linux the button needs a desktop with a terminal; without one (SSH, WSL without windows) run ./install.sh yourself in the studio folder and open the address it prints in your browser."
+            },
+            {
+              h: "Update the Studio",
+              p: "A dot at the version number at the bottom left shows a new version; click it for the notes and the steps. Always close the studio before you update. If the page and the studio do not match, a note appears at the top and the editor keeps your changes in the browser until you have restarted. Before a new version starts for the first time, libraries and projects are copied to backups."
             },
             {
               h: "Save Diagnostics",

@@ -182,7 +182,7 @@ class T(unittest.TestCase):
                     mock.patch.dict(img_library.STATE, {"items": [img("i1", "genera_1.png")]}), \
                     mock.patch.dict(audio_library.STATE, {"items": []}), \
                     mock.patch.object(editor, "list_projects", return_value=[{"id": "p1"}, {"id": "gone"}]), \
-                    mock.patch.object(editor, "get", side_effect=get), \
+                    mock.patch.object(editor, "peek", side_effect=get), \
                     mock.patch.object(drafts, "IMG", os.path.join(td, "img")), mock.patch.object(drafts, "AUD", os.path.join(td, "aud")), \
                     mock.patch.object(drafts, "LIBIMG", os.path.join(td, "lib")), mock.patch.object(C, "INP", os.path.join(td, "inp")), \
                     mock.patch.object(lineage, "ORIGINS", os.path.join(td, "origins.json")):

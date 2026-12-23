@@ -53,6 +53,61 @@ class Store(unittest.TestCase):
         editor.delete(p["id"])
         self.assertEqual(len(editor.list_projects()), 1)
 
+    def test_a_project_of_a_newer_studio_is_refused_and_left_alone(self):
+        p = editor.create("Neu")
+        f = editor._path(p["id"])
+        raw = dict(p, schema=editor.SCHEMA + 1, future={"x": 1})
+        with open(f, "w", encoding="utf8") as fh:
+            json.dump(raw, fh)
+        for call in (lambda: editor.get(p["id"]), lambda: editor.save(p, base_rev=1), lambda: editor.save(raw, base_rev=1),
+                     lambda: editor.rename(p["id"], "x"), lambda: editor.duplicate(p["id"])):
+            with self.assertRaises(C.Msg) as e:
+                call()
+            self.assertEqual(e.exception.key, "err.ed_project_newer")
+        self.assertEqual(editor.peek(p["id"]), raw)
+        self.assertTrue(editor.list_projects()[0]["newer"])
+
+    def test_the_same_save_twice(self):
+        p = editor.create("Neu")
+        mark = lambda q, x: dict(q, markers=[{"t": 5, "label": x}])
+        sent = (mark(p, "last"), p["rev"])
+        editor.save(*sent, by=["win", 4])
+        again = editor.save(*sent, by=["win", 4])                    # arrived, handed over once more
+        self.assertEqual((again.get("conflict"), again["rev"]), (None, editor.get(p["id"])["rev"]))
+        self.assertTrue(editor.save(dict(p, name="Alt"), p["rev"], by=["win", 3])["conflict"])      # an older one that was overtaken
+        q = editor.get(p["id"])
+        editor.save(mark(q, "newer"), q["rev"], by=["other", 1])
+        editor.save(*sent, by=["win", 4])
+        self.assertEqual(editor.get(p["id"])["markers"][0]["label"], "newer")
+        self.assertTrue(editor.save(*sent, by=["third", 1])["conflict"])       # never seen: a real conflict
+
+    def test_the_same_save_after_a_restart(self):
+        p = editor.create("Neu")
+        sent = (dict(p, markers=[{"t": 5, "label": "last"}]), p["rev"])
+        editor.save(*sent, by=["win", 4])
+        C.WRITERS.clear(); C.SEEN.clear()
+        self.assertNotIn("conflict", editor.save(*sent, by=["win", 4]))
+        editor.save(dict(editor.get(p["id"]), markers=[]), by=["other", 1])
+        C.WRITERS.clear(); C.SEEN.clear()
+        self.assertTrue(editor.save(*sent, by=["win", 4])["conflict"])         # unknown: kept as a copy, never dropped
+
+    def test_a_refused_save_does_not_count_as_received(self):
+        p = editor.create("Neu")
+        editor.save(dict(p, markers=[]), p["rev"], by=["other", 1])
+        sent = (dict(p, markers=[{"t": 5, "label": "last"}]), 0)
+        self.assertTrue(editor.save(*sent, by=["win", 4])["conflict"])
+        self.assertTrue(editor.save(*sent, by=["win", 4])["conflict"])
+
+    def test_files_that_are_no_project_are_missing_not_a_crash(self):
+        p = editor.create("Neu")
+        for text in ("[]", "null", "5", "{", ""):
+            with open(editor._path(p["id"]), "w", encoding="utf8") as fh:
+                fh.write(text)
+            with self.assertRaises(C.Msg) as e:
+                editor.get(p["id"])
+            self.assertEqual(e.exception.key, "err.ed_project_missing")
+            editor.list_projects()
+
     def test_bad_ids(self):
         for bad in ("../x", "p_zz", "", None):
             with self.assertRaises(C.Msg):
@@ -81,6 +136,38 @@ class Normalize(unittest.TestCase):
                         {"id": "b", "track": "v1", "asset": {"type": "video", "id": "x"}, "src_in": 0, "src_out": 24, "start": 20}])
         self.assertEqual(editor.overlaps(p), [("v1", "a", "b")])
         self.assertEqual(editor.end_frame(p), 44)
+
+
+class Fields(unittest.TestCase):
+    """The fields a project may have. A new one belongs into this list AND raises editor.SCHEMA: an older studio then
+    refuses the project instead of dropping the field."""
+    SCHEMA = 1
+    KNOWN = {
+        "project": "clips created export_range grid id markers name range rev schema settings tracks transitions updated",
+        "settings": "bg fps gap h sample_rate w",
+        "track": "gain_db id kind lock mute name pan solo",
+        "clip": "asset border_color border_w crop_b crop_l crop_r crop_t curves fade_in fade_out fit gain_db id link name opacity pan "
+                "radius rot scale shadow shadow_blur shadow_x shadow_y src_in src_out start title track x y",
+        "title": "box color pos size text wrap",
+        "transition": "a b dur id link track type",
+        "marker": "label t",
+        "grid": "clip mode ruler snap",
+    }
+
+    def test_new_fields_raise_the_schema(self):
+        look = {k: v for k, v in dict(opacity=.5, scale=2, x=1, y=1, crop_l=1, crop_r=1, crop_t=1, crop_b=1, rot=5, radius=4, border_w=2,
+                                      shadow=.5, shadow_blur=9, shadow_x=3, shadow_y=3, border_color="#112233").items()}
+        p = proj(range=[0, 9], export_range=[0, 9], markers=[{"t": 1, "label": "m"}], grid={"mode": "follow", "snap": "bar", "ruler": "bars"},
+                 tracks=[{"id": "v1", "kind": "video"}, {"id": "a1", "kind": "audio"}],
+                 clips=[{"id": "c1", "track": "v1", "asset": {"type": "title"}, "src_in": 0, "src_out": 48, "start": 0, "link": "l", "name": "n",
+                         "title": {"text": "T"}, "curves": {"opacity": [{"t": 0, "v": 0}, {"t": 9, "v": 1}]}, **look},
+                        {"id": "c2", "track": "a1", "asset": {"type": "audio", "id": "x"}, "src_in": 0, "src_out": 48, "start": 0}],
+                 transitions=[{"id": "t", "track": "v1", "a": "c1", "b": None, "type": "fade", "dur": 5, "link": "l"}])
+        keys = lambda *ds: " ".join(sorted(set().union(*ds)))  # noqa: E731
+        found = {"project": keys(p), "settings": keys(p["settings"]), "track": keys(*p["tracks"]), "clip": keys(*p["clips"]),
+                 "title": keys(p["clips"][0]["title"]), "transition": keys(*p["transitions"]), "marker": keys(*p["markers"]), "grid": keys(p["grid"])}
+        self.assertEqual(found, self.KNOWN, "new project field: raise editor.SCHEMA, then update SCHEMA and KNOWN here")
+        self.assertEqual(editor.SCHEMA, self.SCHEMA)
 
 
 class Graph(unittest.TestCase):

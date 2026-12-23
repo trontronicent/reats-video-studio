@@ -25,6 +25,7 @@
   <select id="lang" class="langsel" data-i18n-title="app.language"></select>
 </header>
 
+<div class="build-bar" id="build_bar" role="status" hidden><span id="build_text"></span><button type="button" class="btn sm" id="build_reload" hidden data-i18n="build.reload_btn"></button><button type="button" class="btn sm" id="build_hide" hidden data-i18n="build.hide"></button></div>
 <div class="shell">
 <aside class="side">
   <div class="nav">
@@ -59,7 +60,7 @@
     </div>
   </div>
   <div class="lib" id="lib"></div>
-  <div class="side-foot">made by <b>Reat Kay</b> / <b>rkayswiss</b> with <span class="heart">♥</span><div id="app_ver"></div></div>
+  <div class="side-foot">made by <b>Reat Kay</b> / <b>rkayswiss</b> with <span class="heart">♥</span><div><button type="button" class="ver-btn" id="app_ver" disabled><span id="app_ver_t"></span></button></div></div>
 </aside>
 <div class="rz" id="rz_l" data-i18n-title="layout.resize"><button class="rzb" id="rzb_l" data-i18n-title="layout.toggle"></button></div>
 
@@ -652,6 +653,9 @@
     </section>
     <section>
       <h3><span data-i18n="about.title"></span><small id="about_ver"></small></h3>
+      <label class="tg slim"><input type="checkbox" id="upd_on"><span class="sw"></span><span class="t"><span data-i18n="upd.switch"></span><small data-i18n="upd.switch_hint"></small></span></label>
+      <div class="mfoot"><small class="hint" id="upd_state"></small><span class="grow"></span>
+        <button type="button" class="btn" id="upd_now" data-i18n="upd.now" data-i18n-title="upd.now_tip"></button></div>
       <p class="hint" data-i18n="about.diag_text"></p>
       <ul class="hint about-list">
         <li data-i18n="about.diag_in"></li>
@@ -804,6 +808,14 @@
   </div>
 </div>
 
+<div class="modal" id="m_update" hidden>
+  <div class="mbox wide">
+    <div class="mhead"><b id="upd_title"></b><span class="grow"></span><button class="icon" data-close="m_update" data-i18n-title="lin.close_tip">✕</button></div>
+    <div class="upd-notes" id="upd_notes"></div>
+    <p class="hint" id="upd_steps"></p>
+    <div class="mfoot"><span class="grow"></span><a class="btn pri" href="https://github.com/trontronicent/reats-video-studio/releases" target="_blank" rel="noopener" data-i18n="upd.page"></a></div>
+  </div>
+</div>
 <div class="modal" id="m_errors" hidden>
   <div class="mbox wide">
     <div class="mhead"><b data-i18n="err.log_title"></b><span class="grow"></span><button class="btn sm ghost" id="m_err_clear" data-i18n="t.clear"></button><button class="icon" data-close="m_errors" data-i18n-title="lin.close_tip">✕</button></div>
@@ -929,6 +941,8 @@
 <script src="/static/menu.js"></script>
 <script src="/static/vheal.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/build.js"></script>
+<script src="/static/update.js"></script>
 <script src="/static/lastsave.js"></script>
 <script src="/static/lineage.js"></script>
 <script src="/static/lineage_tree.js"></script>

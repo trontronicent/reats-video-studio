@@ -292,6 +292,15 @@ class TestGetRoutes(ServerCase):
             with self.subTest(p=p):
                 self.assertEqual(self.json("GET", p)[0], 200)
         self.assertEqual(self.json("GET", "/api/status")[1]["version"], C.VERSION)
+        st = self.json("GET", "/api/status")[1]
+        self.assertEqual((len(st["build"]), st["stale"], st["update"]), (16, False, ""))
+
+    def test_update_routes(self):
+        with mock.patch.object(server.update_check, "state", return_value={"version": ""}):
+            self.assertEqual(self.json("GET", "/api/update")[1], {"version": ""})
+        with mock.patch.object(server.update_check, "check", return_value={"version": "1"}) as m:
+            self.assertEqual(self.json("POST", "/api/update/check", {})[1], {"version": "1"})
+        m.assert_called_once_with(force=True)
 
     def test_state_routes_merge_samples_and_log(self):
         with mock.patch.object(create, "state", return_value={"jobs": []}):

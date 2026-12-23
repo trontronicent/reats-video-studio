@@ -9,7 +9,7 @@ from common import Msg, log
 
 DIR = os.path.join(C.HERE, "editor_projects")
 LK = threading.RLock()
-SCHEMA = 1
+SCHEMA = 1                         # raise it with every new project field: an older studio must refuse the file, not trim it
 FPS_CHOICES = (12, 15, 16, 20, 23.976, 24, 25, 29.97, 30, 48, 50, 60)
 FITS = ("fit", "fill", "stretch")
 SNAP_DIVS = ("bar", "1/2", "1/4", "1/8", "1/16", "1/4T", "1/8T")     # beat grid snap resolutions (static/editor_grid.js)
@@ -55,12 +55,32 @@ def _write(pid, data):
     os.replace(tmp, f)
 
 
-def _read(pid):
+def is_newer(p):
+    """True for a project of a newer studio, whose unknown fields normalize() would drop."""
+    v = p.get("schema") if isinstance(p, dict) else None
+    return isinstance(v, (int, float)) and v > SCHEMA
+
+
+def _refuse_newer(p):
+    if is_newer(p):
+        raise Msg("err.ed_project_newer", "This project was saved by a newer version of the studio. Please update the studio to open it.")
+
+
+def peek(pid):
+    """The file as it is, without the version check: for readers that only look (the origin view)."""
     try:
         with open(_path(pid), encoding="utf8") as fh:
             p = json.load(fh)
     except (OSError, ValueError):
+        p = None
+    if not isinstance(p, dict):
         raise Msg("err.ed_project_missing", "Project not found")
+    return p
+
+
+def _read(pid):
+    p = peek(pid)
+    _refuse_newer(p)
     old = [c for c in p.get("clips") or [] if (c.get("asset") or {}).get("type") == "title" and not (c.get("title") or {}).get("wrap")]
     if old:
         import editor_titles                          # (it imports this module)
@@ -422,8 +442,10 @@ def list_projects():
                         continue
                 with open(full, encoding="utf8") as fh:
                     p = json.load(fh)
+                newer = is_newer(p)
                 summary = {"id": p["id"], "name": p.get("name", ""), "updated": p.get("updated", 0), "created": p.get("created", 0),
-                           "clips": len(p.get("clips") or []), "frames": end_frame(p), "fps": (p.get("settings") or {}).get("fps", 24)}
+                           "clips": len(p.get("clips") or []), "frames": 0 if newer else end_frame(p),
+                           "fps": (p.get("settings") or {}).get("fps", 24), "newer": newer}
                 with LK:
                     _list_cache[full] = (key, summary)
                 out.append(dict(summary))
@@ -450,15 +472,25 @@ def create(name="", settings=None):
     return p
 
 
+def _same(a, b):
+    """equal but for the bookkeeping: the same save once more, after a restart of the studio"""
+    a, b = ({k: v for k, v in p.items() if k not in ("id", "rev", "created", "updated")} for p in (a, b))
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
 def save(data, base_rev=None, force=False, by=None):
     """Store the browser's project. Conflict (someone saved in between) -> {conflict: True, project: <stored>}.
     by: see common.own_save."""
     pid = (data or {}).get("id")
+    _refuse_newer(data)
     with LK:
         cur = _read(pid)
-        if not force and base_rev is not None and int(base_rev) != int(cur.get("rev", 0)) and not C.own_save(pid, by):
-            return {"conflict": True, "project": cur}
+        have = {"ok": True, "rev": cur.get("rev", 0), "updated": cur.get("updated", 0)}
+        if C.already_have(pid, by):
+            return have
         p = normalize(data)
+        if not force and base_rev is not None and int(base_rev) != int(cur.get("rev", 0)) and not C.own_save(pid, by):
+            return have if _same(p, cur) else {"conflict": True, "project": cur}
         p.update(id=pid, created=cur.get("created", time.time()), rev=int(cur.get("rev", 0)) + 1)
         _write(pid, p)
         C.wrote(pid, by)

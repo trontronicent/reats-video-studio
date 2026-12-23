@@ -3,6 +3,23 @@
 The current version is in the `VERSION` file. It stays until the owner asks for a new one; changes made in the meantime are
 added to the entry of the current version.
 
+## 0.9.4 (pre-release)
+
+Resilience patch: updates are noticed and no longer put your work at risk.
+
+- **Copy before an update:** The first start of a new version copies libraries, projects, drafts and Limit Tester results
+  (no media files) to `backups/`. The last five copies stay. The README describes how to go back to an older version.
+- **Page and studio do not match:** After an update without a restart, a bar at the top says what to do. Until then the
+  editor keeps your changes in the browser and hands them over afterwards. If the project was changed elsewhere in the
+  meantime, your work becomes a project of its own marked "(rescued)".
+- **Last changes:** An edit made right before closing the page is kept even when the studio has stopped, for projects and
+  for the draft in Create. Several windows no longer replace each other's kept work.
+- **Projects of a newer version:** An older studio (from 0.9.4 on) refuses them with a clear message instead of dropping
+  what it does not know.
+- **New versions:** The studio asks GitHub at most once a day for a newer release and shows a dot at the version number.
+  No data from the studio is sent, and the settings have a switch for it. A new version that was unpacked one folder too
+  deep is named as well.
+
 ## 0.9.3 (pre-release)
 
 Bug fixes after a full review of the code. Updating is recommended: some of them could lose data.

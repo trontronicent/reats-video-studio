@@ -60,9 +60,12 @@ def put(data, base_rev=None, force=False, by=None, closing=False):
     if not isinstance(data, dict):
         raise Msg("err.bad_draft", "Draft must be an object")
     with LK:
+        if C.already_have("draft", by):
+            return {"stale": False, "rev": D["rev"], "saved": D["saved"]}
         if base_rev is not None and base_rev != D["rev"] and not force and not C.own_save("draft", by):
             if closing and _sig(data) != _sig(D["data"]):
                 snapshot(data, "closed")
+                C.seen("draft", by)
             return {"stale": True, "rev": D["rev"], "saved": D["saved"]}
         D["rev"] += 1
         D["data"], D["saved"] = data, time.time()
@@ -171,7 +174,7 @@ def named_rename(item_id, name):
 
 
 # ---------------------------------------------------------------- preferences (language, player loop, ...)
-PREF_DEF = {"lang": "en", "loop": False}
+PREF_DEF = {"lang": "en", "loop": False, "update_check": True}
 
 
 def prefs_get():
@@ -185,7 +188,7 @@ def prefs_set(upd):
             p[k] = upd[k]
     if not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z]{2,4})?", str(p["lang"])):
         p["lang"] = "en"
-    p["loop"] = bool(p["loop"])
+    p["loop"], p["update_check"] = bool(p["loop"]), bool(p["update_check"])
     _write(PREFS, p)
     return p
 

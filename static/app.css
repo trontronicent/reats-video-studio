@@ -52,6 +52,12 @@ button,input,select,textarea{font:inherit;color:inherit}
 /* in the editor a very wide sidebar gives way, so that monitor and inspector always keep their room */
 body.in-editor .shell{--lwe:min(var(--lw),max(180px,calc(100vw - 820px)))}
 .shell{display:grid;grid-template-columns:var(--lwe,var(--lw)) minmax(0,1fr);height:calc(100vh - 52px);position:relative}
+.build-bar{min-height:40px;display:flex;align-items:center;justify-content:center;gap:12px;padding:4px 16px;border-bottom:1px solid var(--acc-line);background:var(--acc-bg);color:var(--text);font-size:12.5px}
+.build-bar[hidden]{display:none}
+body.has-build-bar{display:flex;flex-direction:column;height:100vh}body.has-build-bar .top{flex:none}body.has-build-bar .shell{flex:1;height:auto;min-height:0}
+.ver-btn{background:none;border:0;padding:0 4px;color:inherit;font:inherit}
+.ver-btn.new{color:var(--acc);cursor:pointer}.ver-btn.new::after{content:"";display:inline-block;width:6px;height:6px;margin-left:6px;border-radius:99px;background:var(--acc);vertical-align:middle}
+.upd-notes{white-space:pre-wrap;overflow-wrap:anywhere;max-height:50vh;overflow:auto;padding:4px 0}
 .side{background:var(--bg2);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
 body.resizing{cursor:col-resize;user-select:none}body.resizing video{pointer-events:none}
 .anim .shell,.anim .create{transition:grid-template-columns .2s ease}.anim .rz{transition:left .2s ease,right .2s ease}
@@ -356,6 +362,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .lib,.libhead,#libfilters,.side-ed{display:none}.nav{display:flex;gap:8px;padding:8px 12px}.nav .lbl{display:none}.navi{width:auto}
   .create{grid-template-columns:1fr;height:auto}.cpanel{border-left:0;border-top:1px solid var(--line)}.cpb{overflow:visible}
   .tab,main{height:auto}.center{overflow:visible}
+  body.has-build-bar{display:block;height:auto}
 }
 
 /* ---- language, drafts, banners */

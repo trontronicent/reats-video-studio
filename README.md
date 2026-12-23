@@ -3,9 +3,9 @@
 [Deutsch](README.de.md)
 
 A local web app for AI video and images on Windows and Linux, built on ComfyUI and LTX 2.3.
-Everything runs on your own computer: no account, no cloud, no upload.
+Everything runs on your own computer: no account, no cloud, no upload. The daily check for new versions can be switched off.
 
-**Status: beta (0.9.3).** Things can still break. Please report what you run into
+**Status: beta (0.9.4).** Things can still break. Please report what you run into
 (see [Reporting a problem](#reporting-a-problem)).
 
 ## What it does
@@ -102,7 +102,7 @@ swap and SeedVR2 have not been tried on Linux yet.
 | For whom | quick try without Git | everyone who wants easy updates, **develop**, or **run the tests** |
 | Contains | the repository snapshot (without `.git`) | the whole repository including git history |
 | Needs | nothing extra | Git ([Git for Windows](https://git-scm.com/download/win), on Linux from the package manager) |
-| Updating | download & unpack the ZIP again | `git pull` |
+| Updating | copy the contents of the new ZIP over the folder | `git pull` |
 
 On Linux, if `./install.sh` says "Permission denied" (for example from a ZIP download), start it with `bash install.sh`.
 
@@ -134,11 +134,23 @@ Then continue with the [installation](#installation) from step 2.
 
 Your own files (library, drafts, `.env`, settings, output, models) are never part of an update.
 
-- **Git:** run `git pull` in the studio folder.
-- **ZIP download:** download the latest ZIP from GitHub and unpack it over your existing folder (allow overwriting).
+1. **Close the studio** (its window or terminal). A running studio keeps working with the old program files.
+2. Get the new version:
+   - **Git:** run `git pull` in the studio folder.
+   - **ZIP or tar.gz:** download it from the [release page](https://github.com/trontronicent/reats-video-studio/releases).
+     The archive contains a folder. Copy the **contents** of that folder over your studio folder and allow overwriting.
+     If you end up with a studio folder inside your studio folder, the copy went one level too deep.
+3. Start `install.bat` or `./install.sh` again and choose **Check & Repair Venv**. That installs new requirements and
+   refreshes the launcher.
+4. Start the studio. Read [CHANGELOG.md](CHANGELOG.md) to see what changed.
 
-Then start `install.bat` or `./install.sh` again and choose **Check & Repair Venv**. That installs new
-requirements and refreshes the launcher. Read [CHANGELOG.md](CHANGELOG.md) to see what changed.
+**New versions:** the studio asks GitHub at most once a day whether there is a newer release and then shows a dot at the
+version number. No data from the studio is sent; GitHub sees your IP address, as with every request. You can switch this
+off in the settings.
+
+**Going back:** the first start of a new version copies your libraries, projects and drafts (no media files) to
+`backups/<old version>_<date>`; the last five copies are kept. To go back, close the studio, restore the old program
+files and copy the contents of that folder over your studio folder. Changes made since then are lost.
 
 ## Running the tests (optional)
 

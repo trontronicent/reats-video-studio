@@ -3,9 +3,9 @@
 [English](README.md)
 
 Eine lokale Web-App für KI-Videos und Bilder unter Windows und Linux, gebaut auf ComfyUI und LTX 2.3.
-Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload.
+Alles läuft auf deinem eigenen Rechner: kein Konto, keine Cloud, kein Upload. Die tägliche Suche nach neuen Versionen lässt sich abschalten.
 
-**Status: Beta (0.9.3).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
+**Status: Beta (0.9.4).** Es kann noch etwas kaputtgehen. Bitte melde, worauf du stößt
 (siehe [Fehler melden](#fehler-melden)).
 
 ## Was es kann
@@ -104,7 +104,7 @@ Face Swap und SeedVR2 sind unter Linux noch nicht ausprobiert.
 | Für wen | schneller Test ohne Git | alle, die einfach per `git pull` aktualisieren, **mitentwickeln** oder **testen** wollen |
 | Enthält | den aktuellen Stand (ohne `.git`) | das komplette Repository inkl. Git-Historie |
 | Braucht | nichts extra | Git ([Git für Windows](https://git-scm.com/download/win), unter Linux aus der Paketverwaltung) |
-| Aktualisieren | neues ZIP herunterladen & drüber entpacken | `git pull` |
+| Aktualisieren | Inhalt des neuen ZIPs über den Ordner kopieren | `git pull` |
 
 Meldet `./install.sh` unter Linux „Permission denied“ (etwa nach einem ZIP-Download), startest du es mit `bash install.sh`.
 
@@ -137,11 +137,24 @@ Danach weiter wie bei der [Installation](#installation) ab Schritt 2.
 Deine eigenen Dateien (Bibliothek, Entwürfe, `.env`, Einstellungen, Ausgabe, Modelle) sind nie
 Teil eines Updates.
 
-- **Git:** im Studio-Ordner `git pull` ausführen.
-- **ZIP-Download:** das aktuelle ZIP von GitHub herunterladen und über den bestehenden Ordner entpacken (Überschreiben erlauben).
+1. **Studio beenden** (Fenster oder Terminal schließen). Ein laufendes Studio arbeitet mit den alten Programmdateien weiter.
+2. Neue Version holen:
+   - **Git:** im Studio-Ordner `git pull` ausführen.
+   - **ZIP oder tar.gz:** von der [Release-Seite](https://github.com/trontronicent/reats-video-studio/releases) herunterladen.
+     Das Archiv enthält einen Ordner. Kopiere den **Inhalt** dieses Ordners über deinen Studio-Ordner und erlaube das
+     Überschreiben. Liegt danach ein Studio-Ordner in deinem Studio-Ordner, war es eine Ebene zu tief.
+3. `install.bat` oder `./install.sh` erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
+   Abhängigkeiten und erneuert den Starter.
+4. Studio starten. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
 
-Danach `install.bat` oder `./install.sh` erneut starten und **Venv prüfen & reparieren** wählen. Das installiert neue
-Abhängigkeiten und erneuert den Starter. Was sich geändert hat, steht in [CHANGELOG.md](CHANGELOG.md).
+**Neue Versionen:** Das Studio fragt höchstens einmal am Tag bei GitHub nach einem neueren Release und zeigt dann einen
+Punkt an der Versionsnummer. Es werden keine Daten aus dem Studio gesendet, GitHub sieht wie bei jedem Aufruf deine
+IP-Adresse. In den Einstellungen lässt sich das abschalten.
+
+**Zurück zur alten Version:** Der erste Start einer neuen Version kopiert Bibliotheken, Projekte und Entwürfe (keine
+Medien) nach `backups/<alte Version>_<Datum>`, die letzten fünf Kopien bleiben. Zum Zurückgehen das Studio beenden, die
+alten Programmdateien wiederherstellen und den Inhalt dieses Ordners über den Studio-Ordner kopieren. Spätere Änderungen
+gehen dabei verloren.
 
 ## Tests ausführen (optional)
 

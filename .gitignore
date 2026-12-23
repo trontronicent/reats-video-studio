@@ -27,6 +27,7 @@ CODE_REVIEW.md
 settings.json
 settings.json.tmp
 trash/
+backups/
 docs/
 # user data and runtime files the studio or installer create (never part of a release)
 models/

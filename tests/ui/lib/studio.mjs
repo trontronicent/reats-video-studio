@@ -15,7 +15,7 @@ const MARKER = ".reats-ui-test-copy";
 
 // top-level entries of the studio folder that are user data, runtime output or not needed to run it
 const SKIP_TOP = new Set([".git", ".env", "drafts", "lib_images", "img_library", "audio_lib", "results", "screenshots",
-  "docs", "tests", "installer_testlab", "thumbs", "trash", "editor_projects", "editor_cache", "library.json",
+  "docs", "tests", "installer_testlab", "thumbs", "trash", "backups", "editor_projects", "editor_cache", "library.json",
   "image_library.json", "audio_library.json", "poses.json", "settings.json", "venv", ".venv", "models", "dist",
   ".installer_runtime", ".claude", "CODE_REVIEW.md"]);
 const SKIP_ANY = new Set(["__pycache__", "node_modules", ".pytest_cache"]);
@@ -125,7 +125,7 @@ export async function launchStudio({ lib = "fixtures", tag = "w" } = {}) {
     STUDIO_PYTHON: t.python, FFMPEG_PATH: t.ffmpeg, FFPROBE_PATH: t.ffprobe,
     STUDIO_PORT: port, COMFYUI_PORT: comfyPort, COMFYUI_DIR: comfy, COMFYUI_MANAGED: "false", COMFYUI_EXTRA_ARGS: "",
     STUDIO_OUTPUT_DIR: out, STUDIO_LANG: "en", MODEL_SEARCH_PATHS: "", FACESWAP_MODEL_DIRS: "",
-    STUDIO_FLUX_PYTHON: "",
+    STUDIO_FLUX_PYTHON: "", STUDIO_UPDATE_CHECK: "0",              // never ask GitHub from a test
   };
   fs.writeFileSync(path.join(app, ".env"), Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
   // values of the real environment would win over the .env (the studio lets OS variables override it)

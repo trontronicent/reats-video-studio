@@ -243,7 +243,7 @@ const Settings = (() => {
   }
   async function activate() {
     wire();
-    try { await Promise.all([load(), loadEnv()]); } catch (e) { toast(e.message, true); }
+    try { await Promise.all([load(), loadEnv(), Update.loadSettings()]); } catch (e) { toast(e.message, true); }
   }
   return { activate };
 })();

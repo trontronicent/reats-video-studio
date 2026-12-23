@@ -99,6 +99,29 @@ def own_save(key, by):
 
 def wrote(key, by=None):
     WRITERS[key] = _by(by)
+    seen(key, by)
+
+
+SEEN_LK = threading.Lock()
+SEEN = {}                            # (draft / project, window) -> number of the newest save of that window we have
+
+
+def seen(key, by):
+    by = _by(by)
+    if not by:
+        return
+    with SEEN_LK:                        # (projects and drafts hold different locks)
+        SEEN.pop((key, by[0]), None)          # (to the end: the oldest go first)
+        SEEN[(key, by[0])] = by[1]
+        while len(SEEN) > 1000:
+            del SEEN[next(iter(SEEN))]
+
+
+def already_have(key, by):
+    """True for the very save that came before. A closing window sends its last save and keeps it in the browser too, since it
+    cannot know whether it arrived; the kept one is handed over later and must not undo what happened in between."""
+    by = _by(by)
+    return bool(by and by[1] == SEEN.get((key, by[0])))
 
 
 def _active(j):
