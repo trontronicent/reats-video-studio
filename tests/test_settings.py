@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if HERE not in sys.path:
@@ -151,6 +152,87 @@ class TestTrash(TrashSandbox):
         os.remove(stray)
         trash.repair()
         self.assertEqual([e["name"] for e in trash.entries()], ["u_3.png"])
+
+    def old(self, name, days=100):
+        p = self.put(name)
+        os.utime(p, (time.time() - days * 86400,) * 2)
+        return p
+
+    def damage(self):
+        """the index as a power cut may leave it: the last entry is cut off"""
+        with open(trash.INDEX, encoding="utf8") as f:
+            text = f.read()
+        with open(trash.INDEX, "w", encoding="utf8") as f:
+            f.write(text[:text.rindex('"name"')])
+
+    def test_damaged_index_keeps_the_origins_when_more_is_moved(self):
+        a, b, c = self.old("u_a.png"), self.old("u_b.png"), self.old("u_c.png")
+        ids = trash.move([self.entry(a), self.entry(b)])["moved"]
+        self.damage()
+        trash.move([self.entry(c)])
+        self.assertEqual({e["name"]: e["orig"] for e in trash.entries()}, {"u_a.png": a, "u_b.png": "", "u_c.png": c})
+        self.assertEqual(trash.restore(ids[:1])["restored"], ids[:1])
+        self.assertTrue(os.path.isfile(a))
+        self.assertTrue([n for n in os.listdir(trash.DIR) if n.startswith("index.json.damaged-")])
+
+    def test_files_taken_in_again_are_not_expired(self):
+        trash.move([self.entry(self.old("u_a.png"))])
+        with open(trash.INDEX, "w") as f:
+            f.write("{broken")
+        trash.repair()
+        self.assertLess(time.time() - trash.entries()[0]["trashed"], 60)      # not the 100 days of the file
+        self.assertEqual(cleanup.plan(rules=("trash",)), [])
+
+    def test_index_that_cannot_be_written_moves_nothing(self):
+        p = self.put("u_a.png")
+        with mock.patch.object(trash.libstore, "write", side_effect=OSError("disk full")):
+            self.assertRaises(OSError, trash.move, [self.entry(p)])
+        self.assertTrue(os.path.isfile(p))
+        self.assertEqual(trash.entries(), [])
+
+    def test_stopped_while_moving_knows_every_origin(self):
+        a, b = self.put("u_a.png"), self.put("u_b.png")
+        real, n = shutil.move, []
+
+        def stop(src, dst):
+            if n:
+                raise KeyboardInterrupt
+            n.append(1)
+            return real(src, dst)
+        with mock.patch.object(trash.shutil, "move", stop):
+            self.assertRaises(KeyboardInterrupt, trash.move, [self.entry(a), self.entry(b)])
+        trash.repair()                                                        # the next start
+        self.assertEqual([(e["name"], e["orig"]) for e in trash.entries()], [("u_a.png", a)])
+        self.assertTrue(os.path.isfile(b))
+
+    def test_index_that_cannot_be_read_is_left_alone(self):
+        a, b = self.put("u_a.png"), self.put("u_b.png")
+        tid = trash.move([self.entry(a)])["moved"][0]
+        with mock.patch.object(trash, "_load", side_effect=PermissionError("locked")):
+            for call in (lambda: trash.move([self.entry(b)]), lambda: trash.restore([tid]), trash.empty, trash.repair, trash.summary,
+                         lambda: trash.forget(tid)):
+                with self.assertRaises(C.Msg) as cm:
+                    call()
+                self.assertEqual(cm.exception.key, "err.lib_blocked")
+            self.assertTrue(trash.holds("anything"))                          # unknown: nothing about it may be forgotten
+        self.assertTrue(os.path.isfile(b))
+        self.assertEqual([e["orig"] for e in trash.entries()], [a])
+
+    def test_failed_move_leaves_no_entry_and_no_half_copy(self):
+        a, b = self.put("u_a.png"), self.put("u_b.png")
+        real = shutil.move
+
+        def half(src, dst):                                                   # another drive: copied, original is in use
+            if src == a:
+                shutil.copy2(src, dst)
+                raise PermissionError("in use")
+            return real(src, dst)
+        with mock.patch.object(trash.shutil, "move", half):
+            r = trash.move([self.entry(a), self.entry(b)])
+        self.assertEqual(r["failed"], [a])
+        self.assertTrue(os.path.isfile(a))
+        self.assertEqual([e["name"] for e in trash.entries()], ["u_b.png"])
+        self.assertEqual(len(os.listdir(trash.DIR)), 2)
 
 
 import cleanup  # noqa: E402

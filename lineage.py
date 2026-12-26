@@ -7,6 +7,7 @@ audio). An edge says "child was made from / uses parent".
 import json, os, re, threading, time, urllib.parse
 
 import common as C
+import libstore
 
 ORIGINS = os.path.join(C.HERE, "drafts", "origins.json")     # draft uploads that came from somewhere (frame, timeline)
 LK = threading.Lock()
@@ -47,12 +48,19 @@ def read_origins():
         return {}
 
 
+def _origins_to_change():
+    """For writing: a damaged file is set aside first, one that cannot be read right now is left alone (OSError)."""
+    d = read_origins()
+    if not d:                                         # really empty, or only not legible?
+        d = libstore.read(ORIGINS, dict) or {}
+        if libstore.blocked(ORIGINS):
+            raise OSError("%s cannot be read" % os.path.basename(ORIGINS))
+    return d
+
+
 def _write_origins(d):
     os.makedirs(os.path.dirname(ORIGINS), exist_ok=True)
-    tmp = ORIGINS + ".tmp"
-    with open(tmp, "w", encoding="utf8") as fh:
-        json.dump(d, fh)
-    os.replace(tmp, ORIGINS)
+    libstore.write(ORIGINS, d, indent=None)
     try:
         st = os.stat(ORIGINS)
         _origins_cache["key"], _origins_cache["data"] = (ORIGINS, st.st_mtime_ns, st.st_size), dict(d)
@@ -64,7 +72,7 @@ def record_origin(name, info):
     """Remember where a draft upload came from; never lets the upload itself fail."""
     try:
         with LK:
-            d = read_origins()
+            d = _origins_to_change()
             old = d.get(name)
             if isinstance(old, dict) and all(old.get(k) == v for k, v in info.items()):
                 return                                # the same bytes from the same place again: nothing new
@@ -78,7 +86,7 @@ def prune_origins(exists):
     """Forget the origins of draft uploads that are gone (drafts.gc deletes unused ones). Returns how many."""
     try:
         with LK:
-            d = read_origins()
+            d = _origins_to_change()
             kept = {k: v for k, v in d.items() if exists(k)}
             if len(kept) != len(d):
                 _write_origins(kept)

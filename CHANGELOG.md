@@ -16,6 +16,16 @@ Resilience patch: updates are noticed and no longer put your work at risk.
   for the draft in Create. Several windows no longer replace each other's kept work.
 - **Projects of a newer version:** An older studio (from 0.9.4 on) refuses them with a clear message instead of dropping
   what it does not know.
+- **Studio trash:** An interruption while files are moved no longer costs the place they came from. From a damaged trash
+  index everything still legible is taken over, and the damaged one is kept. Files whose place is lost stay in the trash
+  for the full time instead of being deleted at the next start.
+- **Export:** A waiting export renders the project as it was when you started it. It no longer starts when the current
+  version could not be saved; renaming and duplicating a project wait for the save as well.
+- **Files in use or damaged:** Saving is tried again when a virus scanner or backup program holds a file for a moment, and
+  the start no longer fails because of it. Projects and drafts are written as safely as the libraries. A damaged project
+  stays in the list as "not readable" instead of vanishing, and a window that still has it open saves it whole again. A
+  draft that cannot be read at the start is no longer taken for an empty one.
+- **Deleting media:** Every delete dialog now names all editor projects that use the item, not only the open one.
 - **New versions:** The studio asks GitHub at most once a day for a newer release and shows a dot at the version number.
   No data from the studio is sent, and the settings have a switch for it. A new version that was unpacked one folder too
   deep is named as well.

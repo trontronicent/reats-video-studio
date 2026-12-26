@@ -47,3 +47,30 @@ test("the import menu and a card menu open and close with Esc", async ({ page })
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
 });
+
+test("deleting warns about every editor project that uses the item", async ({ page, studio }) => {
+  const get = async id => (await (await page.request.get("/api/editor/project?id=" + id)).json());
+  const src = await get(studio.ids.project), clip = src.clips.find(c => c.asset.type === "video");
+  const other = await (await page.request.post("/api/editor/project/create", { data: { name: "Other project" } })).json();
+  const kind = p => p.tracks.find(x => x.kind === "video").id;
+  await page.request.post("/api/editor/project/save", { data: { project: { ...other, clips: [{ ...clip, id: "c_other", track: kind(other), link: null }] }, base_rev: other.rev } });
+  expect((await get(other.id)).clips.length).toBe(1);
+  const msg = page.locator("#m_conf_msg"), no = page.locator("#m_conf_no");
+  try {
+    await page.evaluate(id => MediaLib.openVideoDetail(id), clip.asset.id);              // the detail view
+    await page.locator("#vmd_del").click();
+    await expect(msg).toContainText("“Other project”");
+    await expect(msg).toContainText(`“${src.name}”`);
+    await no.click();
+    await page.keyboard.press("Escape");
+    await page.locator("#ml_bulk_toggle").click();                                      // several at once
+    await page.locator("#ml_bulk_all").click();
+    await page.locator("#ml_bulk_del").click();
+    await expect(msg).toContainText("“Other project”");
+    await no.click();
+  } finally { await page.request.post("/api/editor/project/delete", { data: { id: other.id } }); }
+  await page.locator("#ml_bulk_del").click();
+  await expect(msg).toContainText(`“${src.name}”`);
+  await expect(msg).not.toContainText("Other project");
+  await no.click();
+});

@@ -1,6 +1,7 @@
 r"""Editor backend: project store, normalisation, filter graph, numpy mix and a tiny real render.
 Run:  venv\Scripts\python.exe -I video_studio\tests\test_editor.py"""
 import json, os, shutil, subprocess, sys, tempfile, unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
@@ -98,15 +99,56 @@ class Store(unittest.TestCase):
         self.assertTrue(editor.save(*sent, by=["win", 4])["conflict"])
         self.assertTrue(editor.save(*sent, by=["win", 4])["conflict"])
 
-    def test_files_that_are_no_project_are_missing_not_a_crash(self):
+    def test_a_damaged_project_stays_in_the_list_and_the_open_page_replaces_it(self):
+        good, p = editor.create("Good"), editor.create("Song \u00e4")
+        f = editor._path(p["id"])
+        with open(f, encoding="utf8") as fh:
+            text = fh.read()
+        with open(f, "w", encoding="utf8") as fh:
+            fh.write(text[:len(text) // 2])                                  # cut off by a power cut
+        bad = next(x for x in editor.list_projects() if x["id"] == p["id"])
+        self.assertEqual((bad["name"], bad["unreadable"]), ("Song \u00e4", "damaged"))
+        self.assertNotIn("unreadable", next(x for x in editor.list_projects() if x["id"] == good["id"]))
+        with mock.patch.object(editor.libstore, "write", side_effect=OSError("disk full")):
+            for _ in range(3):
+                self.assertRaises(OSError, editor.save, dict(p, markers=[]), p["rev"], by=["win", 0])
+        r = editor.save(dict(p, markers=[{"t": 5, "label": "mine"}]), p["rev"], by=["win", 1])      # tried again: works
+        self.assertEqual(r["rev"], p["rev"] + 1)
+        self.assertEqual(editor.get(p["id"])["markers"][0]["label"], "mine")
+        self.assertEqual(editor.get(p["id"])["created"], p["created"])
+        kept = [n for n in os.listdir(editor.DIR) if ".damaged-" in n]
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(len(editor.list_projects()), 2)                     # the kept file is no project of its own
+
+    def test_a_locked_project_is_not_written_over(self):
+        p = editor.create("Neu")
+        f, real = editor._path(p["id"]), open
+
+        def held(name, *a, **k):
+            if name == f:
+                raise PermissionError(13, "in use")
+            return real(name, *a, **k)
+        editor._list_cache.clear()
+        with mock.patch("builtins.open", held), mock.patch.object(editor.time, "sleep", lambda s: None):
+            self.assertEqual(editor.list_projects()[0]["unreadable"], "locked")
+            with self.assertRaises(C.Msg) as e:
+                editor.save(dict(p, markers=[{"t": 5, "label": "x"}]), p["rev"])
+            self.assertEqual(e.exception.key, "err.lib_blocked")
+        self.assertEqual(editor.get(p["id"])["markers"], [])
+
+    def test_files_that_are_no_project_are_damaged_not_a_crash(self):
         p = editor.create("Neu")
         for text in ("[]", "null", "5", "{", ""):
             with open(editor._path(p["id"]), "w", encoding="utf8") as fh:
                 fh.write(text)
             with self.assertRaises(C.Msg) as e:
                 editor.get(p["id"])
-            self.assertEqual(e.exception.key, "err.ed_project_missing")
-            editor.list_projects()
+            self.assertEqual(e.exception.key, "err.ed_project_damaged")
+            self.assertEqual(editor.list_projects()[0]["unreadable"], "damaged")
+        os.remove(editor._path(p["id"]))
+        with self.assertRaises(C.Msg) as e:
+            editor.get(p["id"])
+        self.assertEqual(e.exception.key, "err.ed_project_missing")
 
     def test_bad_ids(self):
         for bad in ("../x", "p_zz", "", None):
@@ -316,7 +358,7 @@ class Render(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_render(self):
-        j = {"id": "abcdef1234", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0}
+        j = {"id": "abcdef1234", "project": self.p, "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0}
         EX.run(j)
         e = self.create.LIB["items"][-1]
         self.assertEqual((e["id"], e["mode"], e["frames"], e["w"], e["h"]), ("abcdef1234", "edit", 60, 320, 240))
@@ -339,7 +381,7 @@ class Render(unittest.TestCase):
         editor.resolve = lambda a: {"path": None, "kind": "title"} if a["type"] == "title" else {"path": paths[a["type"]], "kind": a["type"]}
         cache, EX.CACHE = EX.CACHE, os.path.join(self.tmp, "cache")
         try:
-            j = {"id": "0123456789", "project_id": p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
+            j = {"id": "0123456789", "project": p, "project_id": p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
                  "range": [10, 40], "preview": False}
             EX.run(j)
             e = self.create.LIB["items"][-1]
@@ -366,7 +408,7 @@ class Render(unittest.TestCase):
         self.assertEqual(len(p["transitions"]), 3)
         p["id"] = "p_bbbbbbbbbbbb"
         editor.get = lambda pid: p
-        j = {"id": "fedcba4321", "project_id": p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0}
+        j = {"id": "fedcba4321", "project": p, "project_id": p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0}
         EX.run(j)
         out = os.path.join(self.tmp, self.create.LIB["items"][-1]["file"])
         info = json.loads(subprocess.check_output([C.find_bin("ffprobe"), "-v", "quiet", "-print_format", "json", "-count_frames", "-show_streams", out]))
@@ -383,7 +425,7 @@ class Render(unittest.TestCase):
                 open(f, "wb").close()
                 os.utime(f, (1000 + k, 1000 + k))
             n = len(self.create.LIB["items"])
-            j = {"id": "a1b2c3d4e5", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
+            j = {"id": "a1b2c3d4e5", "project": self.p, "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
                  "range": [0, 24], "preview": True}
             EX.run(j)
             self.assertEqual(len(self.create.LIB["items"]), n)           # a preview is no library item
@@ -401,7 +443,7 @@ class Render(unittest.TestCase):
         cache, EX.CACHE = EX.CACHE, os.path.join(self.tmp, "cache")
         os.makedirs(EX.CACHE)
         try:
-            j = {"id": "c0c0c0c0c0", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": True, "pct": 0, "t0": 0}
+            j = {"id": "c0c0c0c0c0", "project": self.p, "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": True, "pct": 0, "t0": 0}
             with self.assertRaises(C.Msg) as e:
                 EX.run(j)
             self.assertEqual(e.exception.key, "ed.cancelled")
@@ -411,7 +453,7 @@ class Render(unittest.TestCase):
             EX.CACHE = cache
 
     def test_range_behind_the_end_and_empty_timeline(self):
-        j = {"id": "d0d0d0d0d0", "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
+        j = {"id": "d0d0d0d0d0", "project": self.p, "project_id": self.p["id"], "crf": 30, "preset": "veryfast", "cancel": False, "pct": 0, "t0": 0,
              "range": [500, 600]}
         with self.assertRaises(C.Msg) as e:
             EX.run(j)
@@ -472,6 +514,31 @@ class Jobs(unittest.TestCase):
         self.assertEqual((c["status"], c["cancel"]), ("ok", False))
         EX.JOBS[1]["proc"] = type("Broken", (), {"terminate": lambda self: 1 / 0})()
         EX.cancel(r)                                                    # a process that fails to stop is not an error
+
+    def test_a_waiting_export_keeps_the_project_as_it_was(self):
+        stored = {"id": "p1", "name": "then"}
+        editor.get = lambda pid: dict(stored)
+        a, b = EX.submit("p1")["id"], EX.submit("p1")["id"]
+        stored["name"] = "changed later"
+        seen = []
+
+        def look(p):
+            seen.append(p["name"])
+            raise C.Msg("err.ed_overlap", "stop here")
+        with mock.patch.object(editor, "overlaps", look):
+            self.assertRaises(C.Msg, EX.run, EX.JOBS[0])
+        self.assertEqual(seen, ["then"])
+        self.assertNotIn("project", EX.state()["jobs"][0])
+        EX.cancel(b)
+        self.assertIsNone(EX.JOBS[1]["project"])                          # not kept longer than needed
+        self.assertTrue(C.acquire("editor"))                              # the worker had just taken it
+        EX.process(EX.JOBS[1])
+        self.assertEqual(EX.JOBS[1]["status"], "cancelled")
+        self.assertTrue(C.acquire("editor"))
+        EX.run = lambda j: None
+        EX.process(EX.JOBS[0])
+        self.assertIsNone(EX.JOBS[0]["project"])
+        self.assertEqual((EX.JOBS[0]["id"], EX.JOBS[0]["status"]), (a, "ok"))
 
     def run_job(self, effect, cancel=False):
         def fake(j):

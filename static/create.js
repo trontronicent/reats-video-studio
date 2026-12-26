@@ -1511,7 +1511,7 @@ const Create = (() => {
     syncUpscaleBox();
     if ($("d_prompt")) $("d_prompt").onclick = () => { $("c_prompt").value = p.prompt; onInput(); toast(t("detail.prompt_taken")); };
     if ($("d_seed")) $("d_seed").onclick = () => { $("c_seed").value = it.seed; $("c_seed_random").checked = false; onInput(); toast(t("detail.seed_taken", { s: it.seed })); };
-    $("d_del").onclick = async () => { if ((await App.confirm(t("detail.confirm_remove"), t("detail.remove"), t("detail.remove")))) { await post("/api/library/delete", { id: it.id }); selId = null; App.reloadLib(); } };
+    $("d_del").onclick = async () => { if ((await App.confirm(t("detail.confirm_remove") + await Lineage.usedNote(["video:" + it.id]), t("detail.remove"), t("detail.remove")))) { await post("/api/library/delete", { id: it.id }); selId = null; App.reloadLib(); } };
     if ($("d_cp_user")) $("d_cp_user").onclick = () => copy(user);
     if (opt) {
       $("d_cp_opt").onclick = () => copy(opt);
@@ -1584,7 +1584,7 @@ const Create = (() => {
   }
   async function removeRejected() {
     const n = App.nav(selId), rej = n.stack.filter(i => i.rating === -1); if (!rej.length) return;
-    if (!(await App.confirm(t("detail.confirm_remove_rejected", { n: rej.length }), t("detail.remove"), t("detail.remove")))) return;
+    if (!(await App.confirm(t("detail.confirm_remove_rejected", { n: rej.length }) + await Lineage.usedNote(rej.map(i => "video:" + i.id)), t("detail.remove"), t("detail.remove")))) return;
     const cur = App.getLib().find(i => i.id === selId), keep = n.stack.find(i => i.rating !== -1);
     if (cur && cur.rating === -1 && keep) App.select(keep.id);
     await App.removeMany(rej.map(i => i.id));

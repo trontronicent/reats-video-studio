@@ -721,7 +721,8 @@ def submit(pid, opts=None):
     j = {"id": uuid.uuid4().hex[:10], "project_id": pid, "name": p["name"], "status": "queued", "label": "ed.ph_wait", "pct": 0,
          "crf": int(editor._num(o.get("crf"), 10, 35, 18)), "preset": o.get("preset") if o.get("preset") in ("veryfast", "fast", "medium", "slow") else "medium",
          "range": _range(o.get("range")), "preview": bool(o.get("preview")),
-         "cancel": False, "proc": None, "t_submit": time.time()}
+         "cancel": False, "proc": None, "t_submit": time.time(),
+         "project": p}                       # as it is now: later changes (or deleting it) do not reach a waiting export
     with COND:
         JOBS.append(j)
         C.trim_jobs(JOBS, 30)
@@ -735,7 +736,7 @@ def cancel(jid):
             if j["id"] == jid and j["status"] in ("queued", "running"):
                 j["cancel"] = True
                 if j["status"] == "queued":
-                    j.update(status="cancelled", label="job.s_cancelled")
+                    j.update(status="cancelled", label="job.s_cancelled", project=None)
                 elif j.get("proc"):
                     try:
                         j["proc"].terminate()
@@ -883,7 +884,9 @@ def _still(p, assets, f):
 def run(j):
     import numpy as np
     import create
-    p = editor.get(j["project_id"])
+    p = j["project"]
+    if p is None:                            # cancelled at the very moment the worker took it
+        raise Msg("ed.cancelled", "Cancelled")
     if editor.overlaps(p):
         raise Msg("err.ed_overlap", "Clips overlap on a track")
     s = p["settings"]
@@ -1016,7 +1019,7 @@ def process(j):
         j.update(status="error", label="job.s_error", error={"key": "err.generic", "text": "{m}", "params": {"m": str(e)[:300]}})
         log("editor export %s error: %s" % (j["id"], e))
     finally:
-        j["proc"] = None
+        j["proc"] = j["project"] = None
         j["t1"] = time.time()
         j["wall_s"] = round(j["t1"] - j.get("t0", j["t1"]), 1)
         C.release("editor")

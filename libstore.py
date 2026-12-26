@@ -72,14 +72,22 @@ def read(path, kinds, tries=5):
     return _block(path, err)
 
 
-def write(path, data, indent=1):
-    """Complete on disk before it replaces the old file, so a power cut leaves the old or the new one, never half of it."""
+def write(path, data, indent=1, tries=5):
+    """Complete on disk before it replaces the old file, so a power cut leaves the old or the new one, never half of it.
+    Windows refuses to replace a file that a virus scanner or backup program holds: tried again, as in read()."""
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf8") as f:
-        json.dump(data, f, indent=indent, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    for n in range(tries):
+        try:
+            with open(tmp, "w", encoding="utf8") as f:
+                json.dump(data, f, indent=indent, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if n == tries - 1:
+                raise
+            time.sleep(0.2)
 
 
 def merged(disk, mine):

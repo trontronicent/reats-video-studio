@@ -398,7 +398,7 @@ const MediaLib = (() => {
       if (b.isConnected) b.disabled = false;
     };
     $("vmd_del").onclick = async () => {
-      if (!(await App.confirm(t("detail.confirm_remove"), t("detail.remove"), t("detail.remove")))) return;
+      if (!(await App.confirm(t("detail.confirm_remove") + await Lineage.usedNote(["video:" + it.id]), t("detail.remove"), t("detail.remove")))) return;
       await App.removeMany([it.id]);
       m.hidden = true;
     };
@@ -541,7 +541,7 @@ const MediaLib = (() => {
     };
 
     $("ml_bulk_del").onclick = async () => {
-      if (!bulkKeys.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkKeys.size }), t("detail.remove"), t("detail.remove")))) return;
+      if (!bulkKeys.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkKeys.size }) + await Lineage.usedNote([...bulkKeys].map(k => ({ v: "video:", i: "image:", a: "audio:" }[k[0]] + k.slice(2)))), t("detail.remove"), t("detail.remove")))) return;
       const { vids, imgs, auds } = splitKeys();
       try {
         if (vids.length) await post("/api/library/bulk", { action: "delete", ids: vids });

@@ -135,7 +135,7 @@ def restore(ids):
     """trash.restore, but history entries only while they fit into history_keep: a restored entry is the oldest one, so
     the next snapshot() would cut it again, for good. Those stay in the trash and are reported in history_full."""
     ids = [i for i in ids if isinstance(i, str)]
-    hist = [e["id"] for e in trash.entries() if e["id"] in ids and e.get("rule") == "history"]
+    hist = [e["id"] for e in trash.summary()["items"] if e["id"] in ids and e.get("rule") == "history"]
     blocked = []
     keep = settings.limits()["history_keep"]
     if hist and not settings.never(keep) and len(glob.glob(os.path.join(drafts.HIST, "*.json"))) + len(hist) > keep:

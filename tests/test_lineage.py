@@ -151,8 +151,10 @@ class T(unittest.TestCase):
                         mock.patch.object(lineage.C, "log") as log:
                     lineage.record_origin("u_a.png", {"video": "a" * 10})
                     self.assertEqual(lineage.prune_origins(lambda n: False), 0)
-                self.assertEqual(log.call_count, 1)                       # prune found nothing to write
-                os.remove(path)
+                own = [c for c in log.call_args_list if c.args[0].startswith("lineage:")]
+                self.assertEqual(len(own), 1)                             # prune found nothing to write
+                self.assertFalse(os.path.exists(path))                    # the damaged one was kept aside, not written over
+                self.assertEqual(len(lineage.libstore.damaged_copies(path)), 1)
                 real_stat = os.stat
 
                 def stat_fails_for_origins(p, *a, **k):

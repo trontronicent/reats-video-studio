@@ -136,6 +136,63 @@ test("a failed save is tried again by itself", async ({ page, studio }) => {
   expect(await stored(page, studio.ids.project)).toBe("retry");
 });
 
+/** counts export requests without rendering anything */
+async function countExports(page) {
+  const calls = [];
+  await page.route("**/api/editor/export", r => { calls.push(r.request().postDataJSON()); return r.fulfill({ json: { id: "none" } }); });
+  return calls;
+}
+const NOT_DONE = "the studio does not have the version you edited here";
+
+test("no export of an older version when saving fails, and it works again afterwards", async ({ page, studio }) => {
+  page.allowConsole(/project\/save/);
+  const calls = await countExports(page), before = (await (await page.request.get("/api/editor/projects")).json()).items.length;
+  let down = true;
+  await page.route("**/api/editor/project/save", r => (down ? r.fulfill({ status: 500, json: { error: "disk full" } }) : r.continue()));
+  await mark(page, "unsaved");
+  await page.locator("#ed_export").click();
+  await expect(page.locator(".toast.err", { hasText: NOT_DONE })).toBeVisible();
+  await page.locator("#ed_export").click();                                             // a second click says so too
+  await expect(page.locator(".toast.err", { hasText: NOT_DONE })).toHaveCount(2);
+  await page.evaluate(() => Editor.api.duplicateProject());                                                // a copy would be the older version as well
+  await expect(page.locator(".toast.err", { hasText: NOT_DONE })).toHaveCount(3);
+  expect((await (await page.request.get("/api/editor/projects")).json()).items.length).toBe(before);
+  expect(calls.length).toBe(0);
+  down = false;
+  await page.locator("#ed_export").click();
+  await expect.poll(() => calls.length).toBe(1);
+  expect(await stored(page, studio.ids.project)).toBe("unsaved");
+});
+
+test("no export when another window changed the project meanwhile", async ({ page, studio }) => {
+  const calls = await countExports(page), id = studio.ids.project;
+  await mark(page, "mine first");
+  await expect.poll(() => stored(page, id)).toBe("mine first");
+  await expect(page.locator("#ed_saved")).toHaveText("saved");
+  const p = await (await page.request.get("/api/editor/project?id=" + id)).json();
+  p.markers = [{ t: 5, label: "other window" }];
+  await page.request.post("/api/editor/project/save", { data: { project: p, base_rev: p.rev } });
+  await mark(page, "mine second");
+  await page.locator("#ed_export").click();
+  await expect(page.locator(".toast.err", { hasText: NOT_DONE })).toBeVisible();
+  expect(calls.length).toBe(0);
+  await page.locator("#ed_export").click();                                             // the loaded version was seen: now it goes
+  await expect.poll(() => calls.length).toBe(1);
+});
+
+test("an edit made while the export saves is part of it", async ({ page, studio }) => {
+  const calls = await countExports(page);
+  let first = true;
+  await page.route("**/api/editor/project/save", async r => {
+    if (first) { first = false; await page.evaluate(() => { Editor.api.commit(p => { p.markers = [{ t: 5, label: "late" }]; return true; }); }); }
+    await r.continue();
+  });
+  await mark(page, "early");
+  await page.locator("#ed_export").click();
+  await expect.poll(() => calls.length).toBe(1);
+  expect(await stored(page, studio.ids.project)).toBe("late");
+});
+
 test("closing the page keeps the last change, also when it is too big for a beacon", async ({ app, page, studio }) => {
   const id = studio.ids.project;
   await mark(page, "small");                                  // reloaded before the autosave's 600 ms

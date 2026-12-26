@@ -9,6 +9,18 @@ const Lineage = (() => {
   const past = [];                       // places to go back to, newest last
   const listeners = [];
 
+  /** a sentence for a delete dialog when editor projects, open or not, use any of these items ("video:ID", ...), else "" */
+  async function usedNote(keys) {
+    try { adopt(await get("/api/lineage")); } catch (e) { }                // offline: what is known so far
+    const names = new Map();
+    for (const k of keys) for (const e of children(k)) if (e.c.startsWith("project:")) names.set(e.c, name(e.c));
+    const p = Editor.api.proj();                                           // the open one may have clips that are not saved yet
+    if (p && p.clips.some(c => keys.includes(`${c.asset.type.replace("video_audio", "video")}:${c.asset.id}`))) names.set("project:" + p.id, p.name);
+    const all = [...names.values()].map(n => (I18N.lang() === "de" ? `„${n}“` : `“${n}”`));
+    if (!all.length) return "";
+    return " " + t("act.used_in", { projects: all.slice(0, 4).join(", ") + (all.length > 4 ? ` +${all.length - 4}` : "") });
+  }
+
   const ICON = { video: "▶", image: "▣", audio: "♪", project: "✂", upload: "▣", sound: "♪" };
   const ready = () => !!nodes;
   const node = key => (nodes && nodes[key]) || null;
@@ -394,6 +406,6 @@ const Lineage = (() => {
     invalidate();
   }
 
-  return { init, invalidate, load, ready, node, parents, children, name, kindName, role, detail, thumbHtml, menuFor, entries, open, openProject,
+  return { init, invalidate, load, usedNote, ready, node, parents, children, name, kindName, role, detail, thumbHtml, menuFor, entries, open, openProject,
     revealMedia, revealImages, zoom, fill, keyForFile, sourceVideo, back, remember, closeModals, onChange: f => listeners.push(f), ICON };
 })();

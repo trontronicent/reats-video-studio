@@ -31,13 +31,8 @@ const Actions = (() => {
     return [{ label: t("send.editor"), icon: "✂", items: () => [{ head: Editor.projectName() || t("send.new_project") }, ...base, ...trackItems(asset)] }];
   }
 
-  /** a warning line when the open editor project uses the item: removing it would leave clips offline */
-  function used(id) {
-    const n = Editor.uses(id);
-    return n ? " " + t("act.used_in", { n, project: Editor.projectName() }) : "";
-  }
   async function removeVideo(it) {
-    if (await App.confirm(t("act.confirm_remove", { name: it.title || it.id }) + used(it.id), t("detail.remove"), t("detail.remove"))) App.removeMany([it.id]);
+    if (await App.confirm(t("act.confirm_remove", { name: it.title || it.id }) + await Lineage.usedNote(["video:" + it.id]), t("detail.remove"), t("detail.remove"))) App.removeMany([it.id]);
   }
 
   function video(id) {
@@ -90,7 +85,7 @@ const Actions = (() => {
       ...Lineage.entries("image:" + id),
       "-",
       { label: t("detail.remove"), icon: "svg:trash", danger: true, run: async () => {
-        if (!(await App.confirm(t("img.confirm_delete") + used(id), t("detail.remove"), t("detail.remove")))) return;
+        if (!(await App.confirm(t("img.confirm_delete") + await Lineage.usedNote(["image:" + id]), t("detail.remove"), t("detail.remove")))) return;
         try { await post("/api/images/delete", { id }); await Images.reloadLib(); App.libsChanged(); } catch (e) { toast(e.message, true); }
       } },
     ] };
@@ -120,7 +115,7 @@ const Actions = (() => {
       ...Lineage.entries("audio:" + id),
       "-",
       { label: t("detail.remove"), icon: "svg:trash", danger: true, run: async () => {
-        if (!(await App.confirm(t("aud.confirm_delete") + used(id), t("detail.remove"), t("detail.remove")))) return;
+        if (!(await App.confirm(t("aud.confirm_delete") + await Lineage.usedNote(["audio:" + id]), t("detail.remove"), t("detail.remove")))) return;
         try { await AudioLib.removeMany([id]); App.libsChanged(); } catch (e) { toast(e.message, true); }
       } },
     ] };

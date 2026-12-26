@@ -408,6 +408,22 @@ test("a finished video waits for its place while saving is paused", async ({ app
   await expect.poll(async () => (await stored(page, id)).clips.length, { timeout: 15_000 }).toBeGreaterThan(0);
 });
 
+test("a damaged project is named in the list and heals from the page that has it open", async ({ app, page, context, studio }) => {
+  const file = path.join(studio.app, "editor_projects", id + ".json"), whole = fs.readFileSync(file, "utf8");
+  await openProject(app, page, id);                                     // it is the last project opened
+  fs.writeFileSync(file, whole.slice(0, whole.length / 2));
+  const other = await context.newPage();                                // a second window starts now
+  await other.goto(studio.url);
+  await other.waitForFunction(pid => Editor.api.proj() && Editor.api.proj().id !== pid, id);
+  await expect(other.locator(".toast.err", { hasText: "you opened last" })).toBeVisible();
+  await expect(other.locator(`#ed_proj option[value="${id}"]`)).toHaveText("Update test (not readable)");
+  await other.close();
+  await addTitle(page);
+  await expect(page.locator("#ed_saved")).toHaveText("saved");
+  expect((await stored(page, id)).clips.length).toBe(1);
+  expect(fs.readdirSync(path.dirname(file)).filter(n => n.startsWith(id + ".json.damaged-")).length).toBe(1);
+});
+
 test("a project of a newer version is named, not opened, and stays untouched", async ({ app, page, studio }) => {
   const file = path.join(studio.app, "editor_projects", id + ".json");
   const raw = JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), schema: 99, future: { x: 1 } });

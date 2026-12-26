@@ -3,6 +3,7 @@ history, named drafts, preferences, uploaded source images and the image fitting
 import base64, glob, hashlib, io, json, os, re, shutil, subprocess, time, uuid
 
 import common as C
+import libstore
 import platform_compat as PC
 from common import LK, Msg, log
 
@@ -23,10 +24,7 @@ FIT_DEF = {"mode": "fill", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0, "rot": 0, "pa
 
 def _write(path, obj):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf8") as f:
-        json.dump(obj, f, ensure_ascii=False)
-    os.replace(tmp, path)
+    libstore.write(path, obj, indent=None)
 
 
 def _read(path, default=None):
@@ -37,8 +35,8 @@ def _read(path, default=None):
         return default
 
 
-def load():
-    d = _read(CUR)
+def load(tries=5):
+    d = libstore.read(CUR, dict, tries)
     if d:
         D.update(rev=d.get("rev", 0), data=d.get("data", {}), saved=d.get("saved", 0.0))
         D["snap_sig"] = _sig(D["data"])
@@ -49,8 +47,17 @@ def _sig(data):
     return hashlib.sha1(json.dumps(keep, sort_keys=True).encode()).hexdigest()
 
 
+def _readable():
+    """A draft that could not be read at the start is not an empty one: read it now, or change nothing."""
+    if libstore.blocked(CUR):
+        load(tries=1)
+        if libstore.blocked(CUR):
+            raise Msg("err.lib_blocked", "{name} cannot be read. Nothing is written to it until it can be read again.", name="drafts/current.json")
+
+
 def get():
     with LK:
+        _readable()
         return {"rev": D["rev"], "data": D["data"], "saved": D["saved"]}
 
 
@@ -60,6 +67,7 @@ def put(data, base_rev=None, force=False, by=None, closing=False):
     if not isinstance(data, dict):
         raise Msg("err.bad_draft", "Draft must be an object")
     with LK:
+        _readable()
         if C.already_have("draft", by):
             return {"stale": False, "rev": D["rev"], "saved": D["saved"]}
         if base_rev is not None and base_rev != D["rev"] and not force and not C.own_save("draft", by):

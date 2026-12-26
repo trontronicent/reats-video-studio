@@ -2,9 +2,10 @@
 
 Time is always in integer frames at the project fps. A clip shows source frames [src_in, src_out) of its asset (source time
 = frame / project fps) starting at timeline frame `start`. Tracks are listed top to bottom; the lowest video track is the base."""
-import json, math, os, re, threading, time, uuid
+import filecmp, json, math, os, re, shutil, threading, time, uuid
 
 import common as C
+import libstore
 from common import Msg, log
 
 DIR = os.path.join(C.HERE, "editor_projects")
@@ -37,6 +38,7 @@ IMAGE_DEF_S = 3.0
 XF_TYPES = ("fade", "dissolve", "fadeblack", "fadewhite", "wipeleft", "wiperight", "wipeup", "wipedown", "slideleft", "slideright",
             "slideup", "slidedown", "circleopen", "circleclose", "radial", "smoothleft", "smoothright", "pixelize", "zoomin", "hblur")
 AUDIO_XF = "crossfade"
+DAMAGED = "err.ed_project_damaged"
 MAX_FRAMES = 60 * 60 * 60          # 1 h at 60 fps
 
 
@@ -48,11 +50,7 @@ def _path(pid):
 
 def _write(pid, data):
     os.makedirs(DIR, exist_ok=True)
-    f = _path(pid)
-    tmp = f + ".tmp"
-    with open(tmp, "w", encoding="utf8") as fh:
-        json.dump(data, fh, indent=1, ensure_ascii=False)
-    os.replace(tmp, f)
+    libstore.write(_path(pid), data)
 
 
 def is_newer(p):
@@ -68,14 +66,46 @@ def _refuse_newer(p):
 
 def peek(pid):
     """The file as it is, without the version check: for readers that only look (the origin view)."""
-    try:
-        with open(_path(pid), encoding="utf8") as fh:
-            p = json.load(fh)
-    except (OSError, ValueError):
-        p = None
+    f = _path(pid)
+    for n in range(3):
+        try:
+            with open(f, encoding="utf8") as fh:
+                p = json.load(fh)
+            break
+        except FileNotFoundError:
+            raise Msg("err.ed_project_missing", "Project not found")
+        except ValueError:
+            p = None
+            break
+        except OSError:                                   # held by a virus scanner or backup program
+            if n == 2:
+                raise Msg("err.lib_blocked", "{name} cannot be read. Nothing is written to it until it can be read again.", name=os.path.basename(f))
+            time.sleep(0.2)
     if not isinstance(p, dict):
-        raise Msg("err.ed_project_missing", "Project not found")
+        raise Msg(DAMAGED, "The project file {name} is damaged. It is kept, and an older copy may be in the backups folder.", name=os.path.basename(f))
     return p
+
+
+def _unreadable(full, st, why):
+    """The list entry of a project that is there but cannot be read: it must not just vanish from the list."""
+    pid, name = os.path.basename(full)[:-5], ""
+    try:
+        with open(full, encoding="utf8", errors="replace") as fh:
+            m = re.search(r'^ "name": (".*"),?$', fh.read(5000), re.M)       # near the top, often still legible
+        name = str(json.loads(m.group(1))) if m else ""
+    except (OSError, ValueError):
+        pass
+    return {"id": pid, "name": name or pid, "updated": st.st_mtime, "created": st.st_mtime, "clips": 0, "frames": 0, "fps": 24,
+            "newer": False, "unreadable": why}
+
+
+def _damaged_aside(pid):
+    f = _path(pid)
+    if any(filecmp.cmp(f, c, shallow=False) for c in libstore.damaged_copies(f)):
+        return                         # kept by an earlier try
+    dst = "%s.damaged-%s-%s" % (f, time.strftime("%Y%m%d-%H%M%S"), uuid.uuid4().hex[:4])
+    shutil.copyfile(f, dst)            # a copy: if the new version cannot be written, the project is still there to try again
+    log("editor: damaged project file kept as %s" % os.path.basename(dst))
 
 
 def _read(pid):
@@ -430,7 +460,7 @@ def list_projects():
         for f in os.listdir(DIR):
             if not f.endswith(".json"):
                 continue
-            full = os.path.join(DIR, f)
+            full, st = os.path.join(DIR, f), None
             seen.add(full)
             try:
                 st = os.stat(full)
@@ -449,8 +479,9 @@ def list_projects():
                 with LK:
                     _list_cache[full] = (key, summary)
                 out.append(dict(summary))
-            except Exception:
-                continue
+            except Exception as e:
+                if st and re.fullmatch(r"p_[0-9a-f]{12}\.json", f):
+                    out.append(_unreadable(full, st, "locked" if isinstance(e, OSError) else "damaged"))
         with LK:
             for k in list(_list_cache):
                 if k not in seen:
@@ -484,7 +515,14 @@ def save(data, base_rev=None, force=False, by=None):
     pid = (data or {}).get("id")
     _refuse_newer(data)
     with LK:
-        cur = _read(pid)
+        damaged = False
+        try:
+            cur = _read(pid)
+        except Msg as e:
+            if e.key != DAMAGED:
+                raise
+            # the browser still has the whole project: it takes the place of the damaged file, which is kept
+            damaged, cur = True, {"rev": int(base_rev or 0), "created": data.get("created") or time.time()}
         have = {"ok": True, "rev": cur.get("rev", 0), "updated": cur.get("updated", 0)}
         if C.already_have(pid, by):
             return have
@@ -492,6 +530,8 @@ def save(data, base_rev=None, force=False, by=None):
         if not force and base_rev is not None and int(base_rev) != int(cur.get("rev", 0)) and not C.own_save(pid, by):
             return have if _same(p, cur) else {"conflict": True, "project": cur}
         p.update(id=pid, created=cur.get("created", time.time()), rev=int(cur.get("rev", 0)) + 1)
+        if damaged:
+            _damaged_aside(pid)
         _write(pid, p)
         C.wrote(pid, by)
     return {"ok": True, "rev": p["rev"], "updated": p["updated"]}

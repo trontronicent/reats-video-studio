@@ -199,7 +199,7 @@ const AudioLib = (() => {
       finally { if (b.isConnected) { b.disabled = false; b.textContent = t("aud.analyze"); } }
     };
     $("amd_del").onclick = async () => {
-      if (!(await App.confirm(t("aud.confirm_delete"), t("detail.remove"), t("detail.remove")))) return;
+      if (!(await App.confirm(t("aud.confirm_delete") + await Lineage.usedNote(["audio:" + id]), t("detail.remove"), t("detail.remove")))) return;
       try { await removeMany([id]); m.hidden = true; } catch (e) { toast(e.message, true); }
     };
     const vl = $("amd_vid");

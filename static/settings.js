@@ -93,7 +93,13 @@ const Settings = (() => {
     return Date.now() / 1000 - ts < 90 ? a : t("set.trash_age", { t: a });       // never "vor gerade eben"
   }
   async function loadTrash() {
-    const tr = await get("/api/trash");
+    let tr;
+    try { tr = await get("/api/trash"); }
+    catch (e) {                                                          // not "empty": its index cannot be read right now
+      $("set_trash_head").textContent = ""; $("set_restore").disabled = $("set_empty").disabled = true;
+      $("set_trash_list").innerHTML = `<p class="hint">${esc(e.message)}</p>`;
+      return null;
+    }
     $("set_trash_head").textContent = t("set.trash_head", { n: tr.count, mb: mb(tr.mb, tr.count) });
     $("set_trash_list").innerHTML = tr.count ? `<div class="set-trash">${tr.items.map(e =>
       `<label title="${esc(t("set.trash_pick_tip"))}"><input type="checkbox" data-id="${esc(e.id)}" ${e.restorable ? "" : "disabled"}>
@@ -116,8 +122,8 @@ const Settings = (() => {
     await loadTrash();
   }
   async function emptyTrash() {
-    const tr = await get("/api/trash");
-    if (!tr.count || !await App.confirm(t("set.trash_empty_q", { n: tr.count, mb: mb(tr.mb, tr.count) }), t("set.trash_empty"), t("set.trash_empty_ok"))) return;
+    const tr = await get("/api/trash").catch(e => { toast(e.message, true); return null; });
+    if (!tr || !tr.count || !await App.confirm(t("set.trash_empty_q", { n: tr.count, mb: mb(tr.mb, tr.count) }), t("set.trash_empty"), t("set.trash_empty_ok"))) return;
     try { await post("/api/trash/empty", {}); } catch (e) { toast(e.message, true); }
     await loadTrash();
   }

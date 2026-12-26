@@ -13,6 +13,7 @@ import editor_export
 import image_gen
 import img_library
 import libstore
+import lineage  # noqa: E402
 import pose
 import settings
 import video_import
@@ -150,6 +151,92 @@ class TestLibraries(Case):
         self.put(pose.LIB_FILE, "[{")
         self.assertEqual(pose.library()["items"], [])
         self.assertEqual(len(libstore.damaged_copies(pose.LIB_FILE)), 1)
+
+
+class TestHeldFiles(Case):
+    """A virus scanner or backup program holds a file for a moment, or for longer."""
+    def holding(self, times):
+        real, n = os.replace, []
+
+        def fake(a, b):
+            n.append(1)
+            if len(n) <= times:
+                raise PermissionError(13, "in use")
+            return real(a, b)
+        return mock.patch.object(libstore.os, "replace", fake)
+
+    def test_a_write_is_tried_again(self):
+        libstore.write(create.LIB_FILE, [1])
+        with self.holding(3):
+            libstore.write(create.LIB_FILE, [1, 2])
+        self.assertEqual(self.get(create.LIB_FILE), [1, 2])
+        with self.holding(99):
+            self.assertRaises(PermissionError, libstore.write, create.LIB_FILE, [3])
+        self.assertEqual(self.get(create.LIB_FILE), [1, 2])
+
+    def test_a_full_disk_is_reported_at_once(self):
+        n = []
+
+        def full(a, b):
+            n.append(1)
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(libstore.os, "replace", full):
+            self.assertRaises(OSError, libstore.write, create.LIB_FILE, [1])
+        self.assertEqual(len(n), 1)
+
+    def test_the_start_survives_corrections_that_cannot_be_saved(self):
+        self.put(img_library.LIB_FILE, {"version": 2, "categories": [], "items": [{"id": "i", "file": "x.png", "category": "gone", "thumb": "t"}]})
+        with self.holding(99):
+            img_library.load()
+        self.assertEqual([i["category"] for i in img_library.STATE["items"]], ["generated"])
+
+    def origins(self):
+        self.patch(lineage, "ORIGINS", os.path.join(self.td, "origins.json"))
+        self.patch(lineage, "_origins_cache", {"key": None, "data": {}})
+        lineage.record_origin("u_1", {"video": "v", "sec": 1})
+        lineage._origins_cache["key"] = None
+        return lineage.ORIGINS
+
+    def test_origins_that_cannot_be_read_are_not_written_over(self):
+        f = self.origins()
+        with self.locked(f):
+            lineage.record_origin("u_2", {"video": "v", "sec": 2})
+            self.assertEqual(lineage.prune_origins(lambda n: False), 0)
+        self.assertEqual(list(self.get(f)), ["u_1"])
+        lineage.record_origin("u_2", {"video": "v", "sec": 2})
+        self.assertEqual(list(self.get(f)), ["u_1", "u_2"])
+
+    def test_damaged_origins_are_kept_aside(self):
+        f = self.origins()
+        self.put(f, '{"u_1": {"vid')
+        lineage.record_origin("u_2", {"video": "v", "sec": 2})
+        self.assertEqual(list(self.get(f)), ["u_2"])
+        self.assertEqual(len(libstore.damaged_copies(f)), 1)
+
+    def draft(self):
+        self.patch(drafts, "CUR", os.path.join(self.td, "current.json"))
+        self.patch(drafts, "HIST", os.path.join(self.td, "hist"))
+        self.patch(drafts, "D", {"rev": 0, "data": {}, "saved": 0.0, "snap_t": 0.0, "snap_sig": ""})
+        self.put(drafts.CUR, {"rev": 7, "data": {"prompt": "long work"}, "saved": 1.0})
+
+    def test_a_draft_locked_at_the_start_is_no_empty_draft(self):
+        self.draft()
+        with self.locked(drafts.CUR):
+            drafts.load()
+            for call in (drafts.get, lambda: drafts.put({"prompt": "x"}, 0), lambda: drafts.put({"prompt": "x"}, 0, force=True)):
+                with self.assertRaises(C.Msg) as e:
+                    call()
+                self.assertEqual(e.exception.key, "err.lib_blocked")
+        self.assertTrue(drafts.put({"prompt": "x"}, 0)["stale"])               # readable again: the page asks first
+        self.assertEqual(self.get(drafts.CUR)["data"]["prompt"], "long work")
+        self.assertEqual((drafts.get()["rev"], drafts.get()["data"]["prompt"]), (7, "long work"))
+
+    def test_a_damaged_draft_is_kept_aside(self):
+        self.draft()
+        self.put(drafts.CUR, '{"rev": 7, "da')
+        drafts.load()
+        self.assertFalse(drafts.put({"prompt": "x"}, 0)["stale"])
+        self.assertEqual(len(libstore.damaged_copies(drafts.CUR)), 1)
 
 
 class TestCleanup(Case):

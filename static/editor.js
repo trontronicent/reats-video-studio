@@ -15,6 +15,7 @@ const Editor = (() => {
   let proj = null, rev = 0, list = [];
   let sel = [], undo = [], redo = [], gest = null, selTrans = null, lastXf = "fade", board = null;
   let saveT = 0, saving = false, saveAgain = false, dirty = false, retry = 0;            // retry: ms until the next try after a failed save
+  let replaced = 0;                                                                      // how often a conflict replaced the page's version by the stored one
   /* Work kept in this browser (LastSave) while studio and page do not fit: noRoom: the browser had no space for it;
      carried: `proj` holds such work, never drop it; taken: [name, kept save] it came from; apart: see saveApart;
      keeping: about to be kept, not done yet */
@@ -295,7 +296,7 @@ const Editor = (() => {
       if (taken) { LastSave.done(...taken); taken = null; }
       if (own) goOnAs(own);
       else if (r.conflict) {
-        toast(t("ed.conflict"), true);
+        toast(t("ed.conflict"), true); replaced++;
         proj = r.project; rev = r.project.rev; undo = []; redo = []; sel = [];
         changed({ noSave: true }); dirty = false;
       } else rev = r.rev;
@@ -366,14 +367,28 @@ const Editor = (() => {
     await Build.known();
     if (Build.held()) return;
     for (const name of LastSave.names()) {
-      if (list.some(p => p.id === name.split("~")[0])) continue;
+      if (list.some(p => p.id === name.split("~")[0] && p.unreadable !== "damaged")) continue;
       await LastSave.alone(async () => {
         const kept = LastSave.peek(name);                                  // null: another window was faster
         if (kept) { await rescue(kept); LastSave.done(name, kept); }
       }).catch(() => { });                                                 // next time
     }
   }
-  async function flush() { clearTimeout(saveT); if (dirty || saving) { await save(); while (saving) await new Promise(r => setTimeout(r, 50)); } }
+  /** save now. True: the studio has what this page shows. False: saving failed or is paused, or the stored version was loaded instead */
+  async function flush() {
+    const before = replaced;
+    do {                                                                 // (again for an edit made during the request)
+      clearTimeout(saveT);
+      if (dirty || saving) { await save(); while (saving) await new Promise(r => setTimeout(r, 50)); }
+    } while (proj && dirty && !retry && !held() && !EdTimeline.isDragging());
+    return !dirty && replaced === before;
+  }
+  /** for everything the studio does with the stored project: not with an older one than the page shows */
+  async function flushed() {
+    const ok = await flush();
+    if (!ok) toast(t("ed.not_saved"), true);
+    return ok;
+  }
   function renderSaveState() { const el = $("ed_saved"); if (el) el.textContent = dirty && held() ? t(keeping ? "ed.saving" : noRoom ? "build.unsaved" : "build.paused") : retry && !saving ? t("draft.error") : saving || dirty ? t("ed.saving") : t("ed.saved"); }
 
   async function loadList() { list = (await get("/api/editor/projects")).items; renderProjSel(); if (typeof Lineage !== "undefined") Lineage.invalidate(); }
@@ -385,7 +400,7 @@ const Editor = (() => {
     await open(id);
   }
   function renderProjSel() {
-    $("ed_proj").innerHTML = list.map(p => `<option value="${esc(p.id)}" ${proj && p.id === proj.id ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    $("ed_proj").innerHTML = list.map(p => `<option value="${esc(p.id)}" ${proj && p.id === proj.id ? "selected" : ""}>${esc(p.unreadable ? t("ed.unreadable", { name: p.name }) : p.name)}</option>`).join("");
   }
   function adopt(p) {
     proj = p; rev = p.rev; undo = []; redo = []; sel = []; selTrans = null;
@@ -420,12 +435,15 @@ const Editor = (() => {
     const p = await post("/api/editor/project/create", { name, settings: proj ? proj.settings : null });
     await loadList(); await open(p.id);
   }
-  const lastId = () => { let last = null; try { last = localStorage.getItem(LS); } catch (e) { } const fit = list.filter(p => !p.newer); return fit.some(p => p.id === last) ? last : fit.length ? fit[0].id : null; };
+  const lastId = () => { let last = null; try { last = localStorage.getItem(LS); } catch (e) { } const fit = list.filter(p => !p.newer && !p.unreadable); return fit.some(p => p.id === last) ? last : fit.length ? fit[0].id : null; };
   /** make sure a project is loaded (creating the first one when there is none) - works while the tab is hidden */
   function ready() {
     if (proj) return Promise.resolve();
     if (!readying) readying = (async () => {
       await loadList();
+      let last = null; try { last = localStorage.getItem(LS); } catch (e) { }
+      const bad = list.find(p => p.id === last && p.unreadable);
+      if (bad) toast(t("ed.unreadable_last", { name: bad.name }), true);      // another project opens instead: say why
       if (!lastId()) { await post("/api/editor/project/create", { name: t("ed.new_default", { n: 1 }) }); await loadList(); }
       await open(lastId());
     })().finally(() => { readying = null; });
@@ -592,6 +610,7 @@ const Editor = (() => {
       sel = res.ids.slice(); selTrans = null; resizeScreen(); redraw();
       if (active) show(res.ids[0]);
       await flush();
+      if (!M.clipOf(proj, res.ids[0])) return null;                // the stored version was loaded instead (told)
       const msg = t("send.done", { name: media(a).name || "", track: M.trackOf(proj, res.track).name, at: clock(res.start), project: proj.name });
       const goThere = async () => { App.setTab("editor"); await ready(); setTimeout(() => { EdPlayer.seek(res.start); if (M.clipOf(proj, res.ids[0])) { setSel(res.ids); show(res.ids[0]); } }, 150); };
       toast(msg, false, null, active ? null : { label: t("send.open"), run: goThere });
@@ -897,6 +916,7 @@ const Editor = (() => {
       if (!res) { toast(t("ed.a2v_place_failed"), true); return false; }
       name = proj.name; track = M.trackOf(proj, res.track).name;
       redraw(); await flush();
+      if (!M.clipOf(proj, res.ids[0])) return false;                                 // the stored version was loaded instead (told)
     } else {
       if (Build.held()) throw new Error(t("build.blocked"));
       const other = await get("/api/editor/project?id=" + encodeURIComponent(slot.pid));
@@ -1124,7 +1144,7 @@ const Editor = (() => {
     if (!proj || Build.blocked()) return;
     if (!proj.clips.length) { toast(t("err.ed_empty"), true); return; }
     if (M.overlapsAny(proj)) { toast(t("err.ed_overlap"), true); return; }
-    await flush();
+    if (!(await flushed())) return;
     try {
       const r = await post("/api/editor/export", { id: proj.id, opts: { crf: +$("ed_crf").value, preset: "medium", ...opts } });
       lastJob = r.id;
@@ -1353,13 +1373,14 @@ const Editor = (() => {
     if (Build.blocked()) return;
     const n = ((await App.ask(t("ed.rename_prompt"), proj.name)) || "").trim();
     if (!n) return;
-    await flush();
+    if (!(await flushed())) return;
     const p = await post("/api/editor/project/rename", { id: proj.id, name: n });
     proj.name = p.name; rev = p.rev; await loadList();
   }
   async function duplicateProject() {
     if (Build.blocked()) return;
-    await flush(); const p = await post("/api/editor/project/duplicate", { id: proj.id }); await loadList(); await open(p.id);
+    if (!(await flushed())) return;
+    const p = await post("/api/editor/project/duplicate", { id: proj.id }); await loadList(); await open(p.id);
   }
   async function deleteProject() {
     if (!(await App.confirm(t("ed.del_confirm", { name: proj.name }), t("ed.delete"), t("ed.delete")))) return;
@@ -1394,7 +1415,6 @@ const Editor = (() => {
     tracks: kind => (proj ? proj.tracks.filter(x => x.kind === kind) : []),
     projectName: () => (proj ? proj.name : ""),
     /** how many clips of the open project show this library item */
-    uses: id => (proj ? proj.clips.filter(c => c.asset.id === id).length : 0),
     setDrag: a => { dragAsset = a; },
     /** select a placed clip ({ids, start} as returned by send) and bring it into view */
     reveal: r => { if (proj && M.clipOf(proj, r.ids[0])) { EdPlayer.pause(); EdPlayer.seek(r.start); setSel(r.ids.slice()); show(r.ids[0]); } },

@@ -79,6 +79,14 @@ def _save():
     STATE["rev"] += 1
 
 
+def _save_loaded():
+    """What load() corrected. It is done again at the next start, so a file that cannot be written now stops nothing."""
+    try:
+        _save()
+    except OSError as e:
+        log("img_library: corrections not saved: %s" % e)
+
+
 def _migrate_v1_item(old):
     item_id = str(old.get("id") or uuid.uuid4().hex[:10])
     fname = str(old.get("file") or "")
@@ -148,7 +156,7 @@ def load(tries=5):
     if isinstance(raw, list):
         STATE["categories"] = [dict(c) for c in BUILTIN_CATEGORIES]
         STATE["items"] = [_migrate_v1_item(it) for it in raw if isinstance(it, dict) and it.get("file")]
-        _save()
+        _save_loaded()
         log("img_library: migrated %d v1 items to v2" % len(STATE["items"]))
     elif isinstance(raw, dict):
         STATE["categories"] = _merge_builtin_cats(raw.get("categories") or [])
@@ -168,7 +176,7 @@ def load(tries=5):
             cleaned.append(it)
         STATE["items"] = cleaned
         if changed:
-            _save()
+            _save_loaded()
 
 
 def list_all():

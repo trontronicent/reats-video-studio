@@ -428,7 +428,7 @@ const Images = (() => {
         } else if (a === "fav") {
           try { await post("/api/images/update", { id: it.id, rating: it.rating === 1 ? 0 : 1 }); loadLib(); } catch (e) { toast(e.message, true); }
         } else if (a === "del") {
-          if ((await App.confirm(t("img.confirm_delete"), t("detail.remove"), t("detail.remove")))) {
+          if ((await App.confirm(t("img.confirm_delete") + await Lineage.usedNote(["image:" + it.id]), t("detail.remove"), t("detail.remove")))) {
             try { await post("/api/images/delete", { id: it.id }); loadLib(); } catch (e) { toast(e.message, true); }
           }
         }
@@ -1038,7 +1038,7 @@ const Images = (() => {
       bulkMode = false; bulkIds.clear(); await loadLib();
     };
     $("img_bulk_del").onclick = async () => {
-      if (!bulkIds.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkIds.size }), t("detail.remove"), t("detail.remove")))) return;
+      if (!bulkIds.size || !(await App.confirm(t("img.confirm_bulk_delete", { n: bulkIds.size }) + await Lineage.usedNote([...bulkIds].map(i => "image:" + i)), t("detail.remove"), t("detail.remove")))) return;
       await post("/api/images/bulk", { action: "delete", ids: [...bulkIds] });
       bulkMode = false; bulkIds.clear(); await loadLib();
     };
